@@ -17,6 +17,7 @@ import datetime
 import functools
 import glob
 import inspect
+import json
 import os
 import threading
 import time
@@ -1514,6 +1515,213 @@ DIRECTOR_CSS = """
 .desk-hint { opacity: .8; font-size: .92rem; }
 .desk-panel .tab-wrapper button, .desk-panel .tab-container button { padding: 4px 7px !important;
   font-size: 13px !important; }
+#desk-cmd { display: none !important; }
+.dk-tl { background: #0d1117; border: 1px solid #222a35; border-radius: 12px; font-family: system-ui, sans-serif;
+  user-select: none; color: #e6edf3; }
+.dk-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 7px 8px;
+  border-bottom: 1px solid #222a35; }
+.dk-tools button { background: #1f2733; color: #e6edf3; border: 1px solid #30363d; border-radius: 7px;
+  padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.dk-tools button:hover { background: #2b3544; }
+.dk-tools button.on { background: #e0663b; border-color: #e0663b; }
+.dk-zoom { color: #9aa4b2; font-size: 11px; min-width: 64px; }
+.dk-hint { color: #9aa4b2; font-size: 11px; margin-left: auto; }
+.dk-scroll { overflow-x: auto; }
+.dk-row { display: flex; align-items: stretch; border-bottom: 1px solid #222a35; }
+.dk-head { flex: 0 0 74px; position: sticky; left: 0; z-index: 7; color: #9aa4b2; font-size: 11px; padding: 6px 8px;
+  background: #11161d; border-right: 1px solid #222a35; }
+.dk-head b { color: #e6edf3; }
+.dk-lane { position: relative; flex: 0 0 auto; width: calc(var(--pps) * var(--total) * 1px + 60px); }
+.dk-tick { position: absolute; top: 10px; bottom: 0; border-left: 1px solid #2d3642; }
+.dk-tick.dk-major { top: 0; border-left-color: #5b6573; }
+.dk-tick span { position: absolute; left: 3px; top: 0; font-size: 10px; color: #9aa4b2; }
+.dk-b { position: absolute; top: 3px; bottom: 3px; border-radius: 6px; color: #fff; font-size: 11px; overflow: hidden;
+  white-space: nowrap; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .18); background-size: auto 100%;
+  background-repeat: repeat-x; }
+.dk-b[data-track] { cursor: grab; touch-action: none; }
+.dk-lbl { display: block; padding: 2px 8px; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.dk-h { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 2; }
+.dk-h:hover, .dk-b.dk-sel .dk-h { background: rgba(255, 255, 255, .45); }
+.dk-in { left: 0; } .dk-out { right: 0; }
+.dk-x { position: absolute; top: 2px; right: 10px; z-index: 3; display: none; width: 16px; height: 16px;
+  line-height: 16px; text-align: center; border-radius: 50%; background: rgba(0, 0, 0, .7); font-size: 10px;
+  cursor: pointer; }
+.dk-x:hover { background: #dc2626; }
+.dk-b[data-track]:hover .dk-x, .dk-b.dk-sel .dk-x { display: block; }
+.dk-b.dk-sel { outline: 2px solid #fbbf24; z-index: 4; }
+.dk-b.dk-drag { opacity: .8; z-index: 6; cursor: grabbing; box-shadow: 0 6px 16px rgba(0, 0, 0, .5); }
+.dk-razor .dk-v1, .dk-razor .dk-v1 .dk-h { cursor: crosshair; }
+.dk-slot { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: #fbbf24; display: none;
+  z-index: 8; pointer-events: none; }
+.dk-tr { position: absolute; top: 50%; transform: translate(-50%, -50%); color: #fbbf24; font-size: 12px; z-index: 5;
+  pointer-events: none; text-shadow: 0 0 3px #000; }
+.dk-empty { position: absolute; inset: 0; display: flex; align-items: center; padding-left: 14px; color: #9aa4b2;
+  font-size: 12px; border: 1px dashed #30363d; border-radius: 8px; margin: 4px; }
+.dk-drop-on .dk-main { background: rgba(251, 191, 36, .08); }
+.dk-foot { color: #9aa4b2; font-size: 12px; padding: 5px 8px; }
+.dk-tip { position: fixed; z-index: 1000; pointer-events: none; background: #111827; color: #fff; font-size: 12px;
+  padding: 3px 7px; border-radius: 6px; border: 1px solid #374151; display: none; }
+"""
+
+# The timeline's editing in the page: drags and clicks on the blocks of director.timeline_html become one JSON command
+# written into the hidden #desk-cmd textbox, whose change event runs desk_command (all edits stay in director.*).
+# Zoom only changes the --pps CSS variable, so it needs no round trip and survives every re-render.
+DESK_TIMELINE_JS = r"""
+const S = window.__dk = window.__dk || { pps: null, tool: 'select', pick: null, media: null };
+window.__dkRoot = element;
+const send = (cmd) => {
+  const box = document.querySelector('#desk-cmd textarea, #desk-cmd input');
+  if (!box) return;
+  cmd.n = Date.now() + Math.random();
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value').set;
+  setter.call(box, JSON.stringify(cmd));
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+};
+window.__dkSend = send;
+const tl = () => element.querySelector('.dk-tl');
+const pps = () => { const t = tl(); return t ? (S.pps || parseFloat(t.dataset.autoPps) || 40) : 40; };
+const tip = (() => { let d = document.querySelector('.dk-tip');
+  if (!d) { d = document.createElement('div'); d.className = 'dk-tip'; document.body.appendChild(d); } return d; })();
+const showTip = (ev, text) => { tip.textContent = text; tip.style.display = 'block';
+  tip.style.left = (ev.clientX + 14) + 'px'; tip.style.top = (ev.clientY - 30) + 'px'; };
+const hideTip = () => { tip.style.display = 'none'; };
+const apply = () => {
+  const t = tl(); if (!t) return;
+  t.style.setProperty('--pps', pps());
+  t.classList.toggle('dk-razor', S.tool === 'razor');
+  t.querySelectorAll('[data-dk^="tool-"]').forEach(b => b.classList.toggle('on', b.dataset.dk === 'tool-' + S.tool));
+  const z = t.querySelector('.dk-zoom'); if (z) z.textContent = Math.round(pps()) + ' px／秒';
+  if (S.pick) { const b = t.querySelector(`.dk-b[data-track="${S.pick.track}"][data-index="${S.pick.index}"]`);
+    if (b) b.classList.add('dk-sel'); else S.pick = null; }
+};
+new MutationObserver(() => { if (!element.__dkBusy) { element.__dkBusy = true;
+  requestAnimationFrame(() => { element.__dkBusy = false; apply(); }); } }).observe(element, { childList: true, subtree: true });
+apply();
+const v1Blocks = () => [...element.querySelectorAll('.dk-b.dk-v1')].sort((a, b) => a.dataset.index - b.dataset.index);
+const slotAt = (x, skip) => { const list = v1Blocks().filter(b => b !== skip); let k = 0;
+  for (const b of list) { const r = b.getBoundingClientRect(); if (x > r.left + r.width / 2) k++; } return [k, list]; };
+const showSlot = (x, skip) => { const t = tl(); if (!t) return 0; const slot = t.querySelector('.dk-slot');
+  const [k, list] = slotAt(x, skip); const lane = t.querySelector('.dk-main');
+  let left = 0; if (list.length) { const ref = k < list.length ? list[k] : list[list.length - 1];
+    const r = ref.getBoundingClientRect(); left = (k < list.length ? r.left : r.right) - lane.getBoundingClientRect().left; }
+  slot.style.left = left + 'px'; slot.style.display = 'block'; return k; };
+const hideSlot = () => { const s = element.querySelector('.dk-slot'); if (s) s.style.display = 'none'; };
+const selectedV1 = () => { const b = element.querySelector('.dk-b.dk-v1.dk-sel'); return b ? +b.dataset.index : null; };
+const removeSelection = () => {
+  if (S.pick) { send({ op: 'remove_block', track: S.pick.track, index: S.pick.index }); S.pick = null; return; }
+  const i = selectedV1(); if (i !== null) send({ op: 'delete', index: i });
+};
+const act = (what) => {
+  if (what === 'tool-select' || what === 'tool-razor') S.tool = what.slice(5);
+  else if (what === 'zoom-in') S.pps = Math.min(400, pps() * 1.5);
+  else if (what === 'zoom-out') S.pps = Math.max(6, pps() / 1.5);
+  else if (what === 'zoom-fit') S.pps = null;
+  else if (what === 'undo' || what === 'redo') send({ op: what });
+  else if (what === 'del') removeSelection();
+  else if (what === 'dup') { const i = selectedV1(); if (i !== null) send({ op: 'dup', index: i }); }
+  apply();
+};
+window.__dkAct = act;
+element.addEventListener('click', (e) => {
+  const tool = e.target.closest('[data-dk]'); if (tool) { act(tool.dataset.dk); return; }
+  const x = e.target.closest('.dk-x'); if (!x) return;
+  const b = x.closest('.dk-b'); e.stopPropagation();
+  if (b.dataset.track === 'V1') send({ op: 'delete', index: +b.dataset.index });
+  else { S.pick = null; send({ op: 'remove_block', track: b.dataset.track, index: +b.dataset.index }); }
+});
+element.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target.closest('.dk-x, [data-dk]')) return;
+  const b = e.target.closest('.dk-b[data-track]'); if (!b) return;
+  e.preventDefault();
+  const track = b.dataset.track, index = +b.dataset.index, start = +b.dataset.start, end = +b.dataset.end;
+  const p = pps(), h = e.target.closest('.dk-h');
+  const mode = h ? (h.classList.contains('dk-in') ? 'in' : 'out') : 'move';
+  if (S.tool === 'razor' && track === 'V1') {
+    send({ op: 'split', index, at: (e.clientX - b.getBoundingClientRect().left) / p }); return; }
+  const x0 = e.clientX, left0 = start * p, w0 = (end - start) * p; let dx = 0, moved = false;
+  b.setPointerCapture(e.pointerId);
+  const move = (ev) => {
+    dx = ev.clientX - x0; if (!moved && Math.abs(dx) < 4) return; moved = true;
+    const ds = dx / p;
+    if (mode === 'move') { b.style.transform = `translateX(${dx}px)`; b.classList.add('dk-drag');
+      if (track === 'V1') { showSlot(ev.clientX, b); showTip(ev, '放開＝移到這裡'); }
+      else showTip(ev, `開始 ${Math.max(0, start + ds).toFixed(1)} 秒`); }
+    else if (mode === 'out') { b.style.width = Math.max(6, w0 + dx - 2) + 'px';
+      showTip(ev, `長度 ${Math.max(0, end - start + ds).toFixed(1)} 秒`); }
+    else { b.style.left = (left0 + dx) + 'px'; b.style.width = Math.max(6, w0 - dx - 2) + 'px';
+      showTip(ev, `長度 ${Math.max(0, end - start - ds).toFixed(1)} 秒`); }
+  };
+  const up = (ev) => {
+    b.removeEventListener('pointermove', move); b.removeEventListener('pointerup', up);
+    b.removeEventListener('pointercancel', up); hideTip(); hideSlot();
+    dx = ev.clientX - x0; if (Math.abs(dx) >= 4) moved = true;  // a quick flick may send no pointermove at all
+    if (!moved) {
+      element.querySelectorAll('.dk-b.dk-sel').forEach(x => { if (x.dataset.track !== 'V1') x.classList.remove('dk-sel'); });
+      if (track === 'V1') { S.pick = null; send({ op: 'select', index }); }
+      else { S.pick = { track, index }; b.classList.add('dk-sel'); }
+      return;
+    }
+    const ds = dx / p;
+    if (track === 'V1') {
+      if (mode === 'move') { const [k] = slotAt(ev.clientX, b); if (k !== index) send({ op: 'move', index, to: k });
+        else { b.style.transform = ''; b.classList.remove('dk-drag'); } }
+      else send({ op: 'trim', index, edge: mode, delta: ds });
+    } else {
+      let s = start, en = end;
+      if (mode === 'move') { s += ds; en += ds; } else if (mode === 'in') s += ds; else en += ds;
+      S.pick = { track, index }; send({ op: 'span', track, index, start: s, end: en });
+    }
+  };
+  b.addEventListener('pointermove', move); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+});
+element.addEventListener('pointermove', (e) => {
+  if (S.tool !== 'razor' || e.buttons) return;
+  const b = e.target.closest('.dk-b.dk-v1');
+  if (!b) { hideSlot(); hideTip(); return; }
+  const t = tl(), slot = t.querySelector('.dk-slot'), lane = t.querySelector('.dk-main');
+  slot.style.left = (e.clientX - lane.getBoundingClientRect().left) + 'px'; slot.style.display = 'block';
+  showTip(e, `在 ${((e.clientX - b.getBoundingClientRect().left) / pps()).toFixed(1)} 秒處切開`);
+});
+element.addEventListener('pointerleave', () => { if (S.tool === 'razor') { hideSlot(); hideTip(); } });
+element.addEventListener('dragover', (e) => { if (S.media === null) return; e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy'; tl()?.classList.add('dk-drop-on'); showSlot(e.clientX, null); });
+element.addEventListener('dragleave', (e) => { if (!element.contains(e.relatedTarget)) {
+  tl()?.classList.remove('dk-drop-on'); hideSlot(); } });
+element.addEventListener('drop', (e) => { if (S.media === null) return; e.preventDefault();
+  const [k] = slotAt(e.clientX, null); tl()?.classList.remove('dk-drop-on'); hideSlot();
+  send({ op: 'add', media: S.media, to: k }); S.media = null; });
+if (!window.__dkGlobal) {
+  window.__dkGlobal = true;
+  document.addEventListener('pointerover', (e) => {  // let the media bin's thumbnails be dragged onto the timeline
+    const item = e.target.closest && e.target.closest('.desk-library .thumbnail-item');
+    if (item && !item.draggable) { item.draggable = true; item.querySelectorAll('img').forEach(i => i.draggable = false); }
+  });
+  document.addEventListener('dragstart', (e) => {
+    const item = e.target.closest && e.target.closest('.desk-library .thumbnail-item');
+    if (!item) return;
+    const all = [...item.closest('.desk-library').querySelectorAll('.thumbnail-item')];
+    window.__dk.media = all.indexOf(item);
+    e.dataTransfer.setData('text/plain', 'desk-media'); e.dataTransfer.effectAllowed = 'copy';
+  });
+  document.addEventListener('dragend', () => { window.__dk.media = null; });
+  document.addEventListener('keydown', (e) => {
+    const root = window.__dkRoot; if (!root || !root.offsetParent) return;  // only while the desk is on screen
+    if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    let what = null;
+    if (ctrl && k === 'z') what = e.shiftKey ? 'redo' : 'undo';
+    else if (ctrl && k === 'y') what = 'redo';
+    else if (ctrl && k === 'd') what = 'dup';
+    else if (ctrl) return;
+    else if (k === 'delete' || k === 'backspace') what = 'del';
+    else if (k === 'c') what = 'tool-razor';
+    else if (k === 'v') what = 'tool-select';
+    else if (k === '+' || k === '=') what = 'zoom-in';
+    else if (k === '-') what = 'zoom-out';
+    else if (k === 'escape') { window.__dk.tool = 'select'; window.__dk.pick = null; what = 'tool-select'; }
+    if (what) { e.preventDefault(); window.__dkAct(what); }
+  });
+}
 """
 
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
@@ -1750,22 +1958,15 @@ def _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, play=None):
 
     timeline = timeline or []
     tracks = tracks or DESK_EMPTY_TRACKS
-    index = _media_index()
     has_title, has_end = _has_card(t1, t2, ts), _has_card(e1, e2, es)
-    seconds = {r["name"]: r["seconds"] for r in index.values()}
+    seconds = _clip_seconds()
     segs, total = director.layout(timeline, seconds, float(ts or 0), float(es or 0), has_title, has_end)
-    strip = []
-    for n, item in enumerate(timeline, 1):
-        secs = item.get("seconds") if item.get("kind") == "image" else seconds.get(item["name"])
-        into = "" if n == 1 and not has_title else f"｜{item['transition']}"
-        strip.append((item.get("thumb") or item["path"], f"{_number(n)} {(secs or 5.17):.1f}s{into}"))
-    html = director.timeline_html(
-        segs, total, tracks, os.path.basename(music) if music else None, sel, _file_url
-    ) if timeline else "<div style='padding:18px;color:#9aa4b2'>時間軸是空的：點左邊素材庫的縮圖加入，或到「匯入」上傳檔案</div>"
+    html = director.timeline_html(segs, total, tracks, os.path.basename(music) if music else None, sel, _file_url)
     counts = f"文字 {len(tracks['texts'])}｜疊圖 {len(tracks['overlays'])}｜音效 {len(tracks['sfx'])}"
     summary = (f"### 時間軸　{len(timeline)} 支片段　｜　{counts}　｜　預估總長 **{total:.1f} 秒**" if timeline
                else "### 時間軸")  # fmt: skip
     image_secs = gr.update(visible=False)
+    trim_in, trim_out = gr.update(visible=False), gr.update(visible=False)
     if sel is not None and 0 <= sel < len(timeline):
         item = timeline[sel]
         first = sel == 0 and not has_title
@@ -1773,14 +1974,37 @@ def _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, play=None):
         transition = gr.update(value=item["transition"], interactive=not first)
         if item.get("kind") == "image":
             image_secs = gr.update(visible=True, value=item.get("seconds") or 3.0)
+        else:
+            tin, tout = director.item_span(item, seconds)
+            whole = director.source_seconds(item, seconds)
+            info += f"\n\n使用 {tin:.1f}～{tout:.1f} 秒（原片 {whole:.1f} 秒）：拖時間軸上片段的左右邊緣，或在下面直接打秒數"
+            trim_in = gr.update(visible=True, value=tin)
+            trim_out = gr.update(visible=True, value=tout)
         if play is None:
             play = item["path"] if item.get("kind") == "video" else gr.update()
     else:
         sel = None
-        info = "點下方時間軸的片段卡片來編輯它"
+        info = "點下方時間軸的片段來編輯它"
         transition = gr.update(interactive=False)
-    return (timeline, sel, tracks, gr.update(value=strip, selected_index=sel), html, summary, info, transition,
-            image_secs, play if play is not None else gr.update())  # fmt: skip
+    return (timeline, sel, tracks, html, summary, info, transition, image_secs, trim_in, trim_out,
+            play if play is not None else gr.update())  # fmt: skip
+
+
+def _clip_seconds():
+    return {r["name"]: r["seconds"] for r in _media_index().values()}
+
+
+def _media_entry(path):
+    """What a main-track entry carries along for one file of the media bin."""
+    import director
+
+    kind = director.media_kind(path)
+    extra = {"path": path, "kind": kind, "thumb": path if kind == "image" else director.thumbnail(path)}
+    if kind == "image":
+        extra["seconds"] = director.IMAGE_SECONDS
+    else:
+        extra["source_seconds"] = director.video_seconds(path)
+    return os.path.basename(path), extra
 
 
 def desk_add(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, media, evt: gr.SelectData):
@@ -1790,17 +2014,79 @@ def desk_add(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, media, evt: g
         path = media[evt.index]
     except (IndexError, TypeError):
         raise gr.Error("素材庫已經變了，先按「🔄 重新整理」") from None
-    kind = director.media_kind(path)
-    thumb = path if kind == "image" else director.thumbnail(path)
-    extra = {"path": path, "kind": kind, "thumb": thumb}
-    if kind == "image":
-        extra["seconds"] = director.IMAGE_SECONDS
-    timeline, sel = director.timeline_add(timeline, os.path.basename(path), **extra)
+    name, extra = _media_entry(path)
+    timeline, sel = director.timeline_add(timeline, name, **extra)
     return _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music)
 
 
-def desk_select(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, evt: gr.SelectData):
-    return _desk(timeline, evt.index, tracks, t1, t2, ts, e1, e2, es, music)
+DESK_HISTORY_LIMIT = 50
+
+
+def _desk_edit(op, cmd, timeline, sel, tracks, media):
+    """One edit made on the timeline itself; returns (timeline, sel, tracks)."""
+    import director
+
+    index = cmd.get("index")
+    index = None if index is None else int(index)
+    seconds = _clip_seconds() if op in ("trim", "split") else None
+    if op == "move":
+        timeline, sel = director.timeline_move_to(timeline, index, cmd.get("to", 0))
+    elif op == "trim":
+        timeline, sel = director.timeline_trim(timeline, index, cmd.get("edge"), cmd.get("delta", 0), seconds), index
+    elif op == "split":
+        timeline, sel = director.timeline_split(timeline, index, cmd.get("at", 0), seconds)
+    elif op == "delete":
+        timeline, sel = director.timeline_remove(timeline, index)
+    elif op == "dup":
+        timeline, sel = director.timeline_duplicate(timeline, index)
+    elif op == "add":
+        try:
+            path = (media or [])[int(cmd.get("media"))]
+        except (IndexError, TypeError, ValueError):
+            raise gr.Error("素材庫已經變了，先按「🔄 重新整理」") from None
+        name, extra = _media_entry(path)
+        timeline, sel = director.timeline_add(timeline, name, at=cmd.get("to"), **extra)
+    elif op in ("span", "remove_block"):
+        key = director.TRACK_KEYS.get(cmd.get("track"))
+        if key is None:
+            raise gr.Error("不認得的軌道")
+        if op == "span":
+            tracks = director.track_set_span(tracks, key, index, cmd.get("start", 0), cmd.get("end"))
+        else:
+            tracks = director.track_remove(tracks, key, index)
+    else:
+        raise gr.Error(f"不認得的時間軸動作：{op}")
+    return timeline, sel, tracks
+
+
+@_show_usage_errors
+def desk_command(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, media, history, command):
+    """A drag, click or key on the timeline (see DESK_TIMELINE_JS). Edits are kept in `history` for undo / redo."""
+    try:
+        cmd = json.loads(command or "{}")
+    except ValueError:
+        cmd = {}
+    op = cmd.get("op")
+    history = history or {"past": [], "future": []}
+    timeline, tracks = timeline or [], tracks or DESK_EMPTY_TRACKS
+    play = gr.update()
+    if op == "select":
+        sel, play = int(cmd.get("index", 0)), None
+    elif op in ("undo", "redo"):
+        source, target = ("past", "future") if op == "undo" else ("future", "past")
+        if not history[source]:
+            gr.Info("沒有可以" + ("復原" if op == "undo" else "重做") + "的動作")
+        else:
+            restored = history[source][-1]
+            history = {source: history[source][:-1], target: [*history[target], [timeline, tracks]]}
+            timeline, tracks = restored
+            sel = sel if sel is not None and sel < len(timeline) else None
+    elif op:
+        before = [timeline, tracks]
+        timeline, sel, tracks = _desk_edit(op, cmd, timeline, sel, tracks, media)
+        if [timeline, tracks] != before:
+            history = {"past": [*history["past"], before][-DESK_HISTORY_LIMIT:], "future": []}
+    return (*_desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, play), history)
 
 
 def desk_set_transition(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, label):
@@ -1815,6 +2101,14 @@ def desk_set_seconds(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, secon
     import director
 
     timeline = director.timeline_set_seconds(timeline, sel, seconds)
+    return _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, gr.update())
+
+
+@_show_usage_errors
+def desk_set_trim(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, trim_in, trim_out):
+    import director
+
+    timeline = director.timeline_set_trim(timeline, sel, trim_in, trim_out, _clip_seconds())
     return _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, gr.update())
 
 
@@ -1922,7 +2216,8 @@ def render_cut_ui(timeline, tracks, t1, t2, ts, e1, e2, es, music, music_db, mus
     if not timeline:
         raise gr.Error("時間軸是空的：先點素材庫的縮圖把片段加進來")
     tracks = tracks or DESK_EMPTY_TRACKS
-    clips = [{"path": item["path"], "kind": item.get("kind", "video"), "seconds": item.get("seconds")} for item in timeline]
+    clips = [{"path": item["path"], "kind": item.get("kind", "video"), "seconds": item.get("seconds"),
+              "trim_in": item.get("trim_in"), "trim_out": item.get("trim_out")} for item in timeline]  # fmt: skip
     transitions = [item["transition"] for item in timeline]
 
     def work(log):
@@ -2638,7 +2933,8 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         desk_template_btn = gr.Button("套用範本", size="sm", scale=1)
                         cut_btn = gr.Button("🎬 輸出成片", variant="primary", scale=2)
                     desk_template_info = gr.Markdown(
-                        "點素材庫縮圖加入時間軸 → 點時間軸卡片編輯 → 右邊加文字、疊圖、音效、字卡、配樂 → 輸出成片"
+                        "點素材庫縮圖（或拖進時間軸）加入片段 → 在時間軸上拖曳換順序、拉邊緣修剪、✂ 分割、✕ 刪除 → "
+                        "右邊加文字、疊圖、音效、字卡、配樂 → 輸出成片"
                         "（ffmpeg，不用 GPU；每支片段自動對齊音量，整支 −14 LUFS，1080×1920）。", elem_classes="desk-hint")
                     with gr.Row(equal_height=False):
                         with gr.Column(scale=3, min_width=260, elem_classes="desk-panel desk-library"):
@@ -2678,6 +2974,11 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                         choices=list(H3_DESK_TRANSITIONS), value=H3_DESK_TRANSITIONS[0], label="進場轉場",
                                         interactive=False)  # fmt: skip
                                     desk_image_secs = gr.Slider(0.5, 15, value=3, step=0.5, label="圖片秒數", visible=False)
+                                    with gr.Row():
+                                        desk_trim_in = gr.Number(label="入點（從第幾秒開始用）", precision=2, step=0.1,
+                                                                 visible=False, min_width=90)
+                                        desk_trim_out = gr.Number(label="出點（用到第幾秒）", precision=2, step=0.1,
+                                                                  visible=False, min_width=90)
                                     with gr.Row():
                                         desk_left_btn = gr.Button("◀ 前移", size="sm")
                                         desk_right_btn = gr.Button("後移 ▶", size="sm")
@@ -2729,10 +3030,13 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     with gr.Column(elem_classes="desk-panel desk-timeline"):
                         desk_summary = gr.Markdown("### 時間軸")
                         desk_tracks_html = gr.HTML(
-                            "<div style='padding:18px;color:#9aa4b2'>時間軸是空的：點左邊素材庫的縮圖加入，或到「匯入」上傳檔案</div>")
-                        desk_timeline_gallery = gr.Gallery(
-                            columns=10, rows=1, height=150, allow_preview=False, object_fit="cover", show_label=True,
-                            label="主影片軌（點卡片選取片段）")  # fmt: skip
+                            _director_names.timeline_html([], 0.0, DESK_EMPTY_TRACKS), js_on_load=DESK_TIMELINE_JS,
+                            apply_default_css=False)  # fmt: skip
+                        desk_cmd = gr.Textbox(elem_id="desk-cmd", show_label=False, container=False)
+                        gr.Markdown(
+                            "快捷鍵：**V** 選取｜**C** 分割｜**Delete** 刪除｜**Ctrl+Z / Ctrl+Shift+Z** 復原／重做｜"
+                            "**Ctrl+D** 複製片段｜**+ / -** 縮放｜**Esc** 取消。文字／疊圖／音效的區塊也可以拖曳移動、拉邊緣改時間，"
+                            "按 ✕ 刪掉任何一段。", elem_classes="desk-hint")  # fmt: skip
                     with gr.Row(elem_classes="desk-export"):
                         cut_info = gr.Markdown()
                     with gr.Accordion("執行過程（即時更新）", open=True):
@@ -2741,9 +3045,10 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     desk_sel = gr.State(None)
                     desk_tracks = gr.State({"texts": [], "overlays": [], "sfx": []})
                     desk_media = gr.State(_desk_paths)
+                    desk_history = gr.State({"past": [], "future": []})
 
-                    desk_out = [desk_state, desk_sel, desk_tracks, desk_timeline_gallery, desk_tracks_html, desk_summary,
-                                desk_sel_info, desk_transition, desk_image_secs, desk_preview]  # fmt: skip
+                    desk_out = [desk_state, desk_sel, desk_tracks, desk_tracks_html, desk_summary, desk_sel_info,
+                                desk_transition, desk_image_secs, desk_trim_in, desk_trim_out, desk_preview]  # fmt: skip
                     desk_in = [desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
                                cut_end_secs, cut_music]  # fmt: skip
                     _out_view = [out_dir_box, out_dir_info, desk_library_gallery, desk_media, desk_overlay_pick,
@@ -2774,7 +3079,21 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 cut_end_secs, cut_music, desk_media],
                         outputs=desk_out,
                     )  # fmt: skip
-                    desk_timeline_gallery.select(desk_select, inputs=desk_in, outputs=desk_out)
+                    desk_cmd.change(  # .change: a value set by script fires it, .input does not (each command has a nonce)
+                        desk_command,
+                        inputs=[desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
+                                cut_end_secs, cut_music, desk_media, desk_history, desk_cmd],
+                        outputs=[*desk_out, desk_history],
+                        trigger_mode="multiple",  # every drag is its own edit: none may be dropped
+                        show_progress="hidden",
+                    )  # fmt: skip
+                    for _trim_input in (desk_trim_in, desk_trim_out):
+                        _trim_input.submit(
+                            desk_set_trim,
+                            inputs=[desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1,
+                                    cut_end2, cut_end_secs, cut_music, desk_trim_in, desk_trim_out],
+                            outputs=desk_out,
+                        )  # fmt: skip
                     desk_transition.input(
                         desk_set_transition,
                         inputs=[desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
@@ -2823,8 +3142,8 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         desk_apply_template,
                         inputs=[desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
                                 cut_end_secs, cut_music, desk_template],
-                        outputs=[desk_state, desk_sel, desk_tracks, desk_timeline_gallery, desk_tracks_html, desk_summary,
-                                 desk_sel_info, desk_transition, desk_image_secs, desk_preview, cut_title1, cut_title2,
+                        outputs=[desk_state, desk_sel, desk_tracks, desk_tracks_html, desk_summary, desk_sel_info,
+                                 desk_transition, desk_image_secs, desk_trim_in, desk_trim_out, desk_preview, cut_title1, cut_title2,
                                  cut_title_secs, cut_end1, cut_end2, cut_end_secs, cut_music_db, cut_bed, cut_ai_label,
                                  desk_template_info],
                     )  # fmt: skip

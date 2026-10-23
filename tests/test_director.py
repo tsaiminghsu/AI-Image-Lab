@@ -371,3 +371,91 @@ def test_list_media_can_skip_measuring_and_fill_seconds_measures_only_what_it_is
     assert len(probed) == 1 and rows[0]["seconds"] == 3.5 and rows[1]["seconds"] is None  # only the one given
     measured = d.list_media(str(clips), str(imports), ffmpeg="ffmpeg", run=run)
     assert all(r["seconds"] == 3.5 for r in measured)  # the default still measures every clip
+
+
+def video(name, **kw):
+    return {"name": name, "transition": "硬切", "kind": "video", "source_seconds": 5.0, **kw}
+
+
+def test_dragging_a_clip_inserts_it_where_it_is_dropped():
+    t = [video("a"), video("b"), video("c")]
+    moved, i = d.timeline_move_to(t, 0, 2)
+    assert [x["name"] for x in moved] == ["b", "c", "a"] and i == 2 and t[0]["name"] == "a"
+    assert [x["name"] for x in d.timeline_move_to(t, 2, 0)[0]] == ["c", "a", "b"]
+    assert d.timeline_move_to(t, 1, 99)[1] == 2 and d.timeline_move_to(t, None, 0) == (t, None)
+    added, j = d.timeline_add(t, "new", at=1, kind="image", seconds=3)
+    assert [x["name"] for x in added] == ["a", "new", "b", "c"] and j == 1
+    assert d.timeline_add(t, "end")[1] == 3
+
+
+def test_trimming_a_video_moves_its_in_and_out_points_inside_its_own_length():
+    t = [video("a")]
+    t = d.timeline_trim(t, 0, "in", 1.23)
+    assert t[0]["trim_in"] == 1.2 and t[0]["trim_out"] is None and d.item_seconds(t[0]) == pytest.approx(3.8)
+    t = d.timeline_trim(t, 0, "out", -1.0)
+    assert d.item_span(t[0]) == (1.2, 4.0)
+    assert d.item_span(d.timeline_trim(t, 0, "out", 99)[0]) == (1.2, 5.0)  # never past the clip's end
+    assert d.item_span(d.timeline_trim(t, 0, "in", -99)[0]) == (0.0, 4.0)  # nor before its start
+    squeezed = d.timeline_trim(t, 0, "in", 99)[0]
+    assert d.item_seconds(squeezed) == pytest.approx(d.MIN_PIECE_SECONDS)  # always leaves a piece
+    image = d.timeline_trim([{"name": "p", "kind": "image", "seconds": 3, "transition": "硬切"}], 0, "in", 1)
+    assert image[0]["seconds"] == 2.0  # an image has no in point: the left edge changes its length too
+    typed = d.timeline_set_trim([video("a")], 0, 0.5, 2.5)
+    assert d.item_span(typed[0]) == (0.5, 2.5)
+    with pytest.raises(gc.UsageError):
+        d.timeline_set_trim([video("a")], 0, 2, 2.2)
+
+
+def test_the_razor_splits_a_clip_into_two_pieces_that_add_up():
+    t = [video("a", trim_in=1.0), video("b")]
+    split, i = d.timeline_split(t, 0, 1.5)
+    assert i == 1 and [x["name"] for x in split] == ["a", "a", "b"]
+    assert d.item_span(split[0]) == (1.0, 2.5) and d.item_span(split[1]) == (2.5, 5.0)
+    assert split[1]["transition"] == d.CUT
+    image, _ = d.timeline_split([{"name": "p", "kind": "image", "seconds": 4, "transition": "硬切"}], 0, 1)
+    assert [x["seconds"] for x in image] == [1.0, 3.0]
+    with pytest.raises(gc.UsageError):
+        d.timeline_split(t, 0, 0.2)  # too close to the start
+    dup, j = d.timeline_duplicate(split, 0)
+    assert j == 1 and d.item_span(dup[1]) == (1.0, 2.5) and len(dup) == 4
+
+
+def test_blocks_of_the_extra_tracks_move_resize_and_are_removed_one_by_one():
+    tracks = {"texts": [{"text": "a", "start": 0, "end": 2}, {"text": "b", "start": 3, "end": 4}], "overlays": [],
+              "sfx": [{"path": "s.wav", "start": 1, "volume_db": 0}]}  # fmt: skip
+    moved = d.track_set_span(tracks, "texts", 1, 5.04, 6.31)
+    assert moved["texts"][1]["start"] == 5.0 and moved["texts"][1]["end"] == 6.3 and tracks["texts"][1]["start"] == 3
+    assert d.track_set_span(tracks, "texts", 0, -2, 1)["texts"][0]["start"] == 0.0
+    assert d.track_set_span(tracks, "texts", 0, 2, 1)["texts"][0]["end"] == 2.2  # never shorter than 0.2 s
+    assert d.track_set_span(tracks, "sfx", 0, 2.5)["sfx"][0] == {"path": "s.wav", "start": 2.5, "volume_db": 0}
+    left = d.track_remove(tracks, "texts", 0)
+    assert [t["text"] for t in left["texts"]] == ["b"] and len(tracks["texts"]) == 2
+    assert d.track_remove(tracks, "texts", 9) == tracks
+
+
+def test_a_trimmed_clip_is_cut_with_input_seeking_and_counted_by_its_span(tmp_path, clips):
+    timeline = [{"path": clips[0], "trim_in": 1.0, "trim_out": 3.0}, clips[1]]
+    report, run, _ = render(tmp_path, timeline, title=("t", ""), title_seconds=1, ending=("e", ""), ending_seconds=1)
+    shot = next(c for c in run.commands if c[-1].endswith("clip_01.mkv"))
+    i = shot.index(clips[0])
+    assert shot[i - 5 : i + 1] == ["-ss", "1.000", "-t", "2.000", "-i", clips[0]]
+    assert "trim=duration=2.000" in shot[shot.index("-filter_complex") + 1]
+    assert report["trims"] == [[1.0, 3.0], None]
+    title_frame = next(c for c in run.commands if c[-1].endswith("first_frame.png"))
+    assert title_frame[title_frame.index("-i") - 2 : title_frame.index("-i")] == ["-ss", "1.000"]
+    estimate = d.timeline_seconds(
+        [{"name": "a", "transition": "硬切", "kind": "video", "source_seconds": 5.17, "trim_in": 1.0, "trim_out": 3.0},
+         {"name": "b", "transition": "硬切", "kind": "video"}], {"b": 5.17}, 1, 1, True, True)  # fmt: skip
+    assert abs(estimate - report["seconds"]) < 0.02
+
+
+def test_the_timeline_view_marks_every_editable_block_for_the_page_script():
+    timeline = [video("a"), {"name": "p", "kind": "image", "seconds": 2, "transition": "疊化 0.5 秒"}]
+    segs, total = d.layout(timeline, {})
+    tracks = {"texts": [{"text": "嗨", "start": 0, "end": 1}], "overlays": [], "sfx": []}
+    html = d.timeline_html(segs, total, tracks, None, 1)
+    assert 'data-track="V1" data-index="0"' in html and 'data-track="V1" data-index="1"' in html
+    assert 'data-track="T" data-index="0"' in html and html.count('class="dk-h dk-in"') == 3
+    assert "dk-sel" in html.split('data-index="1"')[0].rsplit("<div", 1)[1]  # the selected clip is outlined
+    assert "◆" in html and all(f'data-dk="{a}"' in html for a, _, _ in d.TOOLBAR)
+    assert "拖到這裡" in d.timeline_html(*d.layout([], {}))

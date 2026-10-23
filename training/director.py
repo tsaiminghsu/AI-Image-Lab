@@ -129,8 +129,13 @@ def media_kind(path):
     return "video" if ext in VIDEO_EXT else "image" if ext in IMAGE_EXT else "audio" if ext in AUDIO_EXT else None
 
 
+CLIP_SECONDS = 5.17  # a 5 s H3 clip, used while a video's own length is unknown
+MIN_PIECE_SECONDS = 0.5  # the shortest piece a trim or a split may leave
+
+
 def as_item(clip):
-    """A main-track entry: a path, or {"path", "kind"?, "seconds"?}. Images need a length (default IMAGE_SECONDS)."""
+    """A main-track entry: a path, or {"path", "kind"?, "seconds"?, "trim_in"?, "trim_out"?}. Images need a length
+    (default IMAGE_SECONDS); a video may use only trim_in..trim_out seconds of itself (default: all of it)."""
     item = {"path": clip} if isinstance(clip, str) else dict(clip)
     item.setdefault("kind", media_kind(item["path"]))
     if item["kind"] not in ("video", "image"):
@@ -139,7 +144,37 @@ def as_item(clip):
         item["seconds"] = float(item.get("seconds") or IMAGE_SECONDS)
         if not 0.5 <= item["seconds"] <= 30:
             raise gc.UsageError("圖片片段的秒數要在 0.5～30 秒")
+    else:
+        try:
+            tin = float(item.get("trim_in") or 0)
+            tout = None if item.get("trim_out") is None else float(item["trim_out"])
+        except (TypeError, ValueError):
+            raise gc.UsageError("片段的入點／出點要是數字") from None
+        if tin < 0 or (tout is not None and tout - tin < MIN_PIECE_SECONDS):
+            raise gc.UsageError(f"片段的入點不能是負的，出點要比入點晚至少 {MIN_PIECE_SECONDS} 秒（{tin:g}～{tout}）")
     return item
+
+
+def source_seconds(item, clip_seconds=None):
+    """The whole length of a main-track video: measured when it was added, else looked up by name, else CLIP_SECONDS."""
+    return float(item.get("source_seconds") or (clip_seconds or {}).get(item.get("name")) or CLIP_SECONDS)
+
+
+def item_span(item, clip_seconds=None):
+    """(in, out): the part of a video the cut uses, clamped into the video's own length."""
+    whole = source_seconds(item, clip_seconds)
+    tin = min(max(float(item.get("trim_in") or 0), 0.0), max(whole - MIN_PIECE_SECONDS, 0.0))
+    tout = item.get("trim_out")
+    tout = whole if tout is None else min(max(float(tout), tin + MIN_PIECE_SECONDS), whole)
+    return round(tin, 3), round(tout, 3)
+
+
+def item_seconds(item, clip_seconds=None):
+    """How long a main-track entry lasts on the timeline: an image its own seconds, a video its trimmed span."""
+    if item.get("kind") == "image":
+        return float(item.get("seconds") or IMAGE_SECONDS)
+    tin, tout = item_span(item, clip_seconds)
+    return tout - tin
 
 
 def _unique(directory, name):
@@ -331,6 +366,12 @@ def _probe(ffmpeg, path, run=subprocess.run):
     return done.stderr or ""
 
 
+def _seek(cmd, path, start, length):
+    """`cmd` reading only start..start+length seconds of `path` (input options go right before its -i)."""
+    i = next(n for n in range(len(cmd) - 1) if cmd[n] == "-i" and cmd[n + 1] == path)
+    return [*cmd[:i], "-ss", f"{start:.3f}", "-t", f"{length:.3f}", *cmd[i:]]
+
+
 def _tagged(cmd, tag):
     if not tag:
         return cmd
@@ -381,9 +422,10 @@ def layout(timeline, clip_seconds, title_seconds=0.0, ending_seconds=0.0, has_ti
     if has_title and title_seconds > 0:
         segs.append({"kind": "card", "label": "片頭", "seconds": dc.frame_exact(title_seconds), "into": 0.0})
     for n, item in enumerate(timeline or [], 1):
-        secs = item.get("seconds") if item.get("kind") == "image" else clip_seconds.get(item.get("name"))
+        secs = item_seconds(item, clip_seconds)
         segs.append({"kind": item.get("kind", "video"), "label": f"{n}", "name": item.get("name"), "item": item,
-                     "seconds": dc.frame_exact(secs or 5.17), "into": transition_seconds(item["transition"])})  # fmt: skip
+                     "index": n - 1, "seconds": dc.frame_exact(secs),
+                     "into": transition_seconds(item["transition"])})  # fmt: skip
     if has_ending and ending_seconds > 0 and segs:
         segs.append(
             {"kind": "card", "label": "片尾", "seconds": dc.frame_exact(ending_seconds), "into": END_TRANSITION}
@@ -402,70 +444,99 @@ def _esc(text):
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
+SFX_VIEW_SECONDS = 2.0  # how long a sound effect is drawn (its file is not measured)
+TOOLBAR = (  # (data-dk action, label, tooltip) - the buttons above the tracks; the page's script acts on data-dk
+    ("tool-select", "▶ 選取", "選取／拖曳工具（V）：拖片段換順序、拖邊緣改長度"),
+    ("tool-razor", "✂ 分割", "分割工具（C）：在主影片軌點一下，從那裡切成兩段"),
+    ("undo", "↶ 復原", "復原（Ctrl+Z）"),
+    ("redo", "↷ 重做", "重做（Ctrl+Shift+Z／Ctrl+Y）"),
+    ("dup", "⧉ 複製", "複製選中的片段（Ctrl+D）"),
+    ("del", "🗑 刪除", "刪除選中的片段或區塊（Delete）"),
+    ("zoom-out", "－", "縮小時間軸（-）"),
+    ("zoom-in", "＋", "放大時間軸（+）"),
+    ("zoom-fit", "符合寬度", "整條時間軸放進畫面"),
+)
+
+
 def timeline_html(segs, total, tracks=None, music_name=None, selected=None, file_url=None):
-    """A dark editor-style multi-track view: time ruler, V2 overlays, V1 main pictures (thumbnails), T text, A1 clip
-    sound, A2 sound effects, A3 music. Pure: file_url(path) turns a thumbnail path into a URL the page can load."""
+    """A dark editor-style multi-track view: toolbar, time ruler, V2 overlays, V1 main pictures (thumbnails), T text,
+    A1 clip sound, A2 sound effects, A3 music. Pure: file_url(path) turns a thumbnail path into a URL the page can load.
+
+    Every block that can be edited carries data-track / data-index / data-start / data-end, its two edges are trim
+    handles (.dk-h) and it has a ✕ (.dk-x); the GUI's script turns drags and clicks on them into desk commands.
+    Positions are seconds times the CSS variable --pps, so zooming is done in the page without a round trip."""
     tracks = tracks or {}
     total = max(total, 1.0)
-    pps = max(18.0, min(60.0, 1100.0 / total))  # pixels per second
-    width = int(total * pps) + 20
+    pps = max(18.0, min(60.0, 1100.0 / total))  # the zoom that fits the whole cut; the page may change it
 
-    def block(start, end, color, label, extra=""):
-        left, w = start * pps, max((end - start) * pps - 2, 6)
-        return (f'<div title="{_esc(label)}" style="position:absolute;left:{left:.0f}px;width:{w:.0f}px;top:3px;bottom:3px;'
-                f"background:{color};border-radius:6px;color:#fff;font-size:11px;padding:2px 5px;overflow:hidden;"
-                f'white-space:nowrap;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);{extra}">{_esc(label)}</div>')  # fmt: skip
+    def block(start, end, color, label, extra="", track=None, index=None, classes="", handles=True):
+        attrs = ""
+        if track is not None:
+            attrs = f' data-track="{track}" data-index="{index}" data-start="{start:.3f}" data-end="{end:.3f}"'
+        inner = f'<span class="dk-lbl">{_esc(label)}</span>'
+        if track is not None:
+            inner = (('<div class="dk-h dk-in"></div>' if handles else "") + inner + '<span class="dk-x" title="刪除">✕</span>'
+                     + ('<div class="dk-h dk-out"></div>' if handles else ""))  # fmt: skip
+        return (f'<div class="dk-b {classes}"{attrs} title="{_esc(label)}" style="left:calc(var(--pps) * {start:.3f}px);'
+                f'width:max(6px, calc(var(--pps) * {end - start:.3f}px - 2px));background-color:{color};{extra}">'
+                f"{inner}</div>")  # fmt: skip
 
-    def row(name, label, content, height=34):
-        return (f'<div style="display:flex;align-items:stretch;border-bottom:1px solid #222a35">'
-                f'<div style="flex:0 0 74px;color:#9aa4b2;font-size:11px;padding:6px 8px;background:#11161d;'
-                f'border-right:1px solid #222a35"><b style="color:#e6edf3">{name}</b><br>{label}</div>'
-                f'<div style="position:relative;height:{height}px;width:{width}px">{content}</div></div>')  # fmt: skip
+    def row(name, label, content, height=34, lane=""):
+        return (f'<div class="dk-row"><div class="dk-head"><b>{name}</b><br>{label}</div>'
+                f'<div class="dk-lane {lane}" style="height:{height}px">{content}</div></div>')  # fmt: skip
 
     ticks = []
     step = 1 if total <= 30 else 2 if total <= 60 else 5
     s = 0
     while s <= total + 0.001:
         major = s % (5 if step < 5 else 10) == 0
-        ticks.append(f'<div style="position:absolute;left:{s * pps:.0f}px;top:{0 if major else 10}px;bottom:0;'
-                     f'border-left:1px solid {"#5b6573" if major else "#2d3642"}"></div>')  # fmt: skip
-        if major:
-            ticks.append(f'<div style="position:absolute;left:{s * pps + 3:.0f}px;top:0;font-size:10px;color:#9aa4b2">'
-                         f"{int(s // 60)}:{int(s % 60):02d}</div>")  # fmt: skip
+        ticks.append(f'<div class="dk-tick{" dk-major" if major else ""}" style="left:calc(var(--pps) * {s}px)">'
+                     + (f"<span>{int(s // 60)}:{int(s % 60):02d}</span>" if major else "") + "</div>")  # fmt: skip
         s += step
     v1, a1 = [], []
     for seg in segs:
         if seg["kind"] == "card":
-            v1.append(block(seg["start"], seg["end"], TRACK_COLORS["card"], seg["label"]))
+            v1.append(block(seg["start"], seg["end"], TRACK_COLORS["card"], seg["label"], classes="dk-card"))
             continue
         item = seg.get("item") or {}
+        index = seg.get("index", int(seg["label"]) - 1)
         thumb = item.get("thumb")
         bg = (f"background-image:linear-gradient(rgba(0,0,0,.25),rgba(0,0,0,.55)),url('{file_url(thumb)}');"
-              f"background-size:auto 100%;background-repeat:repeat-x") if thumb and file_url else ""  # fmt: skip
-        sel = "outline:2px solid #fbbf24;" if selected is not None and seg["label"] == str(selected + 1) else ""
-        name = item.get("name", "")
-        v1.append(block(seg["start"], seg["end"], TRACK_COLORS["V1"], f"{seg['label']}  {name}", bg + sel))
+              f"background-size:auto 100%;background-repeat:repeat-x;") if thumb and file_url else ""  # fmt: skip
+        sel = " dk-sel" if selected is not None and index == selected else ""
+        label = f"{seg['label']}  {item.get('name', '')}  {seg['seconds']:.1f}s"
+        if item.get("kind", "video") == "video" and (item.get("trim_in") or item.get("trim_out") is not None):
+            label += " ✂"
+        v1.append(block(seg["start"], seg["end"], TRACK_COLORS["V1"], label, bg, "V1", index, "dk-v1" + sel))
+        if seg["into"] > ap.CUT_SECONDS and seg is not segs[0]:
+            v1.append(f'<div class="dk-tr" style="left:calc(var(--pps) * {seg["start"] + seg["into"] / 2:.3f}px)" '
+                      f'title="{_esc(item.get("transition", ""))}">◆</div>')  # fmt: skip
         if seg["kind"] == "video":
             a1.append(block(seg["start"], seg["end"], TRACK_COLORS["A1"], "原聲"))
-    v2 = [
-        block(o["start"], o["end"], TRACK_COLORS["V2"], os.path.basename(o["path"])) for o in tracks.get("overlays", [])
-    ]
-    tt = [block(t["start"], t["end"], TRACK_COLORS["T"], t["text"]) for t in tracks.get("texts", [])]
-    a2 = [block(a["start"], min(total, a["start"] + float(a.get("seconds") or 2.0)), TRACK_COLORS["A2"],
-                os.path.basename(a["path"])) for a in tracks.get("sfx", [])]  # fmt: skip
+    if not any(seg["kind"] != "card" for seg in segs):
+        v1.append('<div class="dk-empty">把左邊素材庫的縮圖拖到這裡（或點一下縮圖）加入片段</div>')
+    v1.append('<div class="dk-slot"></div>')
+    v2 = [block(o["start"], o["end"], TRACK_COLORS["V2"], os.path.basename(o["path"]), "", "V2", i)
+          for i, o in enumerate(tracks.get("overlays", []))]  # fmt: skip
+    tt = [block(t["start"], t["end"], TRACK_COLORS["T"], t["text"], "", "T", i) for i, t in enumerate(tracks.get("texts", []))]
+    a2 = [block(a["start"], min(total, a["start"] + float(a.get("seconds") or SFX_VIEW_SECONDS)), TRACK_COLORS["A2"],
+                os.path.basename(a["path"]), "", "A2", i, handles=False) for i, a in enumerate(tracks.get("sfx", []))]  # fmt: skip
     a3 = [block(0, total, TRACK_COLORS["A3"], f"♪ {music_name}")] if music_name else []
+    tools = "".join(f'<button type="button" data-dk="{a}" title="{_esc(tip)}">{_esc(label)}</button>' for a, label, tip in TOOLBAR)
     body = "".join([
-        row("", "", "".join(ticks), 20),
+        row("", "", "".join(ticks), 20, "dk-ruler"),
         row("V2", "疊圖", "".join(v2)),
-        row("V1", "主影片", "".join(v1), 52),
+        row("V1", "主影片", "".join(v1), 56, "dk-main"),
         row("T", "文字", "".join(tt)),
         row("A1", "原聲", "".join(a1)),
         row("A2", "音效", "".join(a2)),
         row("A3", "配樂", "".join(a3)),
     ])  # fmt: skip
-    return (f'<div style="background:#0d1117;border:1px solid #222a35;border-radius:12px;overflow-x:auto;'
-            f'font-family:system-ui,sans-serif">{body}</div>'
-            f'<div style="color:#9aa4b2;font-size:12px;margin-top:6px">總長 {total:.1f} 秒｜每秒 {pps:.0f} px</div>')  # fmt: skip
+    return (f'<div class="dk-tl" data-auto-pps="{pps:.2f}" data-total="{total:.3f}" style="--pps:{pps:.2f};--total:{total:.3f}">'
+            f'<div class="dk-tools">{tools}<span class="dk-zoom"></span>'
+            f'<span class="dk-hint">拖片段＝換順序｜拖邊緣＝改長度｜✕／Delete＝刪除｜從素材庫拖進來＝插入</span></div>'
+            f'<div class="dk-scroll">{body}</div>'
+            f'<div class="dk-foot">總長 {total:.1f} 秒</div></div>')  # fmt: skip
 
 
 # ---------------------------------------------------------------- render
@@ -537,10 +608,12 @@ def render(
     log(f"開始剪接：{len(clips)} 支片段 → {out}")
 
     segments, seconds, overlaps, measured = [], [], [], []
+    spans = [None] * len(items)  # [in, out] of each trimmed video
     title_blocks = _card_blocks(work, "title", title) if title_seconds > 0 else []
     if title_blocks:
         frame = os.path.join(work, "first_frame.png")
-        do([ffmpeg, *dc.QUIET, "-i", clips[0], "-frames:v", "1", frame], "取第一支片段的首幀當片頭背景")
+        start = ["-ss", f"{float(items[0].get('trim_in') or 0):.3f}"] if items[0].get("trim_in") else []
+        do([ffmpeg, *dc.QUIET, *start, "-i", clips[0], "-frames:v", "1", frame], "取第一支片段的首幀當片頭背景")
         frame = frame if items[0]["kind"] == "video" else clips[0]
         card = os.path.join(work, "title_card.mkv")
         length = dc.frame_exact(title_seconds)
@@ -561,20 +634,29 @@ def render(
             length = cc.duration_seconds(probe)
             if length is None:
                 raise gc.UsageError(f"讀不到片段長度：{clip}（ffmpeg：{probe.strip()[-200:]}）")
-            duration = dc.frame_exact(length)
+            tin, tout = item_span(dict(item, source_seconds=length))
+            trimmed = tin > 0.001 or tout < length - 0.001
+            spans[i] = [tin, tout] if trimmed else None
+            duration = dc.frame_exact(tout - tin)
+
+            def part(cmd, clip=clip, tin=tin, tout=tout, trimmed=trimmed):
+                return _seek(cmd, clip, tin, tout - tin) if trimmed else cmd
+
+            if trimmed:
+                log(f"  只用 {tin:.2f}～{tout:.2f} 秒（原片 {length:.2f} 秒）")
             if "Audio:" in probe:
-                info = do(dc.loudness_command(ffmpeg, clip), f"量測片段 {i + 1}：{os.path.basename(clip)}")
+                info = do(part(dc.loudness_command(ffmpeg, clip)), f"量測片段 {i + 1}：{os.path.basename(clip)}")
                 loudness = dc.integrated_loudness(info)
                 gain = cc.clip_gain_db(loudness)
                 log(
                     f"  長度 {duration:.2f} 秒、響度 {loudness} LUFS → 增益 {gain:+.1f} dB（對齊 {cc.CLIP_REFERENCE} LUFS）"
                 )
-                do(ap.shot_command(ffmpeg, clip, segment, duration, [tag] if tag else [], gain),
+                do(part(ap.shot_command(ffmpeg, clip, segment, duration, [tag] if tag else [], gain)),
                    f"片段 {i + 1} 放大到 1080×1920")  # fmt: skip
             else:
                 loudness = None
                 log(f"  長度 {duration:.2f} 秒、沒有聲音軌（補上靜音）")
-                cmd = dc.segment_command(ffmpeg, out=segment, duration=duration, video=clip)
+                cmd = part(dc.segment_command(ffmpeg, out=segment, duration=duration, video=clip))
                 do(_tagged(cmd, tag), f"片段 {i + 1} 放大到 1080×1920（無聲）")
         if segments:
             overlaps.append(into[i])
@@ -589,7 +671,8 @@ def render(
             [
                 ffmpeg,
                 *dc.QUIET,
-                *(["-sseof", "-0.2"] if items[-1]["kind"] == "video" else []),
+                *((["-ss", f"{max(spans[-1][1] - 0.2, 0):.3f}"] if spans[-1] else ["-sseof", "-0.2"])
+                  if items[-1]["kind"] == "video" else []),  # fmt: skip
                 "-i",
                 clips[-1],
                 "-frames:v",
@@ -660,6 +743,7 @@ def render(
         "output": out,
         "clips": [os.path.abspath(c) for c in clips],
         "transitions": labels,
+        "trims": spans,
         "overlaps_seconds": [round(t, 3) for t in overlaps],
         "title": list(title) if title_blocks else None,
         "ending": list(ending) if ending_blocks else None,
@@ -686,11 +770,135 @@ def render(
 # returns a new list and the index to select afterwards; nothing here touches disk.
 
 
-def timeline_add(timeline, name, transition=DEFAULT_TRANSITION, **extra):
-    """extra: path, kind ("video" / "image"), seconds (images), thumb - whatever the desk wants to carry along."""
+def _valid(items, index):
+    return index is not None and 0 <= index < len(items)
+
+
+def timeline_add(timeline, name, transition=DEFAULT_TRANSITION, at=None, **extra):
+    """extra: path, kind ("video" / "image"), seconds (images), source_seconds (videos), thumb - whatever the desk
+    wants to carry along. at: the position to insert at (default: the end)."""
     items = [dict(t) for t in timeline or []]
-    items.append({"name": name, "transition": transition, **extra})
-    return items, len(items) - 1
+    at = len(items) if at is None else max(0, min(int(at), len(items)))
+    items.insert(at, {"name": name, "transition": transition, **extra})
+    return items, at
+
+
+def timeline_move_to(timeline, index, to):
+    """Drag and drop on the main track: the clip at `index` ends up at position `to`."""
+    items = [dict(t) for t in timeline or []]
+    if not _valid(items, index):
+        return items, index
+    to = max(0, min(int(to), len(items) - 1))
+    items.insert(to, items.pop(index))
+    return items, to
+
+
+def _snap(seconds):
+    return round(float(seconds) * 10) / 10  # dragging snaps to tenths of a second
+
+
+def timeline_trim(timeline, index, edge, delta, clip_seconds=None):
+    """Drag a clip's edge by `delta` seconds. A video moves its in point (edge "in") or out point ("out") inside its own
+    length; an image has no in point, so either edge changes its length. At least MIN_PIECE_SECONDS stays."""
+    items = [dict(t) for t in timeline or []]
+    if not _valid(items, index) or edge not in ("in", "out"):
+        return items
+    item, delta = items[index], float(delta)
+    if item.get("kind") == "image":
+        seconds = float(item.get("seconds") or IMAGE_SECONDS) + (delta if edge == "out" else -delta)
+        item["seconds"] = min(max(_snap(seconds), MIN_PIECE_SECONDS), 30.0)
+        return items
+    whole = source_seconds(item, clip_seconds)
+    tin, tout = item_span(item, clip_seconds)
+    if edge == "in":
+        tin = min(max(_snap(tin + delta), 0.0), tout - MIN_PIECE_SECONDS)
+    else:
+        tout = max(min(_snap(tout + delta), whole), tin + MIN_PIECE_SECONDS)
+    return _with_span(items, index, tin, tout, whole)
+
+
+def _with_span(items, index, tin, tout, whole):
+    item = items[index]
+    item["trim_in"] = round(tin, 3) if tin > 0.001 else 0.0
+    item["trim_out"] = None if tout >= whole - 0.001 else round(tout, 3)
+    item["source_seconds"] = whole
+    return items
+
+
+def timeline_set_trim(timeline, index, tin, tout, clip_seconds=None):
+    """Type a video's in and out points (seconds into the clip); they are kept inside the clip's own length."""
+    items = [dict(t) for t in timeline or []]
+    if not _valid(items, index) or items[index].get("kind") == "image":
+        return items
+    try:
+        tin, tout = float(tin or 0), float(tout)
+    except (TypeError, ValueError):
+        raise gc.UsageError("入點和出點要是數字（秒）") from None
+    whole = source_seconds(items[index], clip_seconds)
+    if tin < 0 or tout > whole + 0.05 or tout - tin < MIN_PIECE_SECONDS:
+        raise gc.UsageError(f"入點要 ≥ 0、出點要 ≤ {whole:.2f}，而且至少留 {MIN_PIECE_SECONDS} 秒（{tin:g}～{tout:g}）")
+    return _with_span(items, index, tin, min(tout, whole), whole)
+
+
+def timeline_split(timeline, index, at, clip_seconds=None):
+    """The razor: cut the clip at `index` into two, `at` seconds after its start on the timeline. The right piece is
+    joined with a hard cut and is selected. Returns the timeline unchanged when either piece would be too short."""
+    items = [dict(t) for t in timeline or []]
+    if not _valid(items, index):
+        return items, index
+    item = items[index]
+    length = item_seconds(item, clip_seconds)
+    at = _snap(at)
+    if not MIN_PIECE_SECONDS <= at <= length - MIN_PIECE_SECONDS:
+        raise gc.UsageError(f"切點離片段頭尾要至少 {MIN_PIECE_SECONDS} 秒（這段長 {length:.1f} 秒，點在 {at:.1f} 秒）")
+    left, right = dict(item), dict(item, transition=CUT)
+    if item.get("kind") == "image":
+        left["seconds"], right["seconds"] = at, round(length - at, 3)
+        items[index : index + 1] = [left, right]
+    else:
+        whole = source_seconds(item, clip_seconds)
+        tin, tout = item_span(item, clip_seconds)
+        items[index : index + 1] = [left, right]
+        _with_span(items, index, tin, tin + at, whole)
+        _with_span(items, index + 1, tin + at, tout, whole)
+    return items, index + 1
+
+
+def timeline_duplicate(timeline, index):
+    """A copy of the clip right after it (same trim, a hard cut into it), selected."""
+    items = [dict(t) for t in timeline or []]
+    if not _valid(items, index):
+        return items, index
+    items.insert(index + 1, dict(items[index], transition=CUT))
+    return items, index + 1
+
+
+TRACK_KEYS = {"T": "texts", "V2": "overlays", "A2": "sfx"}  # the timeline's lane names -> the tracks dict
+
+
+def track_set_span(tracks, key, index, start, end=None):
+    """Move or resize a block of an extra track (texts / overlays: start and end; sfx: start only), snapped to tenths
+    of a second and kept at 0 or later with at least 0.2 s of length."""
+    new = {k: [dict(e) for e in v] for k, v in (tracks or {}).items()}
+    entries = new.get(key, [])
+    if not _valid(entries, index):
+        return new
+    entry = entries[index]
+    start = max(_snap(start), 0.0)
+    if key == "sfx":
+        entry["start"] = start
+        return new
+    end = start + 0.2 if end is None else _snap(end)
+    entry["start"], entry["end"] = start, round(max(end, start + 0.2), 3)
+    return new
+
+
+def track_remove(tracks, key, index):
+    """One block of an extra track removed (any block, not only the last one)."""
+    new = {k: [dict(e) for e in v] for k, v in (tracks or {}).items()}
+    if _valid(new.get(key, []), index):
+        new[key].pop(index)
+    return new
 
 
 def timeline_set_seconds(timeline, index, seconds):
@@ -731,14 +939,14 @@ def timeline_set_transition(timeline, index, label):
 
 def timeline_seconds(timeline, clip_seconds, title_seconds=0.0, ending_seconds=0.0, has_title=False, has_ending=False):
     """The cut's length as render() will make it: segments minus the overlap at every boundary. clip_seconds maps a
-    clip name to its length (None/missing counts as 5.17 s, a 5 s H3 clip)."""
+    clip name to its length (None/missing counts as CLIP_SECONDS, a 5 s H3 clip); trims and image lengths count."""
     parts, overlaps = [], []
     if has_title and title_seconds > 0:
         parts.append(dc.frame_exact(title_seconds))
     for item in timeline or []:
         if parts:
             overlaps.append(transition_seconds(item["transition"]))
-        parts.append(dc.frame_exact(clip_seconds.get(item["name"]) or 5.17))
+        parts.append(dc.frame_exact(item_seconds(item, clip_seconds)))
     if has_ending and ending_seconds > 0 and parts:
         overlaps.append(END_TRANSITION)
         parts.append(dc.frame_exact(ending_seconds))
