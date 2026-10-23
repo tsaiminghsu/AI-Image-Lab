@@ -192,8 +192,18 @@ def video_seconds(path, ffmpeg=None, run=subprocess.run):
     return _LENGTHS[key]
 
 
-def list_media(clips_dir=None, imports_dir=None, ffmpeg=None, run=subprocess.run):
-    """Pictures for the main track: the generated H3 clips plus imported videos and images, newest first."""
+def fill_seconds(rows, ffmpeg=None, run=subprocess.run):
+    """Measure the length of the videos in `rows` that have none yet (cached per file, see video_seconds)."""
+    for r in rows:
+        if r["kind"] == "video" and not r["seconds"]:
+            r["seconds"] = video_seconds(r["path"], ffmpeg, run)
+    return rows
+
+
+def list_media(clips_dir=None, imports_dir=None, ffmpeg=None, run=subprocess.run, measure=True):
+    """Pictures for the main track: the generated H3 clips plus imported videos and images, newest first. With
+    measure=False the lengths of imported videos are not read (one ffmpeg call each the first time): a caller that only
+    shows one page measures that page with fill_seconds."""
     imports_dir = imports_dir or od.imports_dir()
     rows = [dict(r, kind="video", source="生成") for r in list_clips(clips_dir)]
     if os.path.isdir(imports_dir):
@@ -203,9 +213,8 @@ def list_media(clips_dir=None, imports_dir=None, ffmpeg=None, run=subprocess.run
             if kind in ("video", "image"):
                 rows.append({"path": path, "name": f, "seconds": None, "line": "", "kind": kind, "source": "匯入",
                              "mtime": os.path.getmtime(path)})  # fmt: skip
-    for r in rows:
-        if r["kind"] == "video" and not r["seconds"]:
-            r["seconds"] = video_seconds(r["path"], ffmpeg, run)
+    if measure:
+        fill_seconds(rows, ffmpeg, run)
     return sorted(rows, key=lambda r: r["mtime"], reverse=True)
 
 

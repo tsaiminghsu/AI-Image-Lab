@@ -349,3 +349,25 @@ def test_an_imported_video_is_measured_once_so_the_estimate_matches_the_cut(tmp_
     assert len(calls) == 1  # cached by path and mtime
     segs, total = d.layout([{"name": "short.mp4", "transition": "硬切", "kind": "video"}], {"short.mp4": 3.0})
     assert total == dc.frame_exact(3.0)  # not the 5.17 s fallback
+
+
+def test_list_media_can_skip_measuring_and_fill_seconds_measures_only_what_it_is_given(tmp_path):
+    clips, imports = tmp_path / "clips", tmp_path / "imports"
+    clips.mkdir()
+    imports.mkdir()
+    for name in ("a.mp4", "b.mp4", "c.mp4"):
+        (imports / name).write_bytes(b"x")
+    probed = []
+
+    def run(cmd, **kw):
+        probed.append(cmd[-1])
+        return type(
+            "R", (), {"stdout": "", "stderr": "  Duration: 00:00:03.50, start: 0.0, bitrate: 1 kb/s", "returncode": 1}
+        )()
+
+    rows = d.list_media(str(clips), str(imports), ffmpeg="ffmpeg", run=run, measure=False)
+    assert len(rows) == 3 and probed == [] and all(r["seconds"] is None for r in rows)  # nothing was probed
+    d.fill_seconds(rows[:1], ffmpeg="ffmpeg", run=run)
+    assert len(probed) == 1 and rows[0]["seconds"] == 3.5 and rows[1]["seconds"] is None  # only the one given
+    measured = d.list_media(str(clips), str(imports), ffmpeg="ffmpeg", run=run)
+    assert all(r["seconds"] == 3.5 for r in measured)  # the default still measures every clip

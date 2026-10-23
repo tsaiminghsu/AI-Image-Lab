@@ -1534,12 +1534,23 @@ def _media_index():
     return {r["path"]: r for r in director.list_media()}
 
 
+DESK_PAGE_SIZES = [10, 20, 30, 50, 100]
+# Which page of the media bin is shown. One GUI, one person: a module-level view is enough, and it keeps the many places
+# that refresh the bin (after a clip is made, an import, a changed output folder) working without a new argument.
+_DESK_VIEW = {"page": 1, "size": 10, "total": 0, "pages": 1}
+
+
 def desk_library():
-    """The media bin: generated clips and imported videos/images, newest first."""
+    """One page of the media bin: generated clips and imported videos/images, newest first. Only that page's lengths
+    and thumbnails are made, so a bin with hundreds of clips opens as fast as one with ten."""
     import director
 
+    rows = director.list_media(measure=False)
+    shown, total, pages, page = gallery_log.paginate(rows, _DESK_VIEW["page"], _DESK_VIEW["size"])
+    _DESK_VIEW.update(page=page, total=total, pages=pages)
+    director.fill_seconds(shown)
     items, paths = [], []
-    for r in director.list_media():
+    for r in shown:
         picture = r["path"] if r["kind"] == "image" else (director.thumbnail(r["path"]) or r["path"])
         seconds = f"{r['seconds']:.1f}s" if r["seconds"] else ("圖片" if r["kind"] == "image" else "影片")
         short = r["name"].removeprefix("h3_local_").rsplit(".", 1)[0]
@@ -1562,22 +1573,63 @@ def _audio_choices():
     return [(os.path.basename(p), p) for p in director.list_audio()]
 
 
+def _desk_gallery_update(items):
+    size = max(1, min(int(_DESK_VIEW["size"]), gallery_log.MAX_PAGE_SIZE))
+    label = f"素材庫｜共 {_DESK_VIEW['total']} 個｜第 {_DESK_VIEW['page']} / {_DESK_VIEW['pages']} 頁（每頁 {size} 個）"
+    return gr.update(value=items, selected_index=None, label=label)
+
+
 def desk_library_refresh():
     items, paths = desk_library()
-    return (gr.update(value=items, selected_index=None), paths, gr.update(choices=_overlay_choices()),
+    return (_desk_gallery_update(items), paths, gr.update(choices=_overlay_choices()),
             gr.update(choices=_audio_choices()))  # fmt: skip
+
+
+def _desk_page(page=None, size=None):
+    """Show another page (or page size) of the media bin; the overlay and sound pickers do not change."""
+    if size is not None:
+        _DESK_VIEW["size"] = int(size)
+    if page is not None:
+        _DESK_VIEW["page"] = int(page)
+    items, paths = desk_library()
+    return _desk_gallery_update(items), paths, gr.update(), gr.update(), _DESK_VIEW["page"]
+
+
+def desk_page_size(size):
+    return _desk_page(page=1, size=size)
+
+
+def desk_page_first():
+    return _desk_page(page=1)
+
+
+def desk_page_prev():
+    return _desk_page(page=_DESK_VIEW["page"] - 1)
+
+
+def desk_page_next():
+    return _desk_page(page=_DESK_VIEW["page"] + 1)
+
+
+def desk_page_last():
+    return _desk_page(page=10**9)  # clamped to the last page
+
+
+def desk_page_goto(page):
+    return _desk_page(page=page or 1)
 
 
 def _import(paths):
     import director
 
     report = director.import_media(paths)
+    _DESK_VIEW["page"] = 1  # newest first: what was just imported is on the first page
     items, media = desk_library()
     names = "、".join(os.path.basename(p) for p in report["imported"])
     note = f"✔ 匯入 {len(report['imported'])} 個：{names}"
     if report["skipped"]:
         note += f"\n\n略過（格式不支援）：{'、'.join(report['skipped'])}"
-    return (gr.update(value=items, selected_index=None), media, gr.update(choices=_overlay_choices()),
+    return (_desk_gallery_update(items), media, gr.update(choices=_overlay_choices()),
             gr.update(choices=_audio_choices()), note)  # fmt: skip
 
 
@@ -1611,6 +1663,7 @@ def _output_dir_note(prefix=""):
 
 
 def _output_dir_view(note):
+    _DESK_VIEW["page"] = 1  # another folder: start at its first page
     gallery, media, overlay, sfx = desk_library_refresh()
     return (od.current(), note, gallery, media, overlay, sfx, f"匯入的檔案會複製到 `{od.imports_dir()}`")
 
@@ -2593,7 +2646,19 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 with gr.Tab("素材庫"):
                                     desk_library_gallery = gr.Gallery(
                                         value=_desk_items, columns=3, height=430, allow_preview=False, object_fit="cover",
-                                        show_label=False, label="素材庫")  # fmt: skip
+                                        show_label=True,
+                                        label=f"素材庫｜共 {_DESK_VIEW['total']} 個｜第 {_DESK_VIEW['page']} / {_DESK_VIEW['pages']} 頁"
+                                              f"（每頁 {_DESK_VIEW['size']} 個）")  # fmt: skip
+                                    with gr.Row():
+                                        desk_size = gr.Dropdown(DESK_PAGE_SIZES, value=_DESK_VIEW["size"],
+                                                                label="每頁幾個", scale=2, min_width=90)
+                                        desk_page = gr.Number(label="頁碼", value=_DESK_VIEW["page"], precision=0,
+                                                              minimum=1, scale=2, min_width=80)
+                                    with gr.Row():
+                                        desk_first_btn = gr.Button("⏮", size="sm", min_width=40)
+                                        desk_prev_btn = gr.Button("◀ 上一頁", size="sm")
+                                        desk_next_btn = gr.Button("下一頁 ▶", size="sm")
+                                        desk_last_btn = gr.Button("⏭", size="sm", min_width=40)
                                     desk_refresh_btn = gr.Button("🔄 重新整理", size="sm")
                                 with gr.Tab("匯入"):
                                     desk_upload_files = gr.File(
@@ -2690,6 +2755,13 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     demo.load(output_dir_show, inputs=None, outputs=[out_dir_box, out_dir_info])  # F5 shows the saved setting
                     desk_refresh_btn.click(desk_library_refresh, inputs=None,
                                            outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick])  # fmt: skip
+                    _desk_page_out = [desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick, desk_page]
+                    desk_size.change(desk_page_size, inputs=desk_size, outputs=_desk_page_out)
+                    desk_page.submit(desk_page_goto, inputs=desk_page, outputs=_desk_page_out)
+                    desk_first_btn.click(desk_page_first, inputs=None, outputs=_desk_page_out)
+                    desk_prev_btn.click(desk_page_prev, inputs=None, outputs=_desk_page_out)
+                    desk_next_btn.click(desk_page_next, inputs=None, outputs=_desk_page_out)
+                    desk_last_btn.click(desk_page_last, inputs=None, outputs=_desk_page_out)
                     desk_upload_files.upload(desk_upload, inputs=desk_upload_files,
                                              outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick,
                                                       desk_import_info])  # fmt: skip
