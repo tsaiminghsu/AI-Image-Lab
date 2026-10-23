@@ -778,7 +778,8 @@ def _pony_zimage_inputs(character, anchor, custom_anchor, pose_library, resoluti
 @_show_usage_errors
 def generate_pony_zimage(character, anchor, custom_anchor, prompt, scene, tier, negative_prompt, seed,
                          ip_adapter_weight, pose_library, controlnet_strength, resolution, pony_checkpoint, denoise,
-                         skip_refine, use_qwen, force_local, progress=gr.Progress()):
+                         pony_steps, pony_cfg, zimage_steps, zimage_cfg, skip_refine, use_qwen, force_local,
+                         progress=gr.Progress()):
     """The 🧩 integration tab: Pony decides who and what pose, Z-Image re-renders the material. Streams
     (Pony picture, final picture, English prompts, log): the log box and the terminal show each step, the ComfyUI step
     bar and a GPU/RAM line every 10 s; the two pictures stay visible so they can be compared."""
@@ -828,6 +829,8 @@ def generate_pony_zimage(character, anchor, custom_anchor, prompt, scene, tier, 
                                   prompt=english, extra_negative=negative, tier=tier, trigger=trigger,
                                   anchor_path=anchor_path, out_dir=out_dir, seed=int(seed), filename=stem,
                                   ip_adapter_weight=ip_adapter_weight, denoise=float(denoise),
+                                  pony_steps=int(pony_steps), pony_cfg=float(pony_cfg),
+                                  zimage_steps=int(zimage_steps), zimage_cfg=float(zimage_cfg),
                                   pony_checkpoint=pony_checkpoint, skip_refine=bool(skip_refine),
                                   refine_prompt=refine_prompt, pose_name=pose_name,
                                   controlnet_strength=controlnet_strength if pose_name else None,
@@ -875,7 +878,8 @@ def _batch_status(records, total, note=""):
 @_show_usage_errors
 def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, scenes, tier, negative_prompt,
                                ip_adapter_weight, pose_library, controlnet_strength, resolution, pony_checkpoint,
-                               denoise, skip_refine, use_qwen, per_prompt, force_local, progress=gr.Progress()):
+                               denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, skip_refine, use_qwen,
+                               per_prompt, force_local, progress=gr.Progress()):
     """Batch button of the 🧩 tab: one prompt per line, `per_prompt` pictures each, every picture with its own random seed.
     Streams (gallery items, status, log) while the card works: the log box and the terminal show every step, the ComfyUI
     step bar and a GPU/RAM line every 10 s, and each finished picture is added to the wall."""
@@ -902,7 +906,9 @@ def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, s
     batch_dir = pony_zimage_batch.new_batch_dir(out_root)
     settings = rp.load_settings()
     meta = {"created": time.strftime("%Y-%m-%d %H:%M:%S"), "pony_checkpoint": pony_checkpoint,
-            "denoise": float(denoise), "skip_refine": bool(skip_refine), "tier": tier, "qwen": bool(use_qwen),
+            "denoise": float(denoise), "pony_steps": int(pony_steps), "pony_cfg": float(pony_cfg),
+            "zimage_steps": int(zimage_steps), "zimage_cfg": float(zimage_cfg),
+            "skip_refine": bool(skip_refine), "tier": tier, "qwen": bool(use_qwen),
             "per_prompt": int(per_prompt), "prompts": prompts}
     items, records = [], []
 
@@ -934,6 +940,8 @@ def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, s
                 return gc.gen_pony_zimage(
                     prepared["pony"], negative_prompt, tier, trigger, anchor_path, batch_dir, job.seed, stem,
                     ip_adapter_weight, denoise=float(denoise), pony_checkpoint=pony_checkpoint,
+                    pony_steps=int(pony_steps), pony_cfg=float(pony_cfg), zimage_steps=int(zimage_steps),
+                    zimage_cfg=float(zimage_cfg),
                     skip_refine=bool(skip_refine), refine_prompt=prepared["zimage"], pose_name=pose_name,
                     controlnet_strength=controlnet_strength if pose_name else None,
                     width=width, height=height, use_facedetailer=bool(anchor_path), hq=True, log=log)
@@ -2751,6 +2759,21 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             pz_resolution = gr.Radio(RESOLUTION_CHOICES, value=RESOLUTION_AUTO, label="畫布比例")
                             pz_denoise = gr.Slider(0.1, 0.8, value=client.ZIMAGE_REFINE_DENOISE, step=0.05,
                                                    label="Z-Image 重畫強度（0.2 臉最接近底圖，0.3 開始變老，0.4 以上開始換人）")
+                            with gr.Accordion("進階：Steps／CFG（預設就是目前用的值，不調整結果跟以前一樣）", open=False):
+                                gr.Markdown(
+                                    "**Steps** 越多越細緻但越慢；**CFG** 越高越貼 prompt、但太高會過飽和或僵硬。"
+                                    f"CFG 最低 {client.SAFETY_MIN_CFG}（再低 ComfyUI 會跳過負面詞，連年齡安全詞一起失效）。"
+                                    "Z-Image Turbo 是蒸餾模型，8 步就是它設計的值，加步數通常沒有幫助。")
+                                with gr.Row():
+                                    pz_pony_steps = gr.Slider(10, 50, value=client.HQ_BASE_STEPS, step=1,
+                                                              label=f"Pony 底圖 Steps（預設 {client.HQ_BASE_STEPS}）")
+                                    pz_pony_cfg = gr.Slider(client.SAFETY_MIN_CFG, 12, value=client.CFG, step=0.5,
+                                                            label=f"Pony 底圖 CFG Scale（預設 {client.CFG}）")
+                                with gr.Row():
+                                    pz_zimage_steps = gr.Slider(4, 30, value=client.ZIMAGE_STEPS, step=1,
+                                                                label=f"Z-Image 重畫 Steps（預設 {client.ZIMAGE_STEPS}）")
+                                    pz_zimage_cfg = gr.Slider(client.SAFETY_MIN_CFG, 6, value=client.ZIMAGE_CFG, step=0.5,
+                                                              label=f"Z-Image 重畫 CFG Scale（預設 {client.ZIMAGE_CFG}）")
                             pz_qwen = gr.Checkbox(value=True, label="用 Qwen 改寫（本機 qwen3.5:9b：中文 → Pony 標籤＋Z-Image 句子，兩段各用適合的寫法；"
                                                                     "沒勾就用一般翻譯。需要本機有 Ollama 和 qwen3.5:9b，約多 10-30 秒）")
                             pz_skip = gr.Checkbox(value=False, label="只出 Pony 底圖，不做 Z-Image 重畫（先確認構圖再花時間）")
@@ -2820,12 +2843,14 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     _pz_picture_run = pz_btn.click(generate_pony_zimage,
                                  inputs=[pz_character, pz_anchor, pz_custom_anchor, pz_prompt, pz_scene, pz_tier,
                                          pz_negative, pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
-                                         pz_resolution, pz_pony, pz_denoise, pz_skip, pz_qwen, pz_force_local],
+                                         pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                         pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_force_local],
                                  outputs=[pz_base_out, pz_final_out, pz_sent_prompt, pz_log], concurrency_id="gpu")
                     pz_batch_btn.click(generate_pony_zimage_batch,
                                        inputs=[pz_character, pz_anchor, pz_custom_anchor, pz_prompt, pz_batch_scenes,
                                                pz_tier, pz_negative, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
-                                               pz_resolution, pz_pony, pz_denoise, pz_skip, pz_qwen, pz_per_prompt,
+                                               pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                               pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_per_prompt,
                                                pz_force_local],
                                        outputs=[pz_wall, pz_batch_status, pz_batch_log], concurrency_id="gpu")
                     # no concurrency_id: the stop click must run while the batch holds the "gpu" slot

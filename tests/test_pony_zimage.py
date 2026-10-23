@@ -61,11 +61,13 @@ def stages(monkeypatch, tmp_path):
     calls = {}
 
     def fake_gen_custom(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed, filename, ip_weight, **kw):
-        calls["pony"] = dict(filename=filename, checkpoint=kw.get("checkpoint"))
+        calls["pony"] = dict(
+            filename=filename, checkpoint=kw.get("checkpoint"), steps=kw.get("steps"), cfg=kw.get("cfg")
+        )
         (tmp_path / f"{filename}.png").write_bytes(b"png")
 
     def fake_refine(path, prompt, negative, seed, prefix, denoise, **kw):
-        calls["refine"] = dict(path=path, prompt=prompt, negative=negative, denoise=denoise)
+        calls["refine"] = dict(path=path, prompt=prompt, negative=negative, denoise=denoise, extra=kw)
         raw = tmp_path / "raw.png"
         raw.write_bytes(b"png")
         return str(raw)
@@ -128,3 +130,46 @@ def test_only_pony_checkpoints_and_sane_denoise_are_accepted(stages):
         run(tmp_path, pony_checkpoint="juggernaut")
     with pytest.raises(gc.UsageError):
         run(tmp_path, denoise=0.0)
+
+
+def test_steps_and_cfg_reach_each_stage_and_are_left_alone_when_not_given(stages):
+    calls, tmp_path = stages
+    run(tmp_path)
+    assert calls["pony"]["steps"] is None and calls["pony"]["cfg"] is None and calls["refine"]["extra"] == {}
+    run(tmp_path, pony_steps=30, pony_cfg=5.5, zimage_steps=10, zimage_cfg=3.0)
+    assert (calls["pony"]["steps"], calls["pony"]["cfg"]) == (30, 5.5)
+    assert calls["refine"]["extra"] == {"steps": 10, "cfg": 3.0}
+
+
+def test_a_bad_steps_or_cfg_is_refused_before_the_pony_stage_runs(stages):
+    calls, tmp_path = stages
+    for bad in ({"pony_steps": 0}, {"pony_cfg": 1.0}, {"zimage_steps": 500}, {"zimage_cfg": 1.0}):
+        with pytest.raises(gc.UsageError):
+            run(tmp_path, **bad)
+    assert "pony" not in calls  # nothing ran: no minutes of Pony work thrown away by a typo in the second stage
+
+
+def test_the_hq_path_gets_the_pony_steps_and_cfg(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(client, "submit_generation_hq", lambda **kw: seen.update(kw) or str(tmp_path / "raw.png"))
+    (tmp_path / "raw.png").write_bytes(b"png")
+    gc.gen_custom(
+        "p",
+        "",
+        "safe",
+        None,
+        None,
+        str(tmp_path),
+        1,
+        "x",
+        1.0,
+        checkpoint="cyberrealistic_pony",
+        hq=True,
+        steps=31,
+        cfg=4.5,
+    )
+    assert seen["steps"] == 31 and seen["cfg"] == 4.5
+    seen.clear()
+    (tmp_path / "raw.png").write_bytes(b"png")  # the first call moved it
+    gc.gen_custom("p", "", "safe", None, None, str(tmp_path), 1, "x", 1.0, checkpoint="cyberrealistic_pony", hq=True)
+    assert "steps" not in seen and "cfg" not in seen  # not given: the workflow's own defaults stay

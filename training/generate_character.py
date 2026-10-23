@@ -673,10 +673,26 @@ def _checkpoint_family(checkpoint_key):
     return "sdxl"
 
 
+def sampling_kwargs(steps=None, cfg=None):
+    """The sampler settings a caller chose, as submit_* keyword arguments (only those given). cfg below
+    SAFETY_MIN_CFG is refused, not floored: at cfg 1.0 ComfyUI skips the negative prompt and with it the safety terms."""
+    out = {}
+    if steps is not None:
+        if not 1 <= int(steps) <= 100:
+            raise UsageError(f"steps must be between 1 and 100, got {steps}")
+        out["steps"] = int(steps)
+    if cfg is not None:
+        if not client.SAFETY_MIN_CFG <= float(cfg) <= 20:
+            raise UsageError(f"cfg must be between {client.SAFETY_MIN_CFG} and 20 (below {client.SAFETY_MIN_CFG} "
+                             f"ComfyUI skips the negative prompt, including the mandatory safety terms), got {cfg}")
+        out["cfg"] = float(cfg)
+    return out
+
+
 def _run_hq(full_prompt, negative_prompt, seed, stem, trigger, anchor_path, pose_reference_path,
             width, height, ip_adapter_weight, effective_checkpoint, lora_strength,
             character_lora_strength, controlnet_strength, hires_denoise, use_facedetailer,
-            face_denoise, hand_denoise, pose_is_skeleton=False):
+            face_denoise, hand_denoise, pose_is_skeleton=False, sampling=None):
     """Resolves the per-character LoRA (if any), lowers FaceID weight when a
     LoRA carries identity, uploads anchor/pose, and calls submit_generation_hq.
     Shared by gen_custom's HQ branch. anchor_path (IP-Adapter) and
@@ -719,6 +735,7 @@ def _run_hq(full_prompt, negative_prompt, seed, stem, trigger, anchor_path, pose
         hq_kwargs["lora_strength"] = 0.0  # style slider was tuned for juggernaut, off for Pony
     if controlnet_strength is not None:
         hq_kwargs["controlnet_strength"] = controlnet_strength
+    hq_kwargs.update(sampling or {})
 
     return client.submit_generation_hq(
         prompt=full_prompt,
@@ -1009,7 +1026,7 @@ def gen_custom(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed
                 style_positive=None, style_negative=None, checkpoint=None, lora_strength=None,
                 hq=True, character_lora_strength=None, hires_denoise=None,
                 facedetailer_face_denoise=None, facedetailer_hand_denoise=None, pose_name=None,
-                character_overrides=None):
+                character_overrides=None, steps=None, cfg=None):
     """Free-form prompt generation for one-off tests. The descriptive part of
     the prompt is fully up to the caller, but the safety negatives are not a
     dial that gets turned off here: AGE_SAFETY_NEGATIVE is always included,
@@ -1102,6 +1119,10 @@ def gen_custom(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed
     pose_reference_path, pose_is_skeleton = plan.pose_reference_path, plan.pose_is_skeleton
     width, height = plan.width, plan.height
     effective_checkpoint, ckpt_kwargs = plan.effective_checkpoint, plan.ckpt_kwargs
+    sampling = sampling_kwargs(steps, cfg)
+    if sampling and (is_zimage or is_sd15):
+        raise UsageError("steps / cfg can only be set here for SDXL / Pony checkpoints")
+    ckpt_kwargs = {**ckpt_kwargs, **sampling}
 
     os.makedirs(out_dir, exist_ok=True)
     stem = filename or f"custom_seed{seed}"
@@ -1119,7 +1140,7 @@ def gen_custom(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed
             hires_denoise, use_facedetailer,
             facedetailer_face_denoise if facedetailer_face_denoise is not None else facedetailer_denoise,
             facedetailer_hand_denoise,
-            pose_is_skeleton=pose_is_skeleton,
+            pose_is_skeleton=pose_is_skeleton, sampling=sampling,
         )
     elif pose_reference_path:
         ref_filename = client.upload_reference_image(anchor_path)
@@ -1211,7 +1232,7 @@ PONY_ZIMAGE_DEFAULT_PONY = "cyberrealistic_pony"
 
 def gen_pony_zimage(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed, filename, ip_adapter_weight,
                     denoise=None, pony_checkpoint=PONY_ZIMAGE_DEFAULT_PONY, skip_refine=False, refine_prompt=None,
-                    log=print, **custom_kwargs):
+                    log=print, pony_steps=None, pony_cfg=None, zimage_steps=None, zimage_cfg=None, **custom_kwargs):
     """Two stages in one call: a Pony checkpoint decides who it is and what the pose is (FaceID anchor, ControlNet
     pose, the character's text - everything gen_custom already does), then Z-Image Turbo re-renders that picture at a
     low denoise for skin, light and fabric texture. Z-Image has no FaceID or ControlNet, so it only touches texture;
@@ -1229,10 +1250,12 @@ def gen_pony_zimage(prompt, extra_negative, tier, trigger, anchor_path, out_dir,
     refine_denoise = client.ZIMAGE_REFINE_DENOISE if denoise is None else denoise
     if not 0.05 <= refine_denoise <= 1.0:
         raise UsageError(f"denoise must be between 0.05 and 1.0, got {refine_denoise}")
+    sampling_kwargs(pony_steps, pony_cfg)  # checked before the first stage runs, not after minutes of Pony work
+    refine_sampling = sampling_kwargs(zimage_steps, zimage_cfg)
     stem = filename or f"pony_zimage_seed{seed}"
     log(f"① Pony 底圖：{pony_checkpoint}，seed {seed}，載入模型並生成中…")
     gen_custom(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed, f"{stem}_pony", ip_adapter_weight,
-               checkpoint=pony_checkpoint, **custom_kwargs)
+               checkpoint=pony_checkpoint, steps=pony_steps, cfg=pony_cfg, **custom_kwargs)
     base_path = os.path.join(out_dir, f"{stem}_pony.png")
     log(f"① Pony 底圖完成：{base_path}")
     if skip_refine:
@@ -1247,7 +1270,7 @@ def gen_pony_zimage(prompt, extra_negative, tier, trigger, anchor_path, out_dir,
     )
     log(f"② Z-Image 重畫：denoise {refine_denoise}，換載 Z-Image 模型後重畫質感…")
     raw_path = client.submit_img2img_refine_zimage(
-        base_path, refine_prompt, refine_negative, seed, f"{stem}_zimg", denoise=refine_denoise,
+        base_path, refine_prompt, refine_negative, seed, f"{stem}_zimg", denoise=refine_denoise, **refine_sampling,
     )
     final_path = os.path.join(out_dir, f"{stem}.png")
     shutil.move(raw_path, final_path)
