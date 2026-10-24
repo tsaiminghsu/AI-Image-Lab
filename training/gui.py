@@ -1152,7 +1152,9 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
     def ask():
         try:
             _free_comfyui_models()
-            box["reply"] = prompt_chat.chat(history, text, system_extra=chat_settings.system_extra(current))
+            box["reply"] = prompt_chat.chat(
+                history, text,
+                system_extra=chat_settings.system_extra(current) if chat_settings.wants_settings(text) else "")
         except BaseException as exc:  # noqa: BLE001 - re-raised below, in the handler's own thread
             box["error"] = exc
 
@@ -1606,6 +1608,7 @@ DIRECTOR_CSS = """
 .desk-timeline .thumbnail-item.selected, .desk-library .thumbnail-item.selected { outline: 3px solid var(--color-accent); }
 .desk-export button.primary, .desk-toolbar button.primary { font-size: 1.05rem; min-height: 46px; border-radius: 12px; }
 .desk-hint { opacity: .8; font-size: .92rem; }
+#pz-chat-keys { display: none !important; }
 .desk-panel .tab-wrapper button, .desk-panel .tab-container button { padding: 4px 7px !important;
   font-size: 13px !important; }
 #desk-cmd { display: none !important; }
@@ -1814,6 +1817,28 @@ if (!window.__dkGlobal) {
     else if (k === 'escape') { window.__dk.tool = 'select'; window.__dk.pick = null; what = 'tool-select'; }
     if (what) { e.preventDefault(); window.__dkAct(what); }
   });
+}
+"""
+
+# Enter sends and Ctrl+Enter (or Shift+Enter) inserts a line break in the Qwen chat box, like the chat apps people know
+# (Gradio's own multi-line box does the opposite). Pressing Enter to confirm a Chinese input-method candidate must not
+# send, so key events of a composition are left alone.
+CHAT_KEYS_JS = r"""
+if (!window.__pzChatKeys) {
+  window.__pzChatKeys = true;
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !e.target.closest) return;
+    const box = e.target.closest('#pz-chat-msg textarea, #pz-chat-msg input');
+    if (!box || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (e.ctrlKey || e.shiftKey || e.metaKey || e.altKey) {
+      box.setRangeText('\n', box.selectionStart, box.selectionEnd, 'end');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    } else if (box.value.trim()) {
+      const btn = document.querySelector('#pz-chat-send');
+      if (btn && !btn.disabled) btn.click();
+    }
+  }, true);
 }
 """
 
@@ -2815,10 +2840,11 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         )
                         pz_chat = gr.Chatbot(label="和 Qwen 聊 prompt", height=320)
                         pz_chat_msg = gr.Textbox(
-                            label="想說的話（Enter 送出）", lines=2,
+                            label="想說的話（Enter 送出，Ctrl+Enter 換行）", lines=2, elem_id="pz-chat-msg",
                             placeholder="例如：我想要一個女生在咖啡廳窗邊看書的畫面，幫我想得更具體")
                         with gr.Row():
-                            pz_chat_send_btn = gr.Button("送出", variant="primary")
+                            pz_chat_send_btn = gr.Button("送出", variant="primary", elem_id="pz-chat-send")
+                            gr.HTML("", js_on_load=CHAT_KEYS_JS, apply_default_css=False, elem_id="pz-chat-keys")
                             pz_chat_prompt_btn = gr.Button("➡️ 填入 Prompt 欄")
                             pz_chat_motion_btn = gr.Button("➡️ 填入影片情境")
                             pz_chat_clear_btn = gr.Button("清除對話")

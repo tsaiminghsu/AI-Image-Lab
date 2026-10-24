@@ -46,6 +46,18 @@ MEANING = {
     "use_qwen": "true = Qwen rewrites the idea into Pony tags + a Z-Image sentence, false = plain translation",
 }  # fmt: skip
 BLOCK = re.compile(r"```settings[ \t]*\r?\n(.*?)```", re.S)
+# Words that make a message a settings request. Only then is the settings text sent to the model at all: told to "ignore
+# this unless asked", the 9B model still changed settings when asked to rewrite a prompt.
+WANTS = re.compile(
+    "設定|參數|強度|denoise|steps?|步數|cfg|比例|直式|橫式|直向|橫向|正方形|畫布|張數|幾張|重畫|還原|只出|底圖|"
+    "調高|調低|調大|調小|調整|調成|質感更|更像|\d+\s*張",
+    re.I,
+)
+
+
+def wants_settings(message):
+    """True when the user's message is about the generator's settings (see WANTS)."""
+    return bool(WANTS.search(message or ""))
 
 
 def limits(key):
@@ -130,13 +142,16 @@ def system_extra(current):
         span = f" ({lo:g}-{hi:g})" if lo is not None else (" (true/false)" if kind == "bool" else f" ({'/'.join(RESOLUTIONS)})")
         rows.append(f"- {key}{span}: {MEANING[key]}")
     return (
-        "You can also change the generator's settings for the user. These are the ONLY settings you may change:\n"
+        "SETTINGS (secondary: ignore this whole section unless the user explicitly asks to change a generator setting "
+        "or asks which setting to use for a goal, e.g. strength, steps, cfg, canvas shape, portrait or landscape, "
+        "number of pictures). The ONLY settings you may then change are:\n"
         + "\n".join(rows)
         + f"\nCurrent values: {now}\n"
-        "When the user asks to change a setting, or asks what to use for a goal, answer in a few Traditional Chinese "
-        "sentences (what you change and why) and put ONLY the settings to change in ONE fenced block like\n"
+        "Only for such a request, answer in a few Traditional Chinese sentences (what you change and why) and put ONLY "
+        "the settings to change in ONE fenced block like\n"
         "```settings\n{\"denoise\": 0.3}\n```\n"
-        "Stay inside the ranges. Do not write the block when nothing should change, and never say you changed something "
-        "without the block. You cannot change the content tier, the seed, the character, the negative prompt or any safety "
-        "setting; if asked, say so."
+        "Asking to improve, rewrite, extend or shorten a picture prompt or a video description is NOT a settings "
+        "request: never write a settings block for it, just answer it normally. Stay inside the ranges, and never say "
+        "you changed something without the block. You cannot change the content tier, the seed, the character, the "
+        "negative prompt or any safety setting; if asked, say so."
     )

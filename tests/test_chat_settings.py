@@ -124,3 +124,97 @@ def test_the_sliders_are_built_from_the_same_table_as_the_validator():
 @pytest.mark.parametrize("key", list(cs.SETTINGS))
 def test_every_setting_has_a_meaning_for_the_model(key):
     assert key in cs.MEANING and cs.SETTINGS[key][0]
+
+
+def test_the_settings_text_is_secondary_and_a_prompt_request_is_not_a_settings_request():
+    text = cs.system_extra(CURRENT)
+    assert text.startswith("SETTINGS (secondary: ignore this whole section unless the user explicitly asks")
+    assert "NOT a settings request" in text and "never write a settings block for it" in text
+
+
+def test_the_block_format_is_added_only_when_the_system_prompt_does_not_describe_it(monkeypatch):
+    sent = []
+
+    class Reply:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": {"content": "好"}}
+
+    class Models:
+        status_code = 200
+
+        def json(self):
+            return {"models": [{"name": "m"}]}
+
+    def post(url, json=None, timeout=None):
+        sent.append(json["messages"][0]["content"])
+        return Reply()
+
+    def ask():
+        pc.chat([], "你好", model="m", post=post, get=lambda url, timeout=None: Models(), starter=None,
+                system_extra="EXTRA")  # fmt: skip
+
+    monkeypatch.setattr(pc, "SYSTEM", "")
+    ask()
+    assert sent[-1] == pc.BLOCK_FORMAT + "\n\nEXTRA"  # an empty SYSTEM must not leave the extra text as the only role
+    monkeypatch.setattr(pc, "SYSTEM", "Be nice. Use ```prompt blocks.")
+    ask()
+    assert sent[-1] == "Be nice. Use ```prompt blocks.\n\nEXTRA"  # the system prompt already says it
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "請幫我強化特寫，讓臉部和手部更清楚，改好的提示詞給我",
+        "幫我改寫成更有電影感",
+        "皮膚毛孔細節多一點",
+        "一張桌子上放著咖啡",
+        "你好",
+    ],
+)
+def test_talk_about_the_prompt_never_opens_the_settings_section(message):
+    assert not cs.wants_settings(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["臉想要更像底圖", "把重畫強度調低一點", "這張畫布改直向", "Steps 多一點", "CFG 調高", "多生成 4 張", "還原設定"],
+)
+def test_a_request_about_the_settings_opens_it(message):
+    assert cs.wants_settings(message)
+
+
+def test_the_gui_sends_the_settings_text_only_for_a_settings_request():
+    import os
+
+    src = open(os.path.join(os.path.dirname(__file__), "..", "training", "gui.py"), encoding="utf-8").read()
+    flat = re.sub(r"\s+", " ", src)
+    assert 'system_extra=chat_settings.system_extra(current) if chat_settings.wants_settings(text) else ""' in flat
+
+
+def test_an_old_settings_block_is_not_repeated_to_the_model_either():
+    history = [{"role": "assistant", "content": '好。\n```settings\n{"denoise": 0.3}\n```\n\n⚙️ 已調整：x'}]
+    assert pc.clean_history(history) == [{"role": "assistant", "content": "好。"}]
+
+
+def test_the_tools_settings_note_is_not_sent_back_to_the_model_as_history():
+    history = [
+        {"role": "user", "content": "質感更明顯"},
+        {"role": "assistant", "content": "好，我調高。\n```settings\n{}\n```\n\n⚙️ 已調整：Z-Image 重畫強度 0.2 → 0.3"},
+        {"role": "assistant", "content": "只有一般回覆"},
+    ]
+    cleaned = pc.clean_history(history)
+    assert "⚙️" not in cleaned[1]["content"] and cleaned[1]["content"].startswith("好，我調高。")
+    assert cleaned[2]["content"] == "只有一般回覆"
+
+
+def test_the_chat_box_sends_on_enter_and_breaks_the_line_on_ctrl_enter():
+    import os
+
+    src = open(os.path.join(os.path.dirname(__file__), "..", "training", "gui.py"), encoding="utf-8").read()
+    js = src.split('CHAT_KEYS_JS = r"""', 1)[1].split('"""', 1)[0]
+    assert "e.isComposing || e.keyCode === 229" in js  # confirming a Chinese input-method candidate must not send
+    assert "e.ctrlKey || e.shiftKey" in js and "setRangeText('\\n'" in js and "#pz-chat-send" in js
+    assert 'elem_id="pz-chat-msg"' in src and 'elem_id="pz-chat-send"' in src and "Ctrl+Enter 換行" in src

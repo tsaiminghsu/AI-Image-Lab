@@ -25,6 +25,14 @@ MAX_MESSAGE_CHARS = 1500
 BLOCK_KINDS = ("prompt", "motion")
 THINKING_MARK = "💭"  # the animated "Qwen is thinking" bubble the GUI shows while waiting; never sent to the model
 BLOCKED_MARK = "⛔"  # a chat bubble that starts with this is a notice from the tool, never sent back to the model
+SETTINGS_NOTE = "\n\n⚙️"  # under a reply the GUI adds "⚙️ 已調整…": a notice of the tool, not something the model said
+BLOCK_FORMAT = (  # only used when SYSTEM does not already describe the blocks the GUI's "fill in" buttons read
+    "Format: whenever you give wording the user could use as the picture prompt (a new, rewritten or improved one), "
+    "put exactly that wording in ONE fenced block that starts with ```prompt and holds one to three Chinese sentences "
+    "(who, what they do, where, the light, the framing), with no tags or settings inside; for a video, a block that "
+    "starts with ```motion and holds a short Chinese description of what moves. Talk normally outside the block."
+)
+SETTINGS_BLOCK = re.compile(r"```settings[ \t]*\r?\n.*?```", re.S)  # what the model once wrote is not worth repeating to it
 
 SYSTEM = (
     "You are the prompt assistant inside a local tool that makes pictures and short videos of fictional adult "
@@ -71,6 +79,8 @@ def clean_history(history):
             if out and out[-1]["role"] == "user":
                 out.pop()
             continue
+        if role == "assistant":
+            text = SETTINGS_BLOCK.sub("", text.split(SETTINGS_NOTE, 1)[0]).strip()  # the tool's note and old blocks
         if role in ("user", "assistant") and text:
             out.append({"role": role, "content": text[:MAX_MESSAGE_CHARS]})
     return out[-MAX_HISTORY_MESSAGES:]
@@ -128,7 +138,7 @@ def chat(
             "keep_alive": gpu_topology.llm_keep_alive(),
             "options": {"temperature": 0.6, "num_ctx": 4096},
             "messages": [
-                {"role": "system", "content": "\n\n".join(p for p in (SYSTEM, system_extra) if p)},
+                {"role": "system", "content": "\n\n".join(p for p in (SYSTEM, "" if "```prompt" in SYSTEM else BLOCK_FORMAT, system_extra) if p)},
                 *clean_history(history),
                 {"role": "user", "content": message},
             ],
