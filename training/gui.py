@@ -27,6 +27,7 @@ import gradio as gr
 import requests
 
 import capability_catalog as catalog
+import browser_guard
 import caption_image
 import chat_settings
 import desk_chat
@@ -1620,10 +1621,15 @@ def generate_h3_local_ui(image, description, soundscape, static, seed, attest):
         _ensure_comfyui(announce=False)  # the GUI owns this ComfyUI and stops it at exit; h3_local must not stop it
         return None
 
+    # Below ~1 GB of free RAM the render closes the other browser windows and keeps this one. Made here, when the button
+    # is pressed: the window in front now is the one to protect, whatever page it shows later.
+    memory_guard = browser_guard.Guard()
+
     def work(log):
+        memory_guard.log = log
         meta = h3_local.generate(
             image, description, soundscape=soundscape or "", static=bool(static), seed=int(seed), start=start,
-            translate=h3_local._translator(), log=log,
+            translate=h3_local._translator(), log=log, memory_guard=memory_guard,
         )  # fmt: skip
         client.free_vram()  # H3 holds ~13 GB; hand the card back so the next job does not start squeezed
         log("已請 ComfyUI 卸載 H3，把顯存還回去")

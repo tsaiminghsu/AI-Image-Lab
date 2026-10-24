@@ -360,6 +360,7 @@ def generate(
     allow_long=False,
     keep_comfyui=False,
     guard=None,
+    memory_guard=None,
     post=requests.post,
     get=requests.get,
     start=None,
@@ -449,6 +450,11 @@ def generate(
                 break
             if time.time() - t0 > TIMEOUT_SECONDS:
                 raise gc.UsageError(f"H3 沒有在 {TIMEOUT_SECONDS} 秒內完成（ComfyUI 的終端機會有原因）")
+            if memory_guard is not None:  # the GUI's: below ~1 GB free, close the other browser windows
+                try:
+                    memory_guard()
+                except Exception as exc:  # noqa: BLE001 - a failed safety net must never stop the render
+                    log(f"（記憶體檢查失敗：{type(exc).__name__}: {exc}）")
             if time.time() - last >= STATUS_EVERY_SECONDS:
                 last = time.time()
                 log(f"生成中 {round(last - t0)} 秒｜{machine_status()}")
