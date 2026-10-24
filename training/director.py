@@ -448,6 +448,7 @@ SFX_VIEW_SECONDS = 2.0  # how long a sound effect is drawn (its file is not meas
 TOOLBAR = (  # (data-dk action, label, tooltip) - the buttons above the tracks; the page's script acts on data-dk
     ("tool-select", "▶ 選取", "選取／拖曳工具（V）：拖片段換順序、拖邊緣改長度"),
     ("tool-razor", "✂ 分割", "分割工具（C）：在主影片軌點一下，從那裡切成兩段"),
+    ("split-ph", "✂ 在播放頭分割", "把播放頭所在的片段從播放頭切成兩段（S）"),
     ("undo", "↶ 復原", "復原（Ctrl+Z）"),
     ("redo", "↷ 重做", "重做（Ctrl+Shift+Z／Ctrl+Y）"),
     ("dup", "⧉ 複製", "複製選中的片段（Ctrl+D）"),
@@ -469,10 +470,10 @@ def timeline_html(segs, total, tracks=None, music_name=None, selected=None, file
     total = max(total, 1.0)
     pps = max(18.0, min(60.0, 1100.0 / total))  # the zoom that fits the whole cut; the page may change it
 
-    def block(start, end, color, label, extra="", track=None, index=None, classes="", handles=True):
-        attrs = ""
+    def block(start, end, color, label, extra="", track=None, index=None, classes="", handles=True, data=""):
+        attrs = data
         if track is not None:
-            attrs = f' data-track="{track}" data-index="{index}" data-start="{start:.3f}" data-end="{end:.3f}"'
+            attrs += f' data-track="{track}" data-index="{index}" data-start="{start:.3f}" data-end="{end:.3f}"'
         inner = f'<span class="dk-lbl">{_esc(label)}</span>'
         if track is not None:
             inner = (('<div class="dk-h dk-in"></div>' if handles else "") + inner + '<span class="dk-x" title="刪除">✕</span>'
@@ -507,7 +508,12 @@ def timeline_html(segs, total, tracks=None, music_name=None, selected=None, file
         label = f"{seg['label']}  {item.get('name', '')}  {seg['seconds']:.1f}s"
         if item.get("kind", "video") == "video" and (item.get("trim_in") or item.get("trim_out") is not None):
             label += " ✂"
-        v1.append(block(seg["start"], seg["end"], TRACK_COLORS["V1"], label, bg, "V1", index, "dk-v1" + sel))
+        trim_in = float(item.get("trim_in") or 0) if item.get("kind", "video") == "video" else 0.0
+        info = (f' data-kind="{item.get("kind", "video")}" data-name="{_esc(item.get("name", ""))}"'
+                f' data-secs="{seg["seconds"]:.3f}" data-trans="{_esc(item.get("transition", ""))}"'
+                f' data-trim-in="{trim_in:.3f}" data-trim-out="{trim_in + seg["seconds"]:.3f}"'
+                f' data-thumb="{_esc(file_url(thumb)) if thumb and file_url else ""}"')  # fmt: skip
+        v1.append(block(seg["start"], seg["end"], TRACK_COLORS["V1"], label, bg, "V1", index, "dk-v1" + sel, data=info))
         if seg["into"] > ap.CUT_SECONDS and seg is not segs[0]:
             v1.append(f'<div class="dk-tr" style="left:calc(var(--pps) * {seg["start"] + seg["into"] / 2:.3f}px)" '
                       f'title="{_esc(item.get("transition", ""))}">◆</div>')  # fmt: skip
@@ -533,9 +539,9 @@ def timeline_html(segs, total, tracks=None, music_name=None, selected=None, file
         row("A3", "配樂", "".join(a3)),
     ])  # fmt: skip
     return (f'<div class="dk-tl" data-auto-pps="{pps:.2f}" data-total="{total:.3f}" style="--pps:{pps:.2f};--total:{total:.3f}">'
-            f'<div class="dk-tools">{tools}<span class="dk-zoom"></span>'
+            f'<div class="dk-tools"><span class="dk-tc" title="播放頭的時間">00:00:00:00</span>{tools}<span class="dk-zoom"></span>'
             f'<span class="dk-hint">拖片段＝換順序｜拖邊緣＝改長度｜✕／Delete＝刪除｜從素材庫拖進來＝插入</span></div>'
-            f'<div class="dk-scroll">{body}</div>'
+            f'<div class="dk-scroll"><div class="dk-inner">{body}<div class="dk-playhead"><i></i></div></div></div>'
             f'<div class="dk-foot">總長 {total:.1f} 秒</div></div>')  # fmt: skip
 
 

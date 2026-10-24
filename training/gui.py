@@ -28,6 +28,7 @@ import requests
 import capability_catalog as catalog
 import caption_image
 import chat_settings
+import desk_chat
 import cloud_video
 import comfyui_client as client
 import gallery_log
@@ -1130,6 +1131,57 @@ def _chat_yield(history, message="", updates=None, prev=None):
     return (history, message, *(updates or _NO_SETTINGS), gr.update() if prev is None else prev)
 
 
+def _chat_card_guard():
+    if CHAT_QUEUE == "llm" and not gpu_topology.effective_split() and rp.local_jobs_running():
+        # the Qwen card was taken by something else, so Qwen would share the picture card with a running job
+        raise gr.Error("Qwen 的專用顯卡現在被別的程式佔用，聊天要和圖片共用同一張卡：請等生圖結束再聊")
+
+
+def _chat_frames(shown, ask):
+    """Run ask() (a call to Qwen) on a worker thread and yield the chat while it works: a bubble that animates (cycling
+    dots and the seconds so far) like the chat apps people know, so a 10-20 s wait (model load + answer) never looks like
+    a hang. Returns the reply; None when the content gate stopped it (the reason is then the last frame, inside the chat:
+    a toast disappears before it can be read). Any other error drops the bubble and raises."""
+    box = {}
+
+    def work():
+        try:
+            _free_comfyui_models()
+            box["reply"] = ask()
+        except BaseException as exc:  # noqa: BLE001 - re-raised below, in the handler's own thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    started, tick = time.time(), 0
+    while worker.is_alive():
+        dots = "." * (tick % 3 + 1) + " " * (2 - tick % 3)
+        thinking = f"{prompt_chat.THINKING_MARK} Qwen 思考中{dots}（{int(time.time() - started)} 秒）"
+        yield shown + [{"role": "assistant", "content": thinking}]
+        tick += 1
+        worker.join(timeout=0.45)
+    try:
+        if "error" in box:
+            raise box["error"]
+        return box["reply"]
+    except prompt_chat.ChatBlocked as exc:
+        yield shown + [{"role": "assistant", "content": f"{prompt_chat.BLOCKED_MARK} {exc}"}]
+        return None
+    except Exception as exc:  # noqa: BLE001 - drop the animated bubble first, or it would stay frozen on screen
+        yield shown
+        raise gr.Error(str(exc) if isinstance(exc, gc.UsageError) else f"{type(exc).__name__}：{exc}") from exc
+
+
+def _mapped(frames, wrap):
+    """`yield from` for a generator that also returns a value, with every yielded frame passed through wrap()."""
+    while True:
+        try:
+            frame = next(frames)
+        except StopIteration as stop:
+            return stop.value
+        yield wrap(frame)
+
+
 def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution,
                  skip_refine, per_prompt, use_qwen):
     """One turn of the in-page Qwen chat: show the user's message at once, then the reply. A model ComfyUI still holds
@@ -1142,44 +1194,18 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
     text = (message or "").strip()
     if not text:
         raise gr.Error("請先輸入要問的內容")
-    if CHAT_QUEUE == "llm" and not gpu_topology.effective_split() and rp.local_jobs_running():
-        # the Qwen card was taken by something else, so Qwen would share the picture card with a running job
-        raise gr.Error("Qwen 的專用顯卡現在被別的程式佔用，聊天要和圖片共用同一張卡：請等生圖結束再聊")
+    _chat_card_guard()
     shown = history + [{"role": "user", "content": text}]
     yield _chat_yield(shown)
-    box = {}
 
     def ask():
-        try:
-            _free_comfyui_models()
-            box["reply"] = prompt_chat.chat(
-                history, text,
-                system_extra=chat_settings.system_extra(current) if chat_settings.wants_settings(text) else "")
-        except BaseException as exc:  # noqa: BLE001 - re-raised below, in the handler's own thread
-            box["error"] = exc
+        return prompt_chat.chat(
+            history, text,
+            system_extra=chat_settings.system_extra(current) if chat_settings.wants_settings(text) else "")
 
-    worker = threading.Thread(target=ask, daemon=True)
-    worker.start()
-    started, tick = time.time(), 0
-    # Like the chat apps people know: a bubble that animates (cycling dots and the seconds so far) until the reply
-    # arrives, so a 10-20 s wait (model load + answer) never looks like a hang. It is replaced by the reply, or dropped.
-    while worker.is_alive():
-        dots = "." * (tick % 3 + 1) + " " * (2 - tick % 3)
-        thinking = f"{prompt_chat.THINKING_MARK} Qwen 思考中{dots}（{int(time.time() - started)} 秒）"
-        yield _chat_yield(shown + [{"role": "assistant", "content": thinking}])
-        tick += 1
-        worker.join(timeout=0.45)
-    try:
-        if "error" in box:
-            raise box["error"]
-        reply = box["reply"]
-    except prompt_chat.ChatBlocked as exc:
-        # the reason goes into the chat itself: a toast disappears before it can be read
-        yield _chat_yield(shown + [{"role": "assistant", "content": f"{prompt_chat.BLOCKED_MARK} {exc}"}])
+    reply = yield from _mapped(_chat_frames(shown, ask), _chat_yield)
+    if reply is None:  # the content gate stopped it: the reason is already in the chat
         return
-    except Exception as exc:  # noqa: BLE001 - drop the animated bubble first, or it would stay frozen on screen
-        yield _chat_yield(shown)
-        raise gr.Error(str(exc) if isinstance(exc, gc.UsageError) else f"{type(exc).__name__}：{exc}") from exc
     changes, notes = chat_settings.parse_settings(reply)
     changed = chat_settings.diff(changes, current)
     if not (changes or notes):
@@ -1608,10 +1634,63 @@ DIRECTOR_CSS = """
 .desk-timeline .thumbnail-item.selected, .desk-library .thumbnail-item.selected { outline: 3px solid var(--color-accent); }
 .desk-export button.primary, .desk-toolbar button.primary { font-size: 1.05rem; min-height: 46px; border-radius: 12px; }
 .desk-hint { opacity: .8; font-size: .92rem; }
-#pz-chat-keys { display: none !important; }
+#pz-chat-keys, #desk-chat-keys { display: none !important; }
 .desk-panel .tab-wrapper button, .desk-panel .tab-container button { padding: 4px 7px !important;
   font-size: 13px !important; }
 #desk-cmd { display: none !important; }
+.dk-app { --body-background-fill: #0b0f14; --background-fill-primary: #111722; --background-fill-secondary: #151c28;
+  --block-background-fill: #151c28; --panel-background-fill: #111722; --border-color-primary: #263040;
+  --block-border-color: #263040; --body-text-color: #e6edf3; --body-text-color-subdued: #9aa4b2;
+  --block-label-text-color: #9aa4b2; --block-title-text-color: #c9d1d9; --input-background-fill: #0f1520;
+  --input-border-color: #2b3647; --button-secondary-background-fill: #1f2733;
+  --button-secondary-background-fill-hover: #2b3544; --button-secondary-text-color: #e6edf3;
+  --button-secondary-border-color: #30363d; --checkbox-label-background-fill: #1f2733;
+  --checkbox-background-color: #0f1520; --table-even-background-fill: #151c28; --table-odd-background-fill: #111722;
+  --link-text-color: #8ab4ff; --neutral-100: #1f2733; --neutral-200: #263040; --neutral-300: #30363d;
+  background: #0b0f14; border-radius: 14px; padding: 8px; color: #e6edf3; gap: 8px; }
+.dk-app .prose, .dk-app .prose * { color: #e6edf3; }
+.dk-top { gap: 10px; }
+.dk-brand { flex: 0 0 auto !important; min-width: 120px !important; }
+.dk-brand h3 { margin: 0; white-space: nowrap; }
+.dk-chips { flex: 3 1 300px !important; min-width: 300px !important; }
+.dk-chips p { color: #9aa4b2 !important; font-size: 13px; margin: 0; white-space: nowrap; }
+#dk-shots .dks-head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 8px; color: #9aa4b2;
+  font-size: 12px; }
+#dk-shots .dks-head button { margin-left: auto; background: #1f2733; color: #e6edf3; border: 1px solid #30363d;
+  border-radius: 8px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
+#dk-shots .dks-list { display: flex; flex-direction: column; gap: 6px; max-height: 520px; overflow: auto; }
+.dks-row { display: flex; gap: 8px; align-items: center; padding: 6px; border: 1px solid #263040; border-radius: 10px;
+  background: #151c28; cursor: pointer; }
+.dks-row.sel { border-color: #fbbf24; background: #1c2433; }
+.dks-row.over { border-color: #60a5fa; }
+.dks-row img { width: 44px; height: 62px; object-fit: cover; border-radius: 6px; background: #0d1117; flex: 0 0 auto; }
+.dks-meta { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.dks-meta b { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #e6edf3; }
+.dks-meta span { font-size: 11px; color: #9aa4b2; }
+.dks-x { background: transparent; border: 0; color: #9aa4b2; cursor: pointer; font-size: 13px; }
+.dks-x:hover { color: #f87171; }
+.dks-empty { padding: 16px; color: #9aa4b2; font-size: 12px; border: 1px dashed #30363d; border-radius: 10px; }
+#dk-transport .dkt { background: #0d1117; border: 1px solid #263040; border-radius: 10px; padding: 6px 10px;
+  margin-top: 8px; }
+.dkt-title { color: #c9d1d9; font-size: 12px; margin-bottom: 6px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.dkt-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: #9aa4b2; font-size: 12px; }
+.dkt-bar button { background: #1f2733; border: 1px solid #30363d; color: #e6edf3; border-radius: 8px;
+  padding: 3px 10px; cursor: pointer; min-width: 34px; }
+.dkt-bar button:hover { background: #2b3544; }
+.dkt-bar button.on { background: #e0663b; border-color: #e0663b; }
+.dkt-bar .dkt-play { background: #2563eb; border-color: #2563eb; }
+.dkt-time { font-variant-numeric: tabular-nums; color: #e6edf3; margin-left: 8px; }
+.dkt-spacer { flex: 1; }
+.dkt-io b { color: #e6edf3; font-weight: 500; font-variant-numeric: tabular-nums; }
+.dk-inner { position: relative; width: max-content; min-width: 100%; }
+.dk-playhead { position: absolute; top: 0; bottom: 0; left: calc(74px + var(--pps) * var(--ph, 0) * 1px); width: 0;
+  z-index: 6; pointer-events: none; border-left: 2px solid #f43f5e; }
+.dk-playhead i { position: absolute; top: 0; left: -7px; border: 6px solid transparent; border-top: 9px solid #f43f5e;
+  border-bottom: 0; }
+.dk-ruler { cursor: ew-resize; }
+.dk-tc { font-variant-numeric: tabular-nums; color: #fff; background: #1f2733; border: 1px solid #30363d;
+  border-radius: 6px; padding: 2px 8px; font-size: 12px; }
 .dk-tl { background: #0d1117; border: 1px solid #222a35; border-radius: 12px; font-family: system-ui, sans-serif;
   user-select: none; color: #e6edf3; }
 .dk-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 7px 8px;
@@ -1684,6 +1763,8 @@ const hideTip = () => { tip.style.display = 'none'; };
 const apply = () => {
   const t = tl(); if (!t) return;
   t.style.setProperty('--pps', pps());
+  t.style.setProperty('--ph', S.ph || 0);
+  const tcEl = t.querySelector('.dk-tc'); if (tcEl && window.__dkTc) tcEl.textContent = window.__dkTc(S.ph || 0);
   t.classList.toggle('dk-razor', S.tool === 'razor');
   t.querySelectorAll('[data-dk^="tool-"]').forEach(b => b.classList.toggle('on', b.dataset.dk === 'tool-' + S.tool));
   const z = t.querySelector('.dk-zoom'); if (z) z.textContent = Math.round(pps()) + ' px／秒';
@@ -1693,6 +1774,7 @@ const apply = () => {
 new MutationObserver(() => { if (!element.__dkBusy) { element.__dkBusy = true;
   requestAnimationFrame(() => { element.__dkBusy = false; apply(); }); } }).observe(element, { childList: true, subtree: true });
 apply();
+window.__dkApply = apply;
 const v1Blocks = () => [...element.querySelectorAll('.dk-b.dk-v1')].sort((a, b) => a.dataset.index - b.dataset.index);
 const slotAt = (x, skip) => { const list = v1Blocks().filter(b => b !== skip); let k = 0;
   for (const b of list) { const r = b.getBoundingClientRect(); if (x > r.left + r.width / 2) k++; } return [k, list]; };
@@ -1707,6 +1789,13 @@ const removeSelection = () => {
   if (S.pick) { send({ op: 'remove_block', track: S.pick.track, index: S.pick.index }); S.pick = null; return; }
   const i = selectedV1(); if (i !== null) send({ op: 'delete', index: i });
 };
+const splitAtPlayhead = () => {
+  const t = S.ph || 0;
+  const b = v1Blocks().find(x => t >= +x.dataset.start && t < +x.dataset.end)
+    || element.querySelector('.dk-b.dk-v1.dk-sel');
+  if (!b) return;
+  send({ op: 'split', index: +b.dataset.index, at: t - +b.dataset.start });
+};
 const act = (what) => {
   if (what === 'tool-select' || what === 'tool-razor') S.tool = what.slice(5);
   else if (what === 'zoom-in') S.pps = Math.min(400, pps() * 1.5);
@@ -1715,6 +1804,8 @@ const act = (what) => {
   else if (what === 'undo' || what === 'redo') send({ op: what });
   else if (what === 'del') removeSelection();
   else if (what === 'dup') { const i = selectedV1(); if (i !== null) send({ op: 'dup', index: i }); }
+  else if (what === 'split-ph') splitAtPlayhead();
+  else if (window.__dkT && window.__dkT[what]) window.__dkT[what]();
   apply();
 };
 window.__dkAct = act;
@@ -1727,6 +1818,19 @@ element.addEventListener('click', (e) => {
 });
 element.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('.dk-x, [data-dk]')) return;
+  const ruler = e.target.closest('.dk-ruler');
+  if (ruler) {
+    e.preventDefault(); ruler.setPointerCapture(e.pointerId);
+    const at = (ev) => (ev.clientX - ruler.getBoundingClientRect().left) / pps();
+    const mv = (ev) => { if (window.__dkT) window.__dkT.scrub(at(ev)); };
+    const done = (ev) => {
+      ruler.removeEventListener('pointermove', mv); ruler.removeEventListener('pointerup', done);
+      ruler.removeEventListener('pointercancel', done);
+      if (window.__dkT) window.__dkT.seekGlobal(at(ev));
+    };
+    ruler.addEventListener('pointermove', mv); ruler.addEventListener('pointerup', done);
+    ruler.addEventListener('pointercancel', done); mv(e); return;
+  }
   const b = e.target.closest('.dk-b[data-track]'); if (!b) return;
   e.preventDefault();
   const track = b.dataset.track, index = +b.dataset.index, start = +b.dataset.start, end = +b.dataset.end;
@@ -1753,7 +1857,9 @@ element.addEventListener('pointerdown', (e) => {
     dx = ev.clientX - x0; if (Math.abs(dx) >= 4) moved = true;  // a quick flick may send no pointermove at all
     if (!moved) {
       element.querySelectorAll('.dk-b.dk-sel').forEach(x => { if (x.dataset.track !== 'V1') x.classList.remove('dk-sel'); });
-      if (track === 'V1') { S.pick = null; send({ op: 'select', index }); }
+      if (track === 'V1') { S.pick = null;
+        const tt = start + (ev.clientX - b.getBoundingClientRect().left) / p;
+        if (window.__dkT) window.__dkT.seekGlobal(tt, index); else send({ op: 'select', index }); }
       else { S.pick = { track, index }; b.classList.add('dk-sel'); }
       return;
     }
@@ -1811,6 +1917,12 @@ if (!window.__dkGlobal) {
     else if (ctrl) return;
     else if (k === 'delete' || k === 'backspace') what = 'del';
     else if (k === 'c') what = 'tool-razor';
+    else if (k === ' ' && e.target.tagName !== 'VIDEO') what = 'play';
+    else if (k === 'arrowleft') what = 'prev';
+    else if (k === 'arrowright') what = 'next';
+    else if (k === 'home') what = 'start';
+    else if (k === 'end') what = 'end';
+    else if (k === 's') what = 'split-ph';
     else if (k === 'v') what = 'tool-select';
     else if (k === '+' || k === '=') what = 'zoom-in';
     else if (k === '-') what = 'zoom-out';
@@ -1828,18 +1940,188 @@ if (!window.__pzChatKeys) {
   window.__pzChatKeys = true;
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !e.target.closest) return;
-    const box = e.target.closest('#pz-chat-msg textarea, #pz-chat-msg input');
+    const pairs = [['#pz-chat-msg', '#pz-chat-send'], ['#desk-chat-msg', '#desk-chat-send']];
+    const pair = pairs.find(p => e.target.closest(p[0] + ' textarea, ' + p[0] + ' input'));
+    const box = pair ? e.target.closest(pair[0] + ' textarea, ' + pair[0] + ' input') : null;
     if (!box || e.isComposing || e.keyCode === 229) return;
     e.preventDefault(); e.stopImmediatePropagation();
     if (e.ctrlKey || e.shiftKey || e.metaKey || e.altKey) {
       box.setRangeText('\n', box.selectionStart, box.selectionEnd, 'end');
       box.dispatchEvent(new Event('input', { bubbles: true }));
     } else if (box.value.trim()) {
-      const btn = document.querySelector('#pz-chat-send');
+      const btn = document.querySelector(pair[1]);
       if (btn && !btn.disabled) btn.click();
     }
   }, true);
 }
+"""
+
+# The desk's stage in the page: the shot list (left), the transport bar under the monitor and the playhead of the
+# timeline. All of it is derived from the timeline's own markup (director.timeline_html puts data-* on every clip), so no
+# server round trip is needed to follow playback; edits go back through the same #desk-cmd command box.
+DESK_STAGE_JS = r"""
+const S = window.__dk = window.__dk || { pps: null, tool: 'select', pick: null, media: null };
+const FPS = 24;
+const pad = (n) => String(Math.floor(n)).padStart(2, '0');
+const tc = (t) => { t = Math.max(0, t || 0); const f = Math.floor((t % 1) * FPS + 1e-3); const s = Math.floor(t);
+  return pad(s / 3600) + ':' + pad((s % 3600) / 60) + ':' + pad(s % 60) + ':' + pad(f); };
+window.__dkTc = tc;
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const tlRoot = () => (window.__dkRoot ? window.__dkRoot.querySelector('.dk-tl') : null);
+const video = () => document.querySelector('#dk-source video');
+const blocks = () => { const t = tlRoot();
+  return t ? [...t.querySelectorAll('.dk-b.dk-v1')].sort((a, b) => a.dataset.index - b.dataset.index) : []; };
+const info = (b) => ({ index: +b.dataset.index, start: +b.dataset.start, end: +b.dataset.end, kind: b.dataset.kind,
+  tin: +b.dataset.trimIn, tout: +b.dataset.trimOut, name: b.dataset.name, secs: +b.dataset.secs,
+  trans: b.dataset.trans, thumb: b.dataset.thumb, sel: b.classList.contains('dk-sel') });
+const sel = () => { const b = blocks().find(x => x.classList.contains('dk-sel')); return b ? info(b) : null; };
+const send = (cmd) => { if (window.__dkSend) window.__dkSend(cmd); };
+const tabButton = (label) => [...document.querySelectorAll('button[role=tab]')].find(x => x.textContent.trim() === label);
+const showTab = (label) => { const b = tabButton(label); if (b && b.getAttribute('aria-selected') !== 'true') b.click(); };
+const srcMatches = (v, c) => { try { return decodeURIComponent(v.currentSrc || '').indexOf(c.name) >= 0; }
+  catch (e) { return false; } };
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text; return n; };
+const refresh = () => { if (window.__dkApply) window.__dkApply(); paintTransport(); };
+
+function paintTransport() {
+  const box = document.querySelector('#dk-transport .dkt'); if (!box) return;
+  const c = sel(), v = video();
+  box.querySelector('.dkt-name').textContent = c ? ('來源 · ' + c.name) : '來源 · （點時間軸或鏡頭清單選一個片段）';
+  box.querySelector('[data-t="play"]').textContent = v && !v.paused ? '⏸' : '▶';
+  box.querySelector('[data-t="loop"]').classList.toggle('on', !!S.loop);
+  const dur = v && isFinite(v.duration) ? v.duration : 0;
+  box.querySelector('.dkt-time').textContent = tc(v ? v.currentTime : 0) + ' / ' + tc(dur);
+  box.querySelector('.dkt-in').textContent = tc(c && c.kind === 'video' ? c.tin : 0);
+  box.querySelector('.dkt-out').textContent = tc(c && c.kind === 'video' ? c.tout : dur);
+}
+function ensureTransport() {
+  const host = document.querySelector('#dk-transport'); if (!host || host.querySelector('.dkt')) return;
+  host.innerHTML = '<div class="dkt"><div class="dkt-title"><span class="dkt-name"></span></div><div class="dkt-bar">'
+    + '<button data-t="start" title="跳到片段開頭（Home）">⏮</button>'
+    + '<button data-t="prev" title="上一格（←）">◀|</button>'
+    + '<button data-t="play" class="dkt-play" title="播放／暫停（空白鍵）">▶</button>'
+    + '<button data-t="next" title="下一格（→）">|▶</button>'
+    + '<button data-t="end" title="跳到片段結尾（End）">⏭</button>'
+    + '<span class="dkt-time"></span><span class="dkt-spacer"></span>'
+    + '<span class="dkt-io">入 <b class="dkt-in"></b> 出 <b class="dkt-out"></b></span>'
+    + '<button data-t="loop" title="循環播放這個片段">🔁</button></div></div>';
+  if (!host.__dkClick) { host.__dkClick = true;
+    host.addEventListener('click', (e) => { const b = e.target.closest('[data-t]');
+      if (b && T[b.dataset.t]) T[b.dataset.t](); }); }
+}
+function step(d) { const v = video(), c = sel(); if (!v) return; v.pause();
+  const lo = c && c.kind === 'video' ? c.tin : 0, hi = c && c.kind === 'video' ? c.tout : (v.duration || 0);
+  v.currentTime = clamp(v.currentTime + d, lo, Math.max(lo, hi - 0.001)); }
+const T = {
+  play() { const v = video(), c = sel(); if (!v) return; if (!v.paused) { v.pause(); return; }
+    if (c && c.kind === 'video' && (v.currentTime < c.tin - 0.05 || v.currentTime >= c.tout - 0.05)) v.currentTime = c.tin;
+    v.play(); },
+  prev() { step(-1 / FPS); },
+  next() { step(1 / FPS); },
+  start() { const v = video(), c = sel(); if (v) v.currentTime = c && c.kind === 'video' ? c.tin : 0; },
+  end() { const v = video(), c = sel();
+    if (v) v.currentTime = Math.max(0, (c && c.kind === 'video' ? c.tout : (v.duration || 0)) - 1 / FPS); },
+  loop() { S.loop = !S.loop; paintTransport(); },
+  scrub(t) { const total = +(tlRoot() ? tlRoot().dataset.total : 0); t = clamp(t, 0, total || t); S.ph = t;
+    const c = sel(), v = video();
+    if (c && c.kind === 'video' && v && t >= c.start && t < c.end && srcMatches(v, c)) v.currentTime = c.tin + (t - c.start);
+    refresh(); },
+  seekGlobal(t, forceIndex) { const total = +(tlRoot() ? tlRoot().dataset.total : 0); t = clamp(t, 0, total || t);
+    const all = blocks().map(info);
+    const hit = (forceIndex !== undefined ? all.find(c => c.index === forceIndex)
+      : all.find(c => t >= c.start && t < c.end)) || null;
+    if (hit) t = clamp(t, hit.start, Math.max(hit.start, hit.end - 0.001));
+    S.ph = t;
+    const c = sel(), v = video();
+    if (hit && c && hit.index === c.index) {
+      if (v && hit.kind === 'video' && srcMatches(v, hit)) v.currentTime = hit.tin + (t - hit.start);
+    } else if (hit) { S.pendingT = t; S.pendingIdx = hit.index; S.pendingAt = Date.now(); showTab('來源');
+      send({ op: 'select', index: hit.index }); }
+    refresh(); },
+};
+window.__dkT = T;
+
+function onTime() {
+  const v = video(), c = sel();
+  if (!v || !c || c.kind !== 'video' || !srcMatches(v, c)) { paintTransport(); return; }
+  if (!v.paused && v.currentTime >= c.tout - 0.02) {
+    if (S.loop) v.currentTime = c.tin; else { v.pause(); v.currentTime = Math.max(c.tin, c.tout - 1 / FPS); } }
+  S.ph = c.start + clamp(v.currentTime - c.tin, 0, c.tout - c.tin);
+  const sc = window.__dkRoot ? window.__dkRoot.querySelector('.dk-scroll') : null, t = tlRoot();
+  if (sc && t && !v.paused) { const x = 74 + parseFloat(t.style.getPropertyValue('--pps') || 40) * S.ph;
+    if (x < sc.scrollLeft + 80 || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = Math.max(0, x - 120); }
+  refresh();
+}
+function playLoop() { const v = video(); if (!v || v.paused) { S.raf = false; return; } onTime(); requestAnimationFrame(playLoop); }
+function settle() {
+  const c = sel(), v = video();
+  const waiting = S.pendingT !== null && S.pendingT !== undefined;
+  if (waiting && Date.now() - S.pendingAt > 6000) { S.pendingT = null; }  // the selection never came: forget it
+  if (!c) return;
+  // a position asked for a clip that is not selected yet must not be applied to the clip that still is
+  const mine = waiting && S.pendingT !== null && c.index === S.pendingIdx;
+  if (c.kind !== 'video') { if (mine) S.pendingT = null; return; }
+  if (!v || v.readyState < 1 || !srcMatches(v, c)) return;
+  const key = [c.index, c.tin, c.tout, c.name].join('|');
+  if (mine) {
+    v.currentTime = c.tin + clamp(S.pendingT - c.start, 0, c.tout - c.tin); S.pendingT = null; S.selKey = key;
+  } else if (key !== S.selKey && !(waiting && S.pendingT !== null)) { S.selKey = key; v.currentTime = c.tin; }
+}
+function bindVideo() {
+  const v = video(); if (!v || v.__dkBound) return; v.__dkBound = true;
+  ['timeupdate', 'seeked'].forEach(ev => v.addEventListener(ev, onTime));
+  v.addEventListener('loadedmetadata', settle);
+  v.addEventListener('play', () => { const c = sel();
+    if (c && c.kind === 'video' && (v.currentTime < c.tin - 0.05 || v.currentTime >= c.tout - 0.05)) v.currentTime = c.tin;
+    if (!S.raf) { S.raf = true; playLoop(); } paintTransport(); });
+  v.addEventListener('pause', paintTransport);
+}
+function ensureShots() {
+  const box = document.querySelector('#dk-shots'); if (!box) return;
+  const list = blocks().map(info);
+  const sig = JSON.stringify(list.map(c => [c.index, c.name, c.secs, c.trans, c.thumb, c.sel, c.tin, c.tout]));
+  if (box.__sig === sig && box.firstChild) return; box.__sig = sig;
+  box.textContent = '';
+  const head = el('div', 'dks-head'); head.appendChild(el('b', '', '鏡頭'));
+  head.appendChild(el('span', '', list.length + ' 個'));
+  const add = el('button', '', '＋ 新增鏡頭'); add.dataset.s = 'add'; add.title = '到「素材」點縮圖加入'; head.appendChild(add);
+  box.appendChild(head);
+  if (!list.length) { box.appendChild(el('div', 'dks-empty', '還沒有鏡頭：到「素材」點縮圖，或把縮圖拖進下面的時間軸。')); return; }
+  const wrap = el('div', 'dks-list');
+  list.forEach((c) => {
+    const row = el('div', 'dks-row' + (c.sel ? ' sel' : '')); row.dataset.i = c.index; row.draggable = true;
+    const img = el('img'); if (c.thumb) img.src = c.thumb; img.draggable = false; row.appendChild(img);
+    const meta = el('div', 'dks-meta');
+    meta.appendChild(el('b', '', String(c.index + 1).padStart(2, '0') + '  ' + c.name));
+    meta.appendChild(el('span', '', c.secs.toFixed(1) + ' 秒 · ' + (c.kind === 'image' ? '圖片' : '影片') + ' · ' + c.trans));
+    row.appendChild(meta);
+    const x = el('button', 'dks-x', '✕'); x.dataset.s = 'del'; x.title = '刪除這個鏡頭'; row.appendChild(x);
+    wrap.appendChild(row);
+  });
+  box.appendChild(wrap);
+  if (!box.__dkClick) { box.__dkClick = true;
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-s]'); const row = e.target.closest('.dks-row');
+      if (b && b.dataset.s === 'add') { showTab('素材'); return; }
+      if (b && b.dataset.s === 'del' && row) { send({ op: 'delete', index: +row.dataset.i }); return; }
+      if (row) { const c = blocks().map(info).find(x => x.index === +row.dataset.i); if (c) T.seekGlobal(c.start, c.index); }
+    });
+    box.addEventListener('dragstart', (e) => { const row = e.target.closest('.dks-row'); if (!row) return;
+      S.shotDrag = +row.dataset.i; e.dataTransfer.setData('text/plain', 'desk-shot'); e.dataTransfer.effectAllowed = 'move'; });
+    box.addEventListener('dragover', (e) => { const row = e.target.closest('.dks-row');
+      if (S.shotDrag === undefined || S.shotDrag === null || !row) return; e.preventDefault();
+      box.querySelectorAll('.dks-row.over').forEach(x => x.classList.remove('over')); row.classList.add('over'); });
+    box.addEventListener('drop', (e) => { const row = e.target.closest('.dks-row');
+      if (S.shotDrag === undefined || S.shotDrag === null || !row) return; e.preventDefault();
+      const from = S.shotDrag, to = +row.dataset.i; S.shotDrag = null;
+      if (from !== to) send({ op: 'move', index: from, to }); });
+    box.addEventListener('dragend', () => { S.shotDrag = null;
+      box.querySelectorAll('.dks-row.over').forEach(x => x.classList.remove('over')); });
+  }
+}
+function tick() { ensureTransport(); bindVideo(); ensureShots(); settle(); paintTransport(); }
+if (!S.stageOn) { S.stageOn = true; S.ph = S.ph || 0; S.pendingT = null; S.selKey = null; setInterval(tick, 200); }
 """
 
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
@@ -2081,8 +2363,8 @@ def _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, play=None):
     segs, total = director.layout(timeline, seconds, float(ts or 0), float(es or 0), has_title, has_end)
     html = director.timeline_html(segs, total, tracks, os.path.basename(music) if music else None, sel, _file_url)
     counts = f"文字 {len(tracks['texts'])}｜疊圖 {len(tracks['overlays'])}｜音效 {len(tracks['sfx'])}"
-    summary = (f"### 時間軸　{len(timeline)} 支片段　｜　{counts}　｜　預估總長 **{total:.1f} 秒**" if timeline
-               else "### 時間軸")  # fmt: skip
+    summary = (f"{len(timeline)} 支片段｜{counts}｜預估總長 **{total:.1f} 秒**" if timeline
+               else "還沒有片段")  # fmt: skip
     image_secs = gr.update(visible=False)
     trim_in, trim_out = gr.update(visible=False), gr.update(visible=False)
     if sel is not None and 0 <= sel < len(timeline):
@@ -2328,6 +2610,74 @@ def desk_apply_template(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, na
             tpl["ai_label"], f"已套用「{name}」：{tpl['description']}")  # fmt: skip
 
 
+def _desk_chat_context(timeline, tracks, t1, t2, ts, e1, e2, es):
+    """What Qwen is told about the cut: the clips, the text track and the two cards."""
+    import director
+
+    seconds = _clip_seconds()
+    timeline = timeline or []
+    clips = [(item.get("name", ""), director.item_seconds(item, seconds), item.get("transition", ""))
+             for item in timeline]  # fmt: skip
+    has_title, has_end = _has_card(t1, t2, ts), _has_card(e1, e2, es)
+    total = director.timeline_seconds(timeline, seconds, float(ts or 0), float(es or 0), has_title, has_end)
+    texts = (tracks or DESK_EMPTY_TRACKS)["texts"]
+    return desk_chat.context(clips, texts, (t1, t2) if has_title else None, (e1, e2) if has_end else None, total)
+
+
+def desk_chat_send(message, history, timeline, tracks, t1, t2, ts, e1, e2, es):
+    """One turn of the desk's Qwen window: the same animated chat as in the 🧩 tab, but Qwen is told what the cut holds and
+    asked for wording blocks (```text, ```title, ```ending) that the fill-in buttons copy into the fields."""
+    history = list(history or [])
+    text = (message or "").strip()
+    if not text:
+        raise gr.Error("請先輸入要問的內容")
+    _chat_card_guard()
+    shown = history + [{"role": "user", "content": text}]
+    yield shown, ""
+    extra = _desk_chat_context(timeline, tracks, t1, t2, ts, e1, e2, es)
+
+    def ask():
+        return prompt_chat.chat(history, text, system_extra=extra, format_text=desk_chat.FORMAT)
+
+    reply = yield from _mapped(_chat_frames(shown, ask), lambda frame: (frame, ""))
+    if reply is not None:
+        yield shown + [{"role": "assistant", "content": reply}], ""
+
+
+def _desk_block(history, kind, where):
+    for m in reversed(history or []):
+        if isinstance(m, dict) and m.get("role") == "assistant":
+            lines = desk_chat.extract_lines(prompt_chat._text(m.get("content")), kind)
+            if lines:
+                gr.Info(f"已填入{where}，可以再改")
+                return lines
+    gr.Warning(f"聊天裡還沒有 Qwen 的 ```{kind} 區塊：請跟它說「幫我寫{where}」")
+    return None
+
+
+def desk_chat_use_text(history):
+    lines = _desk_block(history, "text", "文字軌的文字")
+    if not lines:
+        return gr.update(), gr.update()
+    return " ".join(lines), gr.Tabs(selected="text")
+
+
+def desk_chat_use_title(history, seconds):
+    lines = _desk_block(history, "title", "片頭標題")
+    if not lines:
+        return gr.update(), gr.update(), gr.update(), gr.update()
+    secs = gr.update() if float(seconds or 0) > 0 else 2.0  # a title card with 0 seconds is not drawn
+    return lines[0], lines[1] if len(lines) > 1 else "", secs, gr.Tabs(selected="cards")
+
+
+def desk_chat_use_ending(history, seconds):
+    lines = _desk_block(history, "ending", "片尾字卡")
+    if not lines:
+        return gr.update(), gr.update(), gr.update(), gr.update()
+    secs = gr.update() if float(seconds or 0) > 0 else 2.5
+    return lines[0], lines[1] if len(lines) > 1 else "", secs, gr.Tabs(selected="cards")
+
+
 def render_cut_ui(timeline, tracks, t1, t2, ts, e1, e2, es, music, music_db, music_fade, bed, ai_label):
     import director
 
@@ -2352,12 +2702,12 @@ def render_cut_ui(timeline, tracks, t1, t2, ts, e1, e2, es, music, music_db, mus
 
     for kind, value in _live(work):
         if kind == "log":
-            yield gr.update(), gr.update(), value
+            yield gr.update(), gr.update(), value, gr.update()
         else:
             r, log_text = value
             info = (f"**✔ 成片**　{r['seconds']:.2f} 秒｜{r['size']}｜{r['final_loudness_lufs']} LUFS　"
                     f"`{r['output']}`")  # fmt: skip
-            yield r["output"], info, log_text
+            yield r["output"], info, log_text, gr.Tabs(selected="program")  # the cut shows in the program monitor
 
 
 @_show_usage_errors
@@ -3097,121 +3447,153 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                          outputs=gal_export_status)
                 with gr.Tab("🎬 導演台") as desk_tab:
                     _desk_items, _desk_paths = desk_library()
-                    with gr.Row(elem_classes="desk-toolbar", equal_height=True):
-                        gr.Markdown("### 🎬 導演台")
-                        desk_template = gr.Dropdown(choices=list(H3_DESK_TEMPLATES), value=None, label="範本",
-                                                    scale=3, container=False)  # fmt: skip
-                        desk_template_btn = gr.Button("套用範本", size="sm", scale=1)
-                        cut_btn = gr.Button("🎬 輸出成片", variant="primary", scale=2)
-                    desk_template_info = gr.Markdown(
-                        "點素材庫縮圖（或拖進時間軸）加入片段 → 在時間軸上拖曳換順序、拉邊緣修剪、✂ 分割、✕ 刪除 → "
-                        "右邊加文字、疊圖、音效、字卡、配樂 → 輸出成片"
-                        "（ffmpeg，不用 GPU；每支片段自動對齊音量，整支 −14 LUFS，1080×1920）。", elem_classes="desk-hint")
-                    with gr.Row(equal_height=False):
-                        with gr.Column(scale=3, min_width=260, elem_classes="desk-panel desk-library"):
-                            with gr.Tabs():
-                                with gr.Tab("素材庫"):
-                                    desk_library_gallery = gr.Gallery(
-                                        value=_desk_items, columns=3, height=430, allow_preview=False, object_fit="cover",
-                                        show_label=True,
-                                        label=f"素材庫｜共 {_DESK_VIEW['total']} 個｜第 {_DESK_VIEW['page']} / {_DESK_VIEW['pages']} 頁"
-                                              f"（每頁 {_DESK_VIEW['size']} 個）")  # fmt: skip
-                                    with gr.Row():
-                                        desk_size = gr.Dropdown(DESK_PAGE_SIZES, value=_DESK_VIEW["size"],
-                                                                label="每頁幾個", scale=2, min_width=90)
-                                        desk_page = gr.Number(label="頁碼", value=_DESK_VIEW["page"], precision=0,
-                                                              minimum=1, scale=2, min_width=80)
-                                    with gr.Row():
-                                        desk_first_btn = gr.Button("⏮", size="sm", min_width=40)
-                                        desk_prev_btn = gr.Button("◀ 上一頁", size="sm")
-                                        desk_next_btn = gr.Button("下一頁 ▶", size="sm")
-                                        desk_last_btn = gr.Button("⏭", size="sm", min_width=40)
-                                    desk_refresh_btn = gr.Button("🔄 重新整理", size="sm")
-                                with gr.Tab("匯入"):
-                                    desk_upload_files = gr.File(
-                                        label="拖檔案進來或點一下選檔（影片、圖片、音訊，可多選）", file_count="multiple",
-                                        file_types=["video", "image", "audio"])  # fmt: skip
-                                    desk_import_text = gr.Textbox(
-                                        label="或貼上檔案／資料夾路徑（多個用 ; 分開）", placeholder=r"D:\素材\clip.mp4 或 D:\素材")
-                                    desk_import_btn = gr.Button("📂 從路徑匯入", size="sm")
-                                    desk_import_info = gr.Markdown(f"匯入的檔案會複製到 `{od.imports_dir()}`")
-                        with gr.Column(scale=4, min_width=300, elem_classes="desk-monitor"):
-                            desk_preview = gr.Video(label="播放器", height=500)
-                        with gr.Column(scale=3, min_width=280, elem_classes="desk-panel"):
-                            with gr.Tabs():
-                                with gr.Tab("片段"):
-                                    desk_sel_info = gr.Markdown("點下方時間軸的片段卡片來編輯它")
-                                    desk_transition = gr.Dropdown(
-                                        choices=list(H3_DESK_TRANSITIONS), value=H3_DESK_TRANSITIONS[0], label="進場轉場",
-                                        interactive=False)  # fmt: skip
-                                    desk_image_secs = gr.Slider(0.5, 15, value=3, step=0.5, label="圖片秒數", visible=False)
-                                    with gr.Row():
-                                        desk_trim_in = gr.Number(label="入點（從第幾秒開始用）", precision=2, step=0.1,
-                                                                 visible=False, min_width=90)
-                                        desk_trim_out = gr.Number(label="出點（用到第幾秒）", precision=2, step=0.1,
-                                                                  visible=False, min_width=90)
-                                    with gr.Row():
-                                        desk_left_btn = gr.Button("◀ 前移", size="sm")
-                                        desk_right_btn = gr.Button("後移 ▶", size="sm")
-                                    with gr.Row():
-                                        desk_remove_btn = gr.Button("🗑 移除", size="sm", variant="stop")
-                                        desk_clear_btn = gr.Button("清空全部", size="sm")
-                                with gr.Tab("文字"):
-                                    desk_text = gr.Textbox(label="文字", placeholder="例如：今天跟她去哪？")
-                                    with gr.Row():
-                                        desk_text_start = gr.Number(value=0, label="開始秒")
-                                        desk_text_end = gr.Number(value=2.5, label="結束秒")
-                                    with gr.Row():
-                                        desk_text_pos = gr.Radio(["上方", "中間", "下方"], value="上方", label="位置")
-                                        desk_text_size = gr.Radio(["小", "中", "大"], value="中", label="大小")
-                                    with gr.Row():
-                                        desk_text_add = gr.Button("＋ 加到文字軌", size="sm", variant="primary")
-                                        desk_text_undo_btn = gr.Button("↶ 移除最後一段", size="sm")
-                                with gr.Tab("疊圖"):
-                                    desk_overlay_pick = gr.Dropdown(choices=_overlay_choices(), label="圖片（匯入的或①生成的）")
-                                    with gr.Row():
-                                        desk_overlay_start = gr.Number(value=0, label="開始秒")
-                                        desk_overlay_end = gr.Number(value=5, label="結束秒")
-                                    desk_overlay_pos = gr.Radio(["左上", "右上", "中間", "左下", "右下"], value="右上", label="位置")
-                                    desk_overlay_scale = gr.Slider(5, 100, value=25, step=1, label="寬度（畫面的 %）")
-                                    with gr.Row():
-                                        desk_overlay_add = gr.Button("＋ 加到疊圖軌", size="sm", variant="primary")
-                                        desk_overlay_undo_btn = gr.Button("↶ 移除最後一張", size="sm")
-                                with gr.Tab("音效"):
-                                    desk_sfx_pick = gr.Dropdown(choices=_audio_choices(), label="音效（到「匯入」上傳）")
-                                    with gr.Row():
-                                        desk_sfx_start = gr.Number(value=0, label="開始秒")
-                                        desk_sfx_volume = gr.Slider(-40, 12, value=-6, step=1, label="音量 dB")
-                                    with gr.Row():
-                                        desk_sfx_add = gr.Button("＋ 加到音效軌", size="sm", variant="primary")
-                                        desk_sfx_undo_btn = gr.Button("↶ 移除最後一段", size="sm")
-                                with gr.Tab("字卡"):
-                                    cut_title1 = gr.Textbox(label="片頭標題", placeholder="例如：一起去約會")
-                                    cut_title2 = gr.Textbox(label="片頭副標（選填）", placeholder="例如：三個地方，三種心情")
-                                    cut_title_secs = gr.Slider(0, 5, value=0, step=0.5, label="片頭秒數（0 = 不要）")
-                                    cut_end1 = gr.Textbox(label="片尾第一行", placeholder="例如：下載 App")
-                                    cut_end2 = gr.Textbox(label="片尾第二行（選填）", placeholder="例如：跟她一起出門")
-                                    cut_end_secs = gr.Slider(0, 5, value=2.5, step=0.5, label="片尾秒數（0 = 不要）")
-                                with gr.Tab("音樂"):
-                                    cut_music = gr.Audio(label="配樂（不上傳 = 沒有配樂）", type="filepath")
-                                    cut_music_db = gr.Slider(6, 30, value=18, step=1, label="比人聲低幾 dB（越大越小聲）")
-                                    cut_music_fade = gr.Slider(0, 5, value=1.5, step=0.5, label="結尾淡出秒數")
-                                    cut_bed = gr.Checkbox(value=False, label="加極輕的環境底噪（−48 LUFS）")
-                                    cut_ai_label = gr.Checkbox(value=False, label="每一格加「AI 生成影片｜MiniMax H3」標示")
-                    with gr.Column(elem_classes="desk-panel desk-timeline"):
-                        desk_summary = gr.Markdown("### 時間軸")
-                        desk_tracks_html = gr.HTML(
-                            _director_names.timeline_html([], 0.0, DESK_EMPTY_TRACKS), js_on_load=DESK_TIMELINE_JS,
-                            apply_default_css=False)  # fmt: skip
-                        desk_cmd = gr.Textbox(elem_id="desk-cmd", show_label=False, container=False)
-                        gr.Markdown(
-                            "快捷鍵：**V** 選取｜**C** 分割｜**Delete** 刪除｜**Ctrl+Z / Ctrl+Shift+Z** 復原／重做｜"
-                            "**Ctrl+D** 複製片段｜**+ / -** 縮放｜**Esc** 取消。文字／疊圖／音效的區塊也可以拖曳移動、拉邊緣改時間，"
-                            "按 ✕ 刪掉任何一段。", elem_classes="desk-hint")  # fmt: skip
-                    with gr.Row(elem_classes="desk-export"):
-                        cut_info = gr.Markdown()
-                    with gr.Accordion("執行過程（即時更新）", open=True):
-                        cut_log = gr.Textbox(show_label=False, lines=10, max_lines=18, autoscroll=True, interactive=False)
+                    with gr.Column(elem_classes="dk-app"):
+                        with gr.Row(elem_classes="desk-toolbar dk-top", equal_height=True):
+                            gr.Markdown("### 🎬 導演台", elem_classes="dk-brand")
+                            desk_summary = gr.Markdown("還沒有片段", elem_classes="dk-chips")
+                            desk_template = gr.Dropdown(choices=list(H3_DESK_TEMPLATES), value=None, label="範本",
+                                                        scale=3, container=False)  # fmt: skip
+                            desk_template_btn = gr.Button("套用範本", size="sm", scale=1)
+                            cut_btn = gr.Button("🎬 輸出成片", variant="primary", scale=2)
+                        desk_template_info = gr.Markdown(
+                            "「鏡頭」是時間軸上的片段：到「素材」點縮圖（或直接拖進時間軸）加入，在時間軸上拖曳換順序、拉邊緣修剪、"
+                            "✂ 分割、✕ 刪除；右邊加文字、疊圖、音效、字卡、配樂，或請 Qwen 幫忙寫字句 → 輸出成片"
+                            "（ffmpeg，不用 GPU；每支片段自動對齊音量，整支 −14 LUFS，1080×1920）。", elem_classes="desk-hint")
+                        with gr.Row(equal_height=False, elem_classes="dk-stage"):
+                            with gr.Column(scale=3, min_width=270, elem_classes="desk-panel desk-library"):
+                                with gr.Tabs():
+                                    with gr.Tab("鏡頭", id="shots"):
+                                        gr.HTML("", elem_id="dk-shots", apply_default_css=False)
+                                    with gr.Tab("素材", id="media"):
+                                        desk_library_gallery = gr.Gallery(
+                                            value=_desk_items, columns=3, height=430, allow_preview=False,
+                                            object_fit="cover", show_label=True,
+                                            label=f"素材庫｜共 {_DESK_VIEW['total']} 個｜第 {_DESK_VIEW['page']} / "
+                                                  f"{_DESK_VIEW['pages']} 頁（每頁 {_DESK_VIEW['size']} 個）")  # fmt: skip
+                                        with gr.Row():
+                                            desk_size = gr.Dropdown(DESK_PAGE_SIZES, value=_DESK_VIEW["size"],
+                                                                    label="每頁幾個", scale=2, min_width=90)
+                                            desk_page = gr.Number(label="頁碼", value=_DESK_VIEW["page"], precision=0,
+                                                                  minimum=1, scale=2, min_width=80)
+                                        with gr.Row():
+                                            desk_first_btn = gr.Button("⏮", size="sm", min_width=40)
+                                            desk_prev_btn = gr.Button("◀ 上一頁", size="sm")
+                                            desk_next_btn = gr.Button("下一頁 ▶", size="sm")
+                                            desk_last_btn = gr.Button("⏭", size="sm", min_width=40)
+                                        desk_refresh_btn = gr.Button("🔄 重新整理", size="sm")
+                                    with gr.Tab("匯入", id="import"):
+                                        desk_upload_files = gr.File(
+                                            label="拖檔案進來或點一下選檔（影片、圖片、音訊，可多選）", file_count="multiple",
+                                            file_types=["video", "image", "audio"])  # fmt: skip
+                                        desk_import_text = gr.Textbox(
+                                            label="或貼上檔案／資料夾路徑（多個用 ; 分開）", placeholder=r"D:\素材\clip.mp4 或 D:\素材")
+                                        desk_import_btn = gr.Button("📂 從路徑匯入", size="sm")
+                                        desk_import_info = gr.Markdown(f"匯入的檔案會複製到 `{od.imports_dir()}`")
+                            with gr.Column(scale=5, min_width=320, elem_classes="desk-monitor"):
+                                with gr.Tabs() as desk_monitor_tabs:
+                                    with gr.Tab("來源", id="source"):
+                                        desk_preview = gr.Video(height=460, elem_id="dk-source", show_label=False)
+                                    with gr.Tab("節目", id="program"):
+                                        desk_program = gr.Video(height=460, elem_id="dk-program", show_label=False)
+                                gr.HTML("", elem_id="dk-transport", js_on_load=DESK_STAGE_JS, apply_default_css=False)
+                            with gr.Column(scale=3, min_width=280, elem_classes="desk-panel"):
+                                with gr.Tabs() as desk_right_tabs:
+                                    with gr.Tab("片段", id="clip"):
+                                        desk_sel_info = gr.Markdown("點下方時間軸的片段來編輯它")
+                                        desk_transition = gr.Dropdown(
+                                            choices=list(H3_DESK_TRANSITIONS), value=H3_DESK_TRANSITIONS[0],
+                                            label="進場轉場", interactive=False)  # fmt: skip
+                                        desk_image_secs = gr.Slider(0.5, 15, value=3, step=0.5, label="圖片秒數",
+                                                                    visible=False)
+                                        with gr.Row():
+                                            desk_trim_in = gr.Number(label="入點（從第幾秒開始用）", precision=2, step=0.1,
+                                                                     visible=False, min_width=90)
+                                            desk_trim_out = gr.Number(label="出點（用到第幾秒）", precision=2, step=0.1,
+                                                                      visible=False, min_width=90)
+                                        with gr.Row():
+                                            desk_left_btn = gr.Button("◀ 前移", size="sm")
+                                            desk_right_btn = gr.Button("後移 ▶", size="sm")
+                                        with gr.Row():
+                                            desk_remove_btn = gr.Button("🗑 移除", size="sm", variant="stop")
+                                            desk_clear_btn = gr.Button("清空全部", size="sm")
+                                    with gr.Tab("文字", id="text"):
+                                        desk_text = gr.Textbox(label="文字", placeholder="例如：今天跟她去哪？")
+                                        with gr.Row():
+                                            desk_text_start = gr.Number(value=0, label="開始秒")
+                                            desk_text_end = gr.Number(value=2.5, label="結束秒")
+                                        with gr.Row():
+                                            desk_text_pos = gr.Radio(["上方", "中間", "下方"], value="上方", label="位置")
+                                            desk_text_size = gr.Radio(["小", "中", "大"], value="中", label="大小")
+                                        with gr.Row():
+                                            desk_text_add = gr.Button("＋ 加到文字軌", size="sm", variant="primary")
+                                            desk_text_undo_btn = gr.Button("↶ 移除最後一段", size="sm")
+                                    with gr.Tab("疊圖", id="overlay"):
+                                        desk_overlay_pick = gr.Dropdown(choices=_overlay_choices(),
+                                                                        label="圖片（匯入的或①生成的）")
+                                        with gr.Row():
+                                            desk_overlay_start = gr.Number(value=0, label="開始秒")
+                                            desk_overlay_end = gr.Number(value=5, label="結束秒")
+                                        desk_overlay_pos = gr.Radio(["左上", "右上", "中間", "左下", "右下"], value="右上",
+                                                                    label="位置")
+                                        desk_overlay_scale = gr.Slider(5, 100, value=25, step=1, label="寬度（畫面的 %）")
+                                        with gr.Row():
+                                            desk_overlay_add = gr.Button("＋ 加到疊圖軌", size="sm", variant="primary")
+                                            desk_overlay_undo_btn = gr.Button("↶ 移除最後一張", size="sm")
+                                    with gr.Tab("音效", id="sfx"):
+                                        desk_sfx_pick = gr.Dropdown(choices=_audio_choices(), label="音效（到「匯入」上傳）")
+                                        with gr.Row():
+                                            desk_sfx_start = gr.Number(value=0, label="開始秒")
+                                            desk_sfx_volume = gr.Slider(-40, 12, value=-6, step=1, label="音量 dB")
+                                        with gr.Row():
+                                            desk_sfx_add = gr.Button("＋ 加到音效軌", size="sm", variant="primary")
+                                            desk_sfx_undo_btn = gr.Button("↶ 移除最後一段", size="sm")
+                                    with gr.Tab("字卡", id="cards"):
+                                        cut_title1 = gr.Textbox(label="片頭標題", placeholder="例如：一起去約會")
+                                        cut_title2 = gr.Textbox(label="片頭副標（選填）", placeholder="例如：三個地方，三種心情")
+                                        cut_title_secs = gr.Slider(0, 5, value=0, step=0.5, label="片頭秒數（0 = 不要）")
+                                        cut_end1 = gr.Textbox(label="片尾第一行", placeholder="例如：下載 App")
+                                        cut_end2 = gr.Textbox(label="片尾第二行（選填）", placeholder="例如：跟她一起出門")
+                                        cut_end_secs = gr.Slider(0, 5, value=2.5, step=0.5, label="片尾秒數（0 = 不要）")
+                                    with gr.Tab("音樂", id="music"):
+                                        cut_music = gr.Audio(label="配樂（不上傳 = 沒有配樂）", type="filepath")
+                                        cut_music_db = gr.Slider(6, 30, value=18, step=1, label="比人聲低幾 dB（越大越小聲）")
+                                        cut_music_fade = gr.Slider(0, 5, value=1.5, step=0.5, label="結尾淡出秒數")
+                                        cut_bed = gr.Checkbox(value=False, label="加極輕的環境底噪（−48 LUFS）")
+                                        cut_ai_label = gr.Checkbox(value=False, label="每一格加「AI 生成影片｜MiniMax H3」標示")
+                                    with gr.Tab("Qwen", id="qwen"):
+                                        gr.Markdown(
+                                            "請 Qwen 幫忙想字幕、片頭、片尾的字句：它看得到目前的片段和文字軌。它**不會直接改時間軸**，"
+                                            "寫好的字句用下面的按鈕搬進欄位，再自己按「加到文字軌」。", elem_classes="desk-hint")
+                                        desk_chatbot = gr.Chatbot(label="Qwen 剪輯助手", height=300)
+                                        desk_chat_msg = gr.Textbox(
+                                            label="想說的話（Enter 送出，Ctrl+Enter 換行）", lines=2, elem_id="desk-chat-msg",
+                                            placeholder="例如：這三個鏡頭的開場字幕怎麼寫比較吸引人？")
+                                        with gr.Row():
+                                            desk_chat_send_btn = gr.Button("送出", variant="primary", elem_id="desk-chat-send")
+                                            desk_chat_clear_btn = gr.Button("清除對話")
+                                        with gr.Row():
+                                            desk_chat_text_btn = gr.Button("➡ 填入文字軌的文字", size="sm")
+                                            desk_chat_title_btn = gr.Button("➡ 填入片頭", size="sm")
+                                            desk_chat_end_btn = gr.Button("➡ 填入片尾", size="sm")
+                                        # a tab's components are only loaded once it is opened, so this tab brings the
+                                        # Enter / Ctrl+Enter script itself (it installs once per page)
+                                        gr.HTML("", js_on_load=CHAT_KEYS_JS, apply_default_css=False,
+                                                elem_id="desk-chat-keys")
+                        with gr.Column(elem_classes="desk-panel desk-timeline"):
+                            desk_tracks_html = gr.HTML(
+                                _director_names.timeline_html([], 0.0, DESK_EMPTY_TRACKS), js_on_load=DESK_TIMELINE_JS,
+                                apply_default_css=False)  # fmt: skip
+                            desk_cmd = gr.Textbox(elem_id="desk-cmd", show_label=False, container=False)
+                            gr.Markdown(
+                                "快捷鍵：**空白鍵** 播放／暫停｜**← →** 逐格｜**Home / End** 片段頭尾｜**S** 在播放頭分割｜"
+                                "**V** 選取｜**C** 分割工具｜**Delete** 刪除｜**Ctrl+Z / Ctrl+Shift+Z** 復原／重做｜"
+                                "**Ctrl+D** 複製片段｜**+ / -** 縮放。在刻度尺上拖曳移動播放頭；文字／疊圖／音效的區塊也可以拖曳移動、"
+                                "拉邊緣改時間，按 ✕ 刪掉任何一段。", elem_classes="desk-hint")  # fmt: skip
+                        with gr.Row(elem_classes="desk-export"):
+                            cut_info = gr.Markdown()
+                        with gr.Accordion("執行過程（即時更新）", open=True):
+                            cut_log = gr.Textbox(show_label=False, lines=10, max_lines=18, autoscroll=True,
+                                                 interactive=False)
                     desk_state = gr.State([])
                     desk_sel = gr.State(None)
                     desk_tracks = gr.State({"texts": [], "overlays": [], "sfx": []})
@@ -3322,10 +3704,26 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         render_cut_ui,
                         inputs=[desk_state, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
                                 cut_end_secs, cut_music, cut_music_db, cut_music_fade, cut_bed, cut_ai_label],
-                        outputs=[desk_preview, cut_info, cut_log],
+                        outputs=[desk_program, cut_info, cut_log, desk_monitor_tabs],
                         concurrency_id="ffmpeg",  # CPU only: never queued behind a GPU job, one cut at a time
                         concurrency_limit=1,
                     )  # fmt: skip
+                    _desk_chat_in = [desk_chat_msg, desk_chatbot, desk_state, desk_tracks, cut_title1, cut_title2,
+                                     cut_title_secs, cut_end1, cut_end2, cut_end_secs]
+                    desk_chat_send_btn.click(desk_chat_send, inputs=_desk_chat_in, outputs=[desk_chatbot, desk_chat_msg],
+                                             concurrency_id=CHAT_QUEUE)
+                    desk_chat_msg.submit(desk_chat_send, inputs=_desk_chat_in, outputs=[desk_chatbot, desk_chat_msg],
+                                         concurrency_id=CHAT_QUEUE)
+                    desk_chat_clear_btn.click(lambda: ([], ""), inputs=None, outputs=[desk_chatbot, desk_chat_msg])
+                    desk_chat_text_btn.click(desk_chat_use_text, inputs=[desk_chatbot], outputs=[desk_text, desk_right_tabs])
+                    desk_chat_title_btn.click(
+                        desk_chat_use_title, inputs=[desk_chatbot, cut_title_secs],
+                        outputs=[cut_title1, cut_title2, cut_title_secs, desk_right_tabs],
+                    ).then(desk_view, inputs=desk_in, outputs=desk_out)  # fmt: skip
+                    desk_chat_end_btn.click(
+                        desk_chat_use_ending, inputs=[desk_chatbot, cut_end_secs],
+                        outputs=[cut_end1, cut_end2, cut_end_secs, desk_right_tabs],
+                    ).then(desk_view, inputs=desk_in, outputs=desk_out)  # fmt: skip
                     desk_tab.select(desk_library_refresh, inputs=None,  # the drive is read when the tab is opened, not on page load
                                     outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick])  # fmt: skip
                     _pz_video_run.then(desk_library_refresh, inputs=None,

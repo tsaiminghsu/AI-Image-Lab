@@ -104,10 +104,12 @@ def chat(
     get=requests.get,
     starter=h3_idea.start_own_ollama,
     system_extra="",
+    format_text=None,
 ):
     """The assistant's reply to `message` after `history` (a list of {role, content}). Raises ChatError for an empty
     or when Ollama or the model cannot be reached; ChatBlocked (a ChatError) when the content gate stopped the message or the reply.
-    system_extra is appended to the system prompt (the GUI uses it to tell the model which settings it may change)."""
+    system_extra is appended to the system prompt (the GUI uses it to tell the model which settings it may change).
+    format_text replaces BLOCK_FORMAT (the director desk's chat has its own blocks)."""
     message = (message or "").strip()
     if not message:
         raise ChatError("請先輸入要問的內容")
@@ -131,6 +133,7 @@ def chat(
             except h3_idea.IdeaError as exc:
                 raise ChatError(str(exc)) from exc
             base = h3_idea.own_url()
+        fmt = format_text if format_text is not None else ("" if "```prompt" in SYSTEM else BLOCK_FORMAT)
         body = {
             "model": model,
             "stream": False,
@@ -138,7 +141,7 @@ def chat(
             "keep_alive": gpu_topology.llm_keep_alive(),
             "options": {"temperature": 0.6, "num_ctx": 4096},
             "messages": [
-                {"role": "system", "content": "\n\n".join(p for p in (SYSTEM, "" if "```prompt" in SYSTEM else BLOCK_FORMAT, system_extra) if p)},
+                {"role": "system", "content": "\n\n".join(p for p in (SYSTEM, fmt, system_extra) if p)},
                 *clean_history(history),
                 {"role": "user", "content": message},
             ],
