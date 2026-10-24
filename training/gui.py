@@ -27,6 +27,7 @@ import requests
 
 import capability_catalog as catalog
 import caption_image
+import chat_settings
 import cloud_video
 import comfyui_client as client
 import gallery_log
@@ -1100,9 +1101,43 @@ def gallery_export(name, repeats, caption_kind, image_kind, trigger):
 CHAT_QUEUE = "llm" if gpu_topology.planned_split() else "gpu"
 
 
-def pz_chat_send(message, history):
+CHAT_RESOLUTIONS = {"auto": RESOLUTION_AUTO, "square": RESOLUTION_SQUARE, "portrait": RESOLUTION_PORTRAIT,
+                    "landscape": RESOLUTION_LANDSCAPE}  # chat_settings' keys -> the Radio's labels
+_NO_SETTINGS = [gr.update() for _ in chat_settings.ORDER]
+
+
+def _chat_current(denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution, skip_refine, per_prompt,
+                  use_qwen):
+    """The generator's settings as chat_settings names them (what Qwen is told, and what a change is compared with)."""
+    key = next((k for k, label in CHAT_RESOLUTIONS.items() if label == resolution), "auto")
+    return {"denoise": float(denoise), "pony_steps": int(pony_steps), "pony_cfg": float(pony_cfg),
+            "zimage_steps": int(zimage_steps), "zimage_cfg": float(zimage_cfg), "resolution": key,
+            "skip_refine": bool(skip_refine), "per_prompt": int(per_prompt), "use_qwen": bool(use_qwen)}  # fmt: skip
+
+
+def _chat_setting_updates(values):
+    """One gr.update per settings control (in chat_settings.ORDER): the new value for each key in `values`, the rest untouched."""
+    out = []
+    for key in chat_settings.ORDER:
+        if key not in values:
+            out.append(gr.update())
+        else:
+            out.append(gr.update(value=CHAT_RESOLUTIONS[values[key]] if key == "resolution" else values[key]))
+    return out
+
+
+def _chat_yield(history, message="", updates=None, prev=None):
+    return (history, message, *(updates or _NO_SETTINGS), gr.update() if prev is None else prev)
+
+
+def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution,
+                 skip_refine, per_prompt, use_qwen):
     """One turn of the in-page Qwen chat: show the user's message at once, then the reply. A model ComfyUI still holds
-    from the last picture is released first so Qwen (about 6.7 GB) fits; it unloads itself after answering."""
+    from the last picture is released first so Qwen (about 6.7 GB) fits; it unloads itself after answering. Qwen is told
+    the settings it may change and their current values; a ```settings block in its reply is validated
+    (chat_settings) and, with `auto_apply`, put straight into the controls (the old values are kept for undo)."""
+    current = _chat_current(denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution, skip_refine,
+                            per_prompt, use_qwen)
     history = list(history or [])
     text = (message or "").strip()
     if not text:
@@ -1111,13 +1146,13 @@ def pz_chat_send(message, history):
         # the Qwen card was taken by something else, so Qwen would share the picture card with a running job
         raise gr.Error("Qwen 的專用顯卡現在被別的程式佔用，聊天要和圖片共用同一張卡：請等生圖結束再聊")
     shown = history + [{"role": "user", "content": text}]
-    yield shown, ""
+    yield _chat_yield(shown)
     box = {}
 
     def ask():
         try:
             _free_comfyui_models()
-            box["reply"] = prompt_chat.chat(history, text)
+            box["reply"] = prompt_chat.chat(history, text, system_extra=chat_settings.system_extra(current))
         except BaseException as exc:  # noqa: BLE001 - re-raised below, in the handler's own thread
             box["error"] = exc
 
@@ -1129,7 +1164,7 @@ def pz_chat_send(message, history):
     while worker.is_alive():
         dots = "." * (tick % 3 + 1) + " " * (2 - tick % 3)
         thinking = f"{prompt_chat.THINKING_MARK} Qwen 思考中{dots}（{int(time.time() - started)} 秒）"
-        yield shown + [{"role": "assistant", "content": thinking}], ""
+        yield _chat_yield(shown + [{"role": "assistant", "content": thinking}])
         tick += 1
         worker.join(timeout=0.45)
     try:
@@ -1138,12 +1173,58 @@ def pz_chat_send(message, history):
         reply = box["reply"]
     except prompt_chat.ChatBlocked as exc:
         # the reason goes into the chat itself: a toast disappears before it can be read
-        yield shown + [{"role": "assistant", "content": f"{prompt_chat.BLOCKED_MARK} {exc}"}], ""
+        yield _chat_yield(shown + [{"role": "assistant", "content": f"{prompt_chat.BLOCKED_MARK} {exc}"}])
         return
     except Exception as exc:  # noqa: BLE001 - drop the animated bubble first, or it would stay frozen on screen
-        yield shown, ""
+        yield _chat_yield(shown)
         raise gr.Error(str(exc) if isinstance(exc, gc.UsageError) else f"{type(exc).__name__}：{exc}") from exc
-    yield shown + [{"role": "assistant", "content": reply}], ""
+    changes, notes = chat_settings.parse_settings(reply)
+    changed = chat_settings.diff(changes, current)
+    if not (changes or notes):
+        yield _chat_yield(shown + [{"role": "assistant", "content": reply}])
+        return
+    apply_now = bool(auto_apply) and bool(changed)
+    note = chat_settings.summary(changed, notes, applied=apply_now)
+    bubble = {"role": "assistant", "content": f"{reply}\n\n{note}"}
+    if apply_now:
+        yield _chat_yield(shown + [bubble], "", _chat_setting_updates({k: new for k, _, new in changed}), current)
+    else:
+        yield _chat_yield(shown + [bubble])
+
+
+def _last_settings(history):
+    for m in reversed(history or []):
+        if isinstance(m, dict) and m.get("role") == "assistant":
+            changes, notes = chat_settings.parse_settings(prompt_chat._text(m.get("content")))
+            if changes or notes:
+                return changes, notes
+    return None, None
+
+
+def pz_chat_apply(history, denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution, skip_refine,
+                  per_prompt, use_qwen):
+    """The button: apply the settings block of Qwen's last reply that has one (when auto-apply is off or was undone)."""
+    current = _chat_current(denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution, skip_refine,
+                            per_prompt, use_qwen)
+    changes, notes = _last_settings(history)
+    if changes is None:
+        gr.Warning("聊天裡還沒有 Qwen 的設定建議：請跟它說想怎麼調，例如「臉想要更像底圖」")
+        return (*_NO_SETTINGS, gr.update())
+    changed = chat_settings.diff(changes, current)
+    if not changed:
+        gr.Info("Qwen 建議的值跟目前設定一樣，沒有變動")
+        return (*_NO_SETTINGS, gr.update())
+    gr.Info(chat_settings.summary(changed, notes))
+    return (*_chat_setting_updates({k: new for k, _, new in changed}), current)
+
+
+def pz_chat_restore(prev):
+    """Put the settings back to what they were before the last time Qwen's suggestion was applied."""
+    if not prev:
+        gr.Warning("沒有可以還原的設定（還沒套用過 Qwen 的建議）")
+        return (*_NO_SETTINGS, gr.update())
+    gr.Info("已還原到套用 Qwen 建議之前的設定")
+    return (*_chat_setting_updates(prev), None)
 
 
 def _chat_block(history, kind, where):
@@ -2741,6 +2822,17 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             pz_chat_prompt_btn = gr.Button("➡️ 填入 Prompt 欄")
                             pz_chat_motion_btn = gr.Button("➡️ 填入影片情境")
                             pz_chat_clear_btn = gr.Button("清除對話")
+                        with gr.Row():
+                            pz_chat_auto = gr.Checkbox(
+                                value=True, label="Qwen 建議的設定自動套用（會顯示改了什麼；不勾就要按右邊的按鈕才套用）")
+                            pz_chat_apply_btn = gr.Button("⚙️ 套用 Qwen 的設定建議")
+                            pz_chat_undo_btn = gr.Button("↩ 還原上次套用")
+                        gr.Markdown(
+                            "可以直接叫它調設定，例如「臉想要更像底圖」「這張要直式」「多一點細節」：它會回答並附上設定區塊，"
+                            "頁面驗證範圍後套到下面的控制項。**只能調**重畫強度、Pony／Z-Image 的 Steps 和 CFG、畫布比例、"
+                            "只出 Pony 底圖、批次張數、用 Qwen 改寫；內容分級、seed、角色、負面詞和安全設定它改不了。",
+                            elem_classes="desk-hint")
+                        pz_chat_prev = gr.State(None)
                     with gr.Row():
                         with gr.Column():
                             pz_character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填）", value=NO_CHARACTER)
@@ -2761,7 +2853,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             pz_pony = gr.Dropdown(sorted(client.PONY_CHECKPOINTS), value=gc.PONY_ZIMAGE_DEFAULT_PONY,
                                                   label="底圖用的 Pony checkpoint")
                             pz_resolution = gr.Radio(RESOLUTION_CHOICES, value=RESOLUTION_AUTO, label="畫布比例")
-                            pz_denoise = gr.Slider(0.1, 0.8, value=client.ZIMAGE_REFINE_DENOISE, step=0.05,
+                            pz_denoise = gr.Slider(*chat_settings.limits("denoise"), value=client.ZIMAGE_REFINE_DENOISE, step=0.05,
                                                    label="Z-Image 重畫強度（0.2 臉最接近底圖，0.3 開始變老，0.4 以上開始換人）")
                             with gr.Accordion("進階：Steps／CFG（預設就是目前用的值，不調整結果跟以前一樣）", open=False):
                                 gr.Markdown(
@@ -2769,14 +2861,14 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                     f"CFG 最低 {client.SAFETY_MIN_CFG}（再低 ComfyUI 會跳過負面詞，連年齡安全詞一起失效）。"
                                     "Z-Image Turbo 是蒸餾模型，8 步就是它設計的值，加步數通常沒有幫助。")
                                 with gr.Row():
-                                    pz_pony_steps = gr.Slider(10, 50, value=client.HQ_BASE_STEPS, step=1,
+                                    pz_pony_steps = gr.Slider(*chat_settings.limits("pony_steps"), value=client.HQ_BASE_STEPS, step=1,
                                                               label=f"Pony 底圖 Steps（預設 {client.HQ_BASE_STEPS}）")
-                                    pz_pony_cfg = gr.Slider(client.SAFETY_MIN_CFG, 12, value=client.CFG, step=0.5,
+                                    pz_pony_cfg = gr.Slider(*chat_settings.limits("pony_cfg"), value=client.CFG, step=0.5,
                                                             label=f"Pony 底圖 CFG Scale（預設 {client.CFG}）")
                                 with gr.Row():
-                                    pz_zimage_steps = gr.Slider(4, 30, value=client.ZIMAGE_STEPS, step=1,
+                                    pz_zimage_steps = gr.Slider(*chat_settings.limits("zimage_steps"), value=client.ZIMAGE_STEPS, step=1,
                                                                 label=f"Z-Image 重畫 Steps（預設 {client.ZIMAGE_STEPS}）")
-                                    pz_zimage_cfg = gr.Slider(client.SAFETY_MIN_CFG, 6, value=client.ZIMAGE_CFG, step=0.5,
+                                    pz_zimage_cfg = gr.Slider(*chat_settings.limits("zimage_cfg"), value=client.ZIMAGE_CFG, step=0.5,
                                                               label=f"Z-Image 重畫 CFG Scale（預設 {client.ZIMAGE_CFG}）")
                             pz_qwen = gr.Checkbox(value=True, label="用 Qwen 改寫（本機 qwen3.5:9b：中文 → Pony 標籤＋Z-Image 句子，兩段各用適合的寫法；"
                                                                     "沒勾就用一般翻譯。需要本機有 Ollama 和 qwen3.5:9b，約多 10-30 秒）")
@@ -2868,10 +2960,29 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     # where pz_use_picture leaves the section alone)
                     _pz_picture_run.then(pz_use_picture, inputs=[pz_v_pick, pz_base_out, pz_final_out],
                                          outputs=[pz_v_image, pz_v_attest])
-                    pz_chat_send_btn.click(pz_chat_send, inputs=[pz_chat_msg, pz_chat], outputs=[pz_chat, pz_chat_msg],
-                                           concurrency_id=CHAT_QUEUE)
-                    pz_chat_msg.submit(pz_chat_send, inputs=[pz_chat_msg, pz_chat], outputs=[pz_chat, pz_chat_msg],
-                                       concurrency_id=CHAT_QUEUE)
+                    pz_chat_send_btn.click(
+                        pz_chat_send,
+                        inputs=[pz_chat_msg, pz_chat, pz_chat_auto, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                pz_zimage_steps, pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen],
+                        outputs=[pz_chat, pz_chat_msg, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
+                                 pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev],
+                        concurrency_id=CHAT_QUEUE)
+                    pz_chat_msg.submit(
+                        pz_chat_send,
+                        inputs=[pz_chat_msg, pz_chat, pz_chat_auto, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                pz_zimage_steps, pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen],
+                        outputs=[pz_chat, pz_chat_msg, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
+                                 pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev],
+                        concurrency_id=CHAT_QUEUE)
+                    pz_chat_apply_btn.click(
+                        pz_chat_apply, inputs=[pz_chat, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
+                                               pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen],
+                        outputs=[pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps, pz_zimage_cfg,
+                                 pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev])
+                    pz_chat_undo_btn.click(
+                        pz_chat_restore, inputs=[pz_chat_prev],
+                        outputs=[pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps, pz_zimage_cfg,
+                                 pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev])
                     pz_chat_prompt_btn.click(pz_chat_use_prompt, inputs=[pz_chat], outputs=[pz_prompt])
                     pz_chat_motion_btn.click(pz_chat_use_motion, inputs=[pz_chat], outputs=[pz_v_idea])
                     pz_chat_clear_btn.click(lambda: ([], ""), inputs=None, outputs=[pz_chat, pz_chat_msg])

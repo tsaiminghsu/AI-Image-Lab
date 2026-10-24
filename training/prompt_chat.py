@@ -93,9 +93,11 @@ def chat(
     post=requests.post,
     get=requests.get,
     starter=h3_idea.start_own_ollama,
+    system_extra="",
 ):
     """The assistant's reply to `message` after `history` (a list of {role, content}). Raises ChatError for an empty
-    or when Ollama or the model cannot be reached; ChatBlocked (a ChatError) when the content gate stopped the message or the reply."""
+    or when Ollama or the model cannot be reached; ChatBlocked (a ChatError) when the content gate stopped the message or the reply.
+    system_extra is appended to the system prompt (the GUI uses it to tell the model which settings it may change)."""
     message = (message or "").strip()
     if not message:
         raise ChatError("請先輸入要問的內容")
@@ -126,7 +128,7 @@ def chat(
             "keep_alive": gpu_topology.llm_keep_alive(),
             "options": {"temperature": 0.6, "num_ctx": 4096},
             "messages": [
-                {"role": "system", "content": SYSTEM},
+                {"role": "system", "content": "\n\n".join(p for p in (SYSTEM, system_extra) if p)},
                 *clean_history(history),
                 {"role": "user", "content": message},
             ],
