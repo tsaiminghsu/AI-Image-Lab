@@ -235,6 +235,18 @@ def test_paginate_bounds_the_page_size_and_handles_an_empty_list():
     assert gl.paginate([], 3, 10) == ([], 0, 1, 1)  # one (empty) page, never page 0 of 0
 
 
+def test_reveal_command_selects_the_file_and_falls_back_to_its_folder(tmp_path):
+    shot = tmp_path / "a.png"
+    shot.write_bytes(b"x")
+    assert gl.reveal_command(str(shot), "win32") == ["explorer", f"/select,{os.path.normpath(shot)}"]
+    assert gl.reveal_command(str(shot), "darwin") == ["open", "-R", os.path.normpath(shot)]
+    assert gl.reveal_command(str(shot), "linux") == ["xdg-open", str(tmp_path)]
+    gone = tmp_path / "moved.png"  # a picture that was moved or deleted: show the folder it was in
+    assert gl.reveal_command(str(gone), "win32") == ["explorer", str(tmp_path)]
+    assert gl.reveal_command(str(gone), "darwin") == ["open", str(tmp_path)]
+    assert gl.reveal_command(str(tmp_path), "win32") == ["explorer", str(tmp_path)]  # a folder opens as it is
+
+
 def test_the_pages_together_cover_every_record_once():
     records = [{"id": str(i)} for i in range(37)]
     seen = []

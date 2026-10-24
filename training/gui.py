@@ -19,6 +19,7 @@ import glob
 import inspect
 import json
 import os
+import subprocess
 import threading
 import time
 
@@ -1061,6 +1062,33 @@ def gallery_select(ids, evt: gr.SelectData):
               f"Pony 底圖：`{rec.get('base')}`\n\nZ-Image 成品：`{rec.get('final')}`")
     return (rec["id"], detail, rec.get("prompt_original") or "", rec.get("prompt_pony") or "",
             rec.get("prompt_zimage") or "", rec.get("negative") or "")
+
+
+def _open_in_file_manager(path):
+    try:
+        subprocess.Popen(gallery_log.reveal_command(path))  # Explorer exits non-zero even when it worked: not waited for
+    except OSError as exc:
+        raise gr.Error(f"沒辦法從網頁開啟檔案總管（{exc}），請自己開啟：{path}") from exc
+
+
+def gallery_open_folder(rec_id, image_kind):
+    """Show the selected picture in the file manager (Explorer selects the file), so the files can be looked at or copied."""
+    rec = gallery_log.find(rec_id) if rec_id else None
+    if rec is None:
+        raise gr.Error("先點一張圖")
+    path = gallery_log.picture(rec, image_kind) or rec.get("final") or rec.get("base")
+    if not path:
+        raise gr.Error("這筆紀錄沒有圖檔路徑")
+    _open_in_file_manager(path)
+    gr.Info(f"已開啟：{os.path.dirname(path)}" + ("" if os.path.isfile(path) else "（圖檔已經不在，只打開了資料夾）"))
+
+
+def gallery_open_root():
+    """Show the folder the batches and single pictures are written to."""
+    folder = os.path.join(os.path.dirname(__file__), "reference_candidates")
+    os.makedirs(folder, exist_ok=True)
+    _open_in_file_manager(folder)
+    gr.Info(f"已開啟：{folder}")
 
 
 def gallery_toggle_mark(rec_id, text, only_marked, image_kind, size, page):
@@ -3414,6 +3442,9 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             with gr.Row():
                                 gal_mark_btn = gr.Button("⭐ 標記／取消標記為訓練用")
                                 gal_use_btn = gr.Button("📋 載入到生成分頁")
+                            with gr.Row():
+                                gal_open_btn = gr.Button("📂 開啟這張圖的資料夾")
+                                gal_open_root_btn = gr.Button("📁 開啟圖片總資料夾")
                     with gr.Accordion("匯出訓練資料夾（只匯出有 ★ 標記的圖）", open=False):
                         with gr.Row():
                             gal_name = gr.Textbox(label="資料集名稱（英數字、底線）", value="my_dataset")
@@ -3442,6 +3473,8 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                outputs=[gal_sel, gal_detail, gal_orig, gal_pony, gal_zimg, gal_neg])
                     gal_mark_btn.click(gallery_toggle_mark, inputs=[gal_sel, gal_filter, gal_marked_only, gal_kind, gal_size, gal_page], outputs=_gal_view)
                     gal_use_btn.click(gallery_use, inputs=[gal_sel], outputs=[pz_prompt, pz_seed, pz_denoise])
+                    gal_open_btn.click(gallery_open_folder, inputs=[gal_sel, gal_kind], outputs=None)
+                    gal_open_root_btn.click(gallery_open_root, inputs=None, outputs=None)
                     gal_export_btn.click(gallery_export,
                                          inputs=[gal_name, gal_repeats, gal_caption_kind, gal_image_kind, gal_trigger],
                                          outputs=gal_export_status)

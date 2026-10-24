@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 
@@ -128,6 +129,20 @@ def paginate(records, page=1, size=DEFAULT_PAGE_SIZE):
     page = max(1, min(page, pages))
     start = (page - 1) * size
     return records[start : start + size], total, pages, page
+
+
+def reveal_command(path, platform=None):
+    """The command that shows `path` in the system's file manager: the file selected inside its folder where the system
+    can do that (Explorer, Finder), otherwise its folder. A file that is gone falls back to its folder, which is what the
+    user wants to see when a picture was moved or deleted."""
+    platform = platform or sys.platform
+    path = os.path.normpath(path)
+    folder = path if os.path.isdir(path) else os.path.dirname(path)
+    if platform.startswith("win"):
+        return ["explorer", f"/select,{path}"] if os.path.isfile(path) else ["explorer", folder]
+    if platform == "darwin":
+        return ["open", "-R", path] if os.path.isfile(path) else ["open", folder]
+    return ["xdg-open", folder]
 
 
 def find(rec_id, store=None):
