@@ -41,6 +41,26 @@ def parse_prompts(text):
     return prompts
 
 
+def count_summary(prompts_text, scene_count, per_prompt):
+    """What the batch button would do, as one line for the page (never raises, so it can follow every keystroke):
+    prompt lines x scenes x pictures each, against the same limits plan_jobs and parse_prompts enforce."""
+    lines = len([line for line in (prompts_text or "").splitlines() if line.strip()])
+    scenes = max(int(scene_count or 0), 1)
+    each = max(int(per_prompt or 1), 1)
+    if not lines:
+        return "目前會生 **0** 張：上面的 Prompt 欄還沒有內容（一行一個）"
+    prompts = lines * scenes
+    total = prompts * each
+    scene_part = f" × {scenes} 個場景" if scene_count else ""
+    formula = f"{lines} 行{scene_part} × {each} 張 = **{total}** 張"
+    if lines > MAX_PROMPTS:
+        return f"⚠ 目前 {formula}，但 prompt 最多 {MAX_PROMPTS} 行（現在 {lines} 行），請刪掉幾行"
+    if total > MAX_TOTAL:
+        over = f"，超過一批上限 {MAX_TOTAL} 張（多 {total - MAX_TOTAL} 張）"
+        return f"⚠ 目前 {formula}{over}：請減少場景、prompt 行數或每個 prompt 的張數"
+    return f"目前會生 {formula}（一批上限 {MAX_TOTAL} 張）"
+
+
 def plan_jobs(prompts, per_prompt, rng=None):
     """prompts x per_prompt jobs, every one with its own random seed (no seed repeats inside a batch)."""
     per_prompt = int(per_prompt)

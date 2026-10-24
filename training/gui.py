@@ -862,6 +862,10 @@ _BATCH_STOP = threading.Event()
 ZIMAGE_REFINE_SECONDS = 40  # measured 2026-10-21: the Z-Image pass on top of the Pony picture
 
 
+def pz_batch_count_text(prompts_text, scenes, per_prompt):
+    return pony_zimage_batch.count_summary(prompts_text, len(scenes or []), per_prompt)
+
+
 def pony_zimage_batch_stop():
     _BATCH_STOP.set()
     return "⏹ 已要求停止：目前這張跑完就會停下，後面的不會再開始"
@@ -2796,6 +2800,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 pz_per_prompt = gr.Slider(1, pony_zimage_batch.MAX_PER_PROMPT, value=2, step=1,
                                                           label="每個 prompt 生幾張（一批最多 "
                                                                 f"{pony_zimage_batch.MAX_TOTAL} 張）")
+                                pz_batch_count = gr.Markdown(pony_zimage_batch.count_summary("", 0, 2))
                                 with gr.Row():
                                     pz_batch_btn = gr.Button("批次生成", variant="primary")
                                     pz_batch_stop_btn = gr.Button("⏹ 停止批次", variant="stop")
@@ -2853,6 +2858,10 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                                pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_per_prompt,
                                                pz_force_local],
                                        outputs=[pz_wall, pz_batch_status, pz_batch_log], concurrency_id="gpu")
+                    for _count_input in (pz_prompt, pz_batch_scenes, pz_per_prompt):
+                        _count_input.change(pz_batch_count_text, inputs=[pz_prompt, pz_batch_scenes, pz_per_prompt],
+                                            outputs=pz_batch_count, queue=False, show_progress="hidden",
+                                            trigger_mode="always_last")
                     # no concurrency_id: the stop click must run while the batch holds the "gpu" slot
                     pz_batch_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pz_batch_status)
                     # a finished single picture goes straight into the video section (.then also runs after a failure,

@@ -234,3 +234,23 @@ def test_gen_pony_zimage_tells_the_log_which_stage_starts_and_ends(monkeypatch, 
     lines.clear()
     gc.gen_pony_zimage("tags", "", "safe", None, None, str(tmp_path), 5, "s2", 1.0, skip_refine=True, log=lines.append)
     assert [ln[:2] for ln in lines] == ["① ", "① "]
+
+
+def test_the_count_line_follows_lines_scenes_and_pictures_each():
+    text = pb.count_summary("a\n\nb\n", 0, 2)
+    assert "2 行 × 2 張 = **4** 張" in text and "個場景" not in text and not text.startswith("⚠")
+    text = pb.count_summary("a\nb", 5, 2)
+    assert "2 行 × 5 個場景 × 2 張 = **20** 張" in text and not text.startswith("⚠")
+    assert "**0** 張" in pb.count_summary("  \n", 0, 2)
+
+
+def test_the_count_line_warns_exactly_where_plan_jobs_and_parse_prompts_refuse():
+    over = pb.count_summary("a", 15, 2)  # 30 pictures
+    assert over.startswith("⚠") and "多 6 張" in over
+    with pytest.raises(gc.UsageError):
+        pb.plan_jobs(["x"] * 15, 2)
+    assert not pb.count_summary("a", 12, 2).startswith("⚠")  # 24 is still allowed
+    pb.plan_jobs(["x"] * 12, 2)
+    many = "\n".join("p" for _ in range(pb.MAX_PROMPTS + 1))
+    assert pb.count_summary(many, 0, 1).startswith("⚠")
+    assert pb.count_summary(None, None, None)  # never raises on empty input
