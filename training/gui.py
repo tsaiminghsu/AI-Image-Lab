@@ -42,6 +42,7 @@ import gpu_topology
 import job_scheduler
 import job_service
 import job_store
+import persona_roll
 import pony_tags
 import pony_zimage_batch
 import prompt_chat
@@ -991,6 +992,29 @@ def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, s
                    _batch_status(records, len(jobs), "（已停止）" if stopped else "（完成）")
                    + f"\n\n清單與原圖：`{batch_dir}`（manifest.json 有每張的 seed 與英文 prompt）",
                    value[1])
+
+
+# --- 🧬 random fictional adult characters from common traits (training/persona_roll.py) ---------------------------
+
+
+@_show_usage_errors
+def persona_roll_ui(count, genders, *picked):
+    """「產生人物清單」: draw the characters from the picked traits (no GPU) -> (one English prompt per line, summary table)."""
+    choices = dict(zip((trait[0] for trait in persona_roll.TRAITS), picked))
+    people = persona_roll.roll(count, choices, genders)
+    return persona_roll.prompt_lines(people), persona_roll.summary_table(people)
+
+
+@_show_usage_errors
+def persona_generate(prompts_text, tier, resolution, skip_refine, force_local, progress=gr.Progress()):
+    """「生成這些人物」: the Pony x Z-Image batch with the standard settings, one picture per line, no character anchor
+    (every person is a different face). The prompt box is editable, so the usual prompt assembly still adds the age-safety
+    negative and the cfg floor."""
+    yield from generate_pony_zimage_batch(
+        NO_CHARACTER, None, None, prompts_text, [], tier, "", client.IP_ADAPTER_WEIGHT, POSE_NONE,
+        client.CONTROLNET_STRENGTH, resolution, gc.PONY_ZIMAGE_DEFAULT_PONY, client.ZIMAGE_REFINE_DENOISE,
+        client.HQ_BASE_STEPS, client.CFG, client.ZIMAGE_STEPS, client.ZIMAGE_CFG, skip_refine, False, 1, force_local,
+        progress)  # fmt: skip
 
 
 # --- 📚 gallery of the recorded Pony x Z-Image pictures (training/gallery_log.py) ----------------------------------
@@ -3546,6 +3570,48 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                          outputs=fs_source_check, show_progress="hidden")  # fmt: skip
                     fs_tab.select(face_swap_status, inputs=None, outputs=fs_status)  # the model may have been downloaded since
                     gal_swap_btn.click(gallery_to_swap, inputs=[gal_sel, gal_kind], outputs=[fs_target, fs_target_origin])
+                with gr.Tab("🧬 人物產生器"):
+                    gr.Markdown(
+                        "不用自己想 prompt：選你想要的**常見特徵**（年齡層、長相風格、髮型髮色、眼睛、臉型、身材、特徵、穿搭、表情、場景、鏡頭），"
+                        "按「產生人物清單」就會隨機湊出一批**不同的人**。每個欄位**沒選＝隨機**，選了就只在你選的範圍裡抽；"
+                        "髮色、眼睛、膚色沒選時會配合長相風格（例如台灣人不會抽到藍眼睛）。\n\n"
+                        "清單出來後可以直接改英文 prompt、刪掉不要的行，再按「生成這些人物」：用 Pony 底圖＋Z-Image 重畫，"
+                        "每位一張、各自隨機 seed，一次最多 10 位。**全部是虛構成人**（年齡層從 20 出頭起），沒有姓名欄，不能指定真人。"
+                    )
+                    with gr.Row():
+                        pr_gender = gr.CheckboxGroup([g[0] for g in persona_roll.GENDERS], value=[g[0] for g in persona_roll.GENDERS],
+                                                     label="性別（都勾＝隨機男女）")
+                        pr_count = gr.Slider(1, persona_roll.MAX_PEOPLE, value=4, step=1, label="一次產生幾位")
+                    with gr.Accordion("🎛️ 特徵（沒選＝隨機，可複選）", open=True):
+                        pr_trait_boxes = []
+                        for _i in range(0, len(persona_roll.TRAITS), 3):
+                            with gr.Row():
+                                for _key, _name, _choices, _only in persona_roll.TRAITS[_i:_i + 3]:
+                                    pr_trait_boxes.append(gr.Dropdown(persona_roll.labels(_key), value=[], multiselect=True,
+                                                                      label=_name))
+                    pr_roll_btn = gr.Button("🎲 產生人物清單（不用顯卡）", variant="primary")
+                    pr_table = gr.Markdown()
+                    pr_prompts = gr.Textbox(label="每行一位的英文 prompt（可以直接改、刪掉不要的行）", lines=8)
+                    with gr.Row():
+                        pr_tier = gr.Radio(["safe", "suggestive"], value="safe", label="內容分級")
+                        pr_resolution = gr.Radio([RESOLUTION_PORTRAIT, RESOLUTION_SQUARE], value=RESOLUTION_PORTRAIT,
+                                                 label="畫布比例")
+                    with gr.Row():
+                        pr_skip = gr.Checkbox(value=False, label="只出 Pony 底圖，不做 Z-Image 重畫（比較快，先看長相）")
+                        pr_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
+                    with gr.Row():
+                        pr_btn = gr.Button("生成這些人物", variant="primary")
+                        pr_stop_btn = gr.Button("⏹ 停止", variant="stop")
+                    pr_wall = gr.Gallery(label="人物結果牆（標題有編號與 seed）", columns=3, height=420, object_fit="contain")
+                    pr_status = gr.Markdown()
+                    pr_log = gr.Textbox(label="執行過程（終端機也看得到）", lines=10, max_lines=16, interactive=False,
+                                        autoscroll=True)
+                    pr_roll_btn.click(persona_roll_ui, inputs=[pr_count, pr_gender] + pr_trait_boxes,
+                                      outputs=[pr_prompts, pr_table])  # fmt: skip
+                    pr_btn.click(persona_generate, inputs=[pr_prompts, pr_tier, pr_resolution, pr_skip, pr_force_local],
+                                 outputs=[pr_wall, pr_status, pr_log], concurrency_id="gpu")
+                    # no concurrency_id: the stop click must run while the batch holds the "gpu" slot
+                    pr_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pr_status)
                 with gr.Tab("🎬 導演台") as desk_tab:
                     _desk_items, _desk_paths = desk_library()
                     with gr.Column(elem_classes="dk-app"):
