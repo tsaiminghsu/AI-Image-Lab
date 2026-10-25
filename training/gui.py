@@ -1161,26 +1161,31 @@ def face_swap_pick(paths, evt: gr.SelectData):
 def face_swap_run(target, target_origin, source_mode, character, anchor, upload, which, declared, refine, refine_denoise):
     """The 🔄 tab: put a fictional character's face on a picture. Both pictures must be this tool's own or declared to be
     fictional adults (face_swap.check_sources); the swap runs on the CPU, the optional repaint is a light Z-Image pass."""
-    if source_mode == "anchor":
-        if not character or character == NO_CHARACTER or not anchor:
-            raise gr.Error("選一個角色和它的 Anchor 圖，或改成上傳臉的來源圖")
-        source = anchor
-    else:
-        source = upload
+    def problem(text):  # shown under the button too: a toast alone disappears before it can be read
+        gr.Warning(text)
+        return gr.update(), f"⚠️ {text}"
+
+    chosen_anchor = anchor if character and character != NO_CHARACTER else None
+    source, source_kind = face_swap.choose_source(source_mode, chosen_anchor, upload)
+    if not source:
+        return problem("還沒有臉的來源：選一個角色和它的 Anchor 圖，或在右邊上傳一張臉的來源圖")
     if not target:
-        raise gr.Error("請先放入要換臉的圖")
+        return problem("請先放入要換臉的圖")
     target = face_swap.original_if_same(target, target_origin)  # a gallery picture is the tool's own, not an upload
     try:
         advice = face_swap.advice(target, which)
     except Exception:  # noqa: BLE001 - only a courtesy: the swap itself reports a missing face
         advice = None
-    result = face_swap.swap(target, source, which=which, declared=bool(declared))
+    try:
+        result = face_swap.swap(target, source, which=which, declared=bool(declared))
+    except gc.UsageError as exc:
+        return problem(str(exc))
     final, refined = result["output"], False
     if refine:
         _ensure_comfyui()
         missing = client.zimage_missing_files("z_image_turbo")
         if missing:
-            raise gr.Error(f"找不到 Z-Image 模型檔：{', '.join(missing)}；已換臉的圖在 {result['output']}")
+            return problem(f"找不到 Z-Image 模型檔：{', '.join(missing)}；已換臉的圖在 {result['output']}")
         prompt, negative = gc._build_prompt_and_negative(FS_REFINE_PROMPT, "", "safe", None, None, None, "z_image_turbo")
         raw = client.submit_img2img_refine_zimage(
             result["output"], prompt, negative, int(time.time()) % 1_000_000, "faceswap_refine",
@@ -1194,7 +1199,9 @@ def face_swap_run(target, target_origin, source_mode, character, anchor, upload,
         verdict = "" if after is None else f"｜和來源臉的相似度 換臉後 **{score}** → 重畫後 **{after}**（同一個人通常 ≥ 0.5）"
     else:
         verdict = "" if score is None else f"｜和來源臉的相似度 **{score}**（同一個人通常 ≥ 0.5）"
-    note = f"✔ 換了 {result['faces_swapped']} 張臉（圖裡共 {result['faces_in_target']} 張）{verdict}\n\n檔案：`{final}`"
+    used = f"角色 {character} 的 Anchor 圖" if source_kind == "anchor" else "你上傳的圖"
+    note = (f"✔ 用{used}的臉，換了 {result['faces_swapped']} 張臉（圖裡共 {result['faces_in_target']} 張）{verdict}"
+            f"\n\n檔案：`{final}`")  # fmt: skip
     if refined:
         note += f"\n\n已用 Z-Image 以 {float(refine_denoise):g} 的強度重畫過；換臉原圖：`{result['output']}`"
     if advice and advice["level"] != "good":
@@ -3434,6 +3441,10 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     fs_result = gr.Image(label="結果", interactive=False, height=520)
                     fs_info = gr.Markdown()
                     fs_character.change(refresh_anchors, inputs=fs_character, outputs=[fs_anchor, fs_anchor_preview])
+                    # choosing a character, or putting a picture in the upload box, says which face is meant
+                    fs_character.change(lambda c: "anchor" if c and c != NO_CHARACTER else gr.update(),
+                                        inputs=fs_character, outputs=fs_source_mode)  # fmt: skip
+                    fs_upload.upload(lambda: "upload", inputs=None, outputs=fs_source_mode)
                     fs_anchor.change(lambda path: path, inputs=fs_anchor, outputs=fs_anchor_preview)
                     fs_target.change(face_swap_check, inputs=[fs_target, fs_which], outputs=fs_check, show_progress="hidden")
                     fs_which.change(face_swap_check, inputs=[fs_target, fs_which], outputs=fs_check, show_progress="hidden")

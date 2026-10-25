@@ -1188,6 +1188,7 @@ powershell -ExecutionPolicy Bypass -File D:\AI-Image-Lab\training\stop_comfyui.p
 把一張圖（例如 Pony 生成的）裡的臉，換成另一個**虛構成人角色**的臉；不使用真人。用 InsightFace 的 inswapper_128，在 CPU 上跑，約一兩秒。
 
 - **用法**：圖庫選一張圖按「🔄 拿來換臉」（或自己上傳）→ 臉的來源選專案角色的 Anchor 圖（或上傳）→ 選換哪張臉 → 按「換臉」。換出來的臉只有 128 像素所以偏軟，可以勾「換完用 Z-Image 重畫」（強度 0.15）修一下質感，需要 ComfyUI。結果存在 `outputs/face_swap/`，旁邊有一份 `.json` 記錄。
+- **臉的來源**：選角色會用它的 Anchor 圖；把圖上傳到「或上傳臉的來源圖」會自動改用上傳的圖（兩個都有時看「臉從哪裡來」的選項）。所有提示（沒勾聲明、沒模型…）也寫在按鈕下面。
 - **不使用真人的規則**：程式分辨不出真人照片，所以兩張圖都必須是「本工具生成的」（在 `training/reference_candidates` 或 `outputs` 底下，例如圖庫的圖、角色 Anchor），或勾「這兩張圖都是虛構／AI 生成的成人角色，不是真人照片」。上傳的圖沒勾聲明會被擋；聲明是你的責任。記錄裡會寫兩張圖各自是不是本工具的、有沒有聲明。
 - **要先下載模型**：`inswapper_128.onnx`（約 529 MiB）授權只限**非商用研究**，所以程式不會自己下載，成品也不能商用（跟 Pony 一樣）。放到 `ComfyUI\models\insightface\`：
 

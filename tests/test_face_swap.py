@@ -405,3 +405,30 @@ def test_what_describe_returns_is_plain_python_so_it_can_be_cached_as_json(tmp_p
     path.write_bytes(b"x")
     fs.suitability([str(path)], cache_path=str(cache), measure=lambda p: [m])  # must not raise
     assert json.loads(cache.read_text(encoding="utf-8"))[str(path)]["m"] == m and not (tmp_path / "c.json.tmp").exists()
+
+
+@pytest.mark.parametrize(
+    ("mode", "anchor", "upload", "expected"),
+    [
+        ("anchor", "a.png", None, ("a.png", "anchor")),
+        ("anchor", "a.png", "u.png", ("a.png", "anchor")),  # both given: the mode decides
+        ("upload", "a.png", "u.png", ("u.png", "upload")),
+        ("anchor", None, "u.png", ("u.png", "upload")),  # uploaded, but the option still on its default: not ignored
+        ("upload", "a.png", None, ("a.png", "anchor")),  # a character chosen, the option on "upload": not ignored
+        ("anchor", None, None, (None, None)),
+        ("upload", "", "", (None, None)),
+    ],
+)
+def test_a_face_that_was_really_put_in_is_never_ignored_because_of_the_option(mode, anchor, upload, expected):
+    assert fs.choose_source(mode, anchor, upload) == expected
+
+
+def test_the_gui_picks_the_source_from_what_is_there_and_keeps_its_complaints_on_the_page():
+    gui = open(os.path.join(os.path.dirname(__file__), "..", "training", "gui.py"), encoding="utf-8").read()
+    start = gui.index("def face_swap_run(")
+    handler = gui[start : gui.index("def gallery_toggle_mark(", start)]
+    assert (
+        "face_swap.choose_source(" in handler and "raise gr.Error" not in handler
+    )  # complaints are returned, not raised
+    assert "gr.Warning(text)" in handler and 'f"⚠️ {text}"' in handler
+    assert 'fs_upload.upload(lambda: "upload"' in gui and "outputs=fs_source_mode" in gui

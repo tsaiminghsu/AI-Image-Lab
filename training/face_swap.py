@@ -76,6 +76,18 @@ def original_if_same(shown, origin):
     return shown
 
 
+def choose_source(mode, anchor, upload):
+    """(path, "anchor" | "upload") of the face to use, or (None, None). `mode` says which one the user means, but a picture
+    that was really put in is never ignored: with the mode still on "anchor" and nothing chosen there, an uploaded picture is
+    used (and the other way round). Uploading a picture and forgetting to flip the option used to end in a message about
+    choosing a character."""
+    order = (("anchor", anchor), ("upload", upload)) if mode == "anchor" else (("upload", upload), ("anchor", anchor))
+    for name, path in order:
+        if path:
+            return path, name
+    return None, None
+
+
 def model_status(path=MODEL_PATH):
     """(ok, message): whether the swap model is there and looks complete; the message says how to get it when it is not."""
     if not os.path.isfile(path):
