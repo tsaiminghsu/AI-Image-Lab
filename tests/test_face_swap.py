@@ -221,3 +221,187 @@ def test_the_gui_has_the_tab_the_bridge_and_the_declaration_wired():
     for needle in ('gr.Tab("🔄 換臉（虛構角色）")', "gal_swap_btn", "declared=bool(declared)", "face_swap.DECLARATION"):
         assert needle in gui, needle
     assert "face_swap.swap(" in gui and "fs_tab.select(face_swap_status" in gui
+
+
+# --- is this a good face to swap onto? -------------------------------------------------------------------------------
+
+
+def pface(size=300, yaw=0, pitch=0, roll=0, gap=0.0, x=0):
+    """A fake analysed face with the landmarks and pose the advice reads (mouth gap in px, face height = size)."""
+    landmarks = [(0.0, 0.0, 0.0)] * 68
+    landmarks[62], landmarks[66] = (0.0, 0.0, 0.0), (0.0, float(gap), 0.0)
+    return SimpleNamespace(
+        bbox=(x, 0, x + size, size),
+        landmark_3d_68=landmarks,
+        pose=(pitch, yaw, roll),
+        det_score=0.9,
+        normed_embedding=(1.0, 0.0),
+    )
+
+
+def test_describe_reads_size_angle_and_mouth_opening_off_a_face():
+    m = fs.describe(pface(size=400, yaw=-19.4, pitch=11.2, roll=0.4, gap=60))
+    assert m == {"size": 400, "score": 0.9, "pitch": 11, "yaw": -19, "roll": 0, "mouth_open": 0.15}
+
+
+@pytest.mark.parametrize(
+    ("change", "level"),
+    [
+        ({}, "good"),
+        ({"yaw": 24}, "good"),
+        ({"yaw": 25}, "caution"),
+        ({"yaw": -39}, "caution"),
+        ({"yaw": 40}, "poor"),
+        ({"yaw": 54}, "poor"),
+        ({"pitch": 19}, "good"),
+        ({"pitch": -20}, "caution"),
+        ({"pitch": 30}, "poor"),
+        ({"roll": 25}, "caution"),
+        ({"roll": 40}, "poor"),
+        ({"mouth_open": 0.119}, "good"),
+        ({"mouth_open": 0.12}, "caution"),
+        ({"mouth_open": 0.19}, "caution"),  # an open mouth alone is a warning, never "very likely"
+        ({"size": 161}, "good"),
+        ({"size": 160}, "caution"),
+        ({"size": 100}, "poor"),
+        ({"yaw": 30, "size": 100}, "poor"),  # the worst thing decides
+        ({"yaw": 45, "mouth_open": 0.15}, "poor"),
+    ],
+)
+def test_the_limits_where_a_face_turns_from_good_to_caution_to_poor(change, level):
+    m = {"size": 400, "score": 0.9, "pitch": 0, "yaw": 0, "roll": 0, "mouth_open": 0.02} | change
+    got, reasons = fs.assess(m)
+    assert got == level and bool(reasons) == (level != "good")
+
+
+def test_the_sort_key_puts_frontal_closed_mouth_big_faces_first():
+    base = {"size": 400, "score": 0.9, "pitch": 0, "yaw": 0, "roll": 0, "mouth_open": 0.02}
+    frontal, turned, profile = base, base | {"yaw": 25}, base | {"yaw": 54}
+    open_mouth, small = base | {"mouth_open": 0.16}, base | {"size": 80}
+    assert fs.penalty(frontal) < fs.penalty(turned) < fs.penalty(profile)
+    assert fs.penalty(frontal) < fs.penalty(open_mouth) and fs.penalty(frontal) < fs.penalty(small)
+
+
+def advisor(faces_by_picture):
+    return Analyser(faces_by_picture)
+
+
+def advice(analyser, picture, which="largest"):
+    return fs.advice(picture, which, analyser=analyser, read=lambda p: Img(p))
+
+
+def test_the_advice_is_about_the_faces_that_would_be_swapped_and_the_worst_one_decides():
+    analyser = advisor({"two": [pface(size=300, x=0), pface(size=250, yaw=50, x=400)], "none": []})
+    assert advice(analyser, "two", "largest")["level"] == "good"  # only the big, frontal face is changed
+    both = advice(analyser, "two", "all")
+    assert both["level"] == "poor" and len(both["faces"]) == 2 and any("頭轉了 50°" in r for r in both["reasons"])
+    assert advice(analyser, "two", "2")["level"] == "poor"  # the second from the left is the turned one
+    assert advice(analyser, "none") is None
+
+
+def test_the_advice_line_says_what_to_expect_in_plain_words():
+    good = fs.advice_text(advice(advisor({"a": [pface(size=300, yaw=3)]}), "a"))
+    assert good.startswith("✅") and "頭轉 3°" in good and "300 像素" in good
+    caution = fs.advice_text(advice(advisor({"a": [pface(yaw=28)]}), "a"))
+    assert caution.startswith("⚠️") and "可能會有點變形" in caution and "頭轉了 28°" in caution
+    poor = fs.advice_text(advice(advisor({"a": [pface(yaw=60)]}), "a"))
+    assert poor.startswith("⛔") and "建議換一張" in poor
+    assert "找不到臉" in fs.advice_text(None)
+
+
+def test_scanning_a_gallery_ranks_the_pictures_and_remembers_what_it_measured(tmp_path):
+    pictures = {}
+    for name in ("frontal", "turned", "profile", "noface"):
+        path = tmp_path / f"{name}.png"
+        path.write_bytes(name.encode())
+        pictures[name] = str(path)
+    measured = []
+    faces = {"frontal": pface(yaw=2), "turned": pface(yaw=28), "profile": pface(yaw=60), "noface": None}
+
+    def measure(path):
+        measured.append(path)
+        name = os.path.splitext(os.path.basename(path))[0]
+        return [fs.describe(faces[name])] if faces[name] else []
+
+    cache, seen = str(tmp_path / "cache.json"), []
+    rows = fs.suitability(
+        list(pictures.values()), cache_path=cache, measure=measure, progress=lambda d, n: seen.append((d, n))
+    )
+    assert [os.path.basename(p) for p, *_ in rows] == ["frontal.png", "turned.png", "profile.png"]  # no face: left out
+    assert [level for *_, level, _ in rows] == ["good", "caution", "poor"] and seen[-1] == (4, 4)
+    assert len(measured) == 4
+    fs.suitability(list(pictures.values()), cache_path=cache, measure=measure)
+    assert len(measured) == 4  # the second scan costs nothing: everything is in the cache
+    (tmp_path / "turned.png").write_bytes(b"a different picture now")
+    fs.suitability(list(pictures.values()), cache_path=cache, measure=measure)
+    assert [os.path.basename(p) for p in measured[4:]] == ["turned.png"]  # only the changed one is measured again
+    missing = fs.suitability([str(tmp_path / "gone.png")], cache_path=cache, measure=measure)
+    assert missing == []
+
+
+def test_the_gui_shows_the_advice_and_lets_the_user_pick_from_the_best_gallery_pictures():
+    gui = open(os.path.join(os.path.dirname(__file__), "..", "training", "gui.py"), encoding="utf-8").read()
+    for needle in ("face_swap.advice(", "face_swap.advice_text(", "face_swap.suitability(", "fs_check", "fs_cands"):
+        assert needle in gui, needle
+
+
+class Np:
+    """Stands in for a numpy scalar: not a float subclass (so round() keeps it a Np), arithmetic keeps it a Np, and json
+    cannot save it - which is what happened with real float32 values."""
+
+    def __init__(self, value):
+        self.value = float(value)
+
+    def __float__(self):
+        return self.value
+
+    def __int__(self):
+        return int(self.value)
+
+    def _wrap(self, other, op):
+        return Np(op(self.value, float(other)))
+
+    def __sub__(self, other):
+        return self._wrap(other, lambda a, b: a - b)
+
+    def __rsub__(self, other):
+        return Np(float(other) - self.value)
+
+    def __truediv__(self, other):
+        return self._wrap(other, lambda a, b: a / b)
+
+    def __rtruediv__(self, other):
+        return Np(float(other) / self.value)
+
+    def __mul__(self, other):
+        return self._wrap(other, lambda a, b: a * b)
+
+    def __abs__(self):
+        return Np(abs(self.value))
+
+    def __pow__(self, power):
+        return Np(self.value**power)
+
+    def __round__(self, ndigits=None):
+        return Np(round(self.value, ndigits))
+
+    def __lt__(self, other):
+        return self.value < float(other)
+
+    def __gt__(self, other):
+        return self.value > float(other)
+
+
+def test_what_describe_returns_is_plain_python_so_it_can_be_cached_as_json(tmp_path):
+    landmarks = [(Np(0.0), Np(0.0), Np(0.0))] * 68
+    landmarks[66] = (Np(0.0), Np(30.0), Np(0.0))
+    face = SimpleNamespace(
+        bbox=(Np(0), Np(0), Np(300), Np(300)), landmark_3d_68=landmarks, pose=(Np(1), Np(2), Np(3)), det_score=Np(0.9)
+    )
+    m = fs.describe(face)
+    assert all(type(v) in (int, float) for v in m.values()), m
+    cache = tmp_path / "c.json"
+    path = tmp_path / "p.png"
+    path.write_bytes(b"x")
+    fs.suitability([str(path)], cache_path=str(cache), measure=lambda p: [m])  # must not raise
+    assert json.loads(cache.read_text(encoding="utf-8"))[str(path)]["m"] == m and not (tmp_path / "c.json.tmp").exists()

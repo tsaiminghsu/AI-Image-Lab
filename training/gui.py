@@ -1116,6 +1116,47 @@ def gallery_to_swap(rec_id, image_kind):
     return path, path
 
 
+FS_FIND_COUNTS = [20, 50, 100, 200]
+FS_FIND_SHOWN = 24
+
+
+def face_swap_check(target, which):
+    """Under the target picture: is this a good face to swap onto (head angle, open mouth, small face)?"""
+    if not target:
+        return ""
+    try:
+        return face_swap.advice_text(face_swap.advice(target, which))
+    except gc.UsageError as exc:
+        return f"⚠️ {exc}"
+    except Exception as exc:  # noqa: BLE001 - the advice is a courtesy: it must never break the tab
+        return f"（沒辦法檢查這張臉：{type(exc).__name__}）"
+
+
+def face_swap_find(count, kind, progress=gr.Progress()):
+    """The newest `count` gallery pictures ranked by how good their face is to swap onto; the best ones are shown."""
+    records = gallery_log.load()[: int(count)]
+    paths = [p for p in (gallery_log.picture(r, kind) for r in records) if p]
+    rows = face_swap.suitability(paths, progress=lambda done, total: progress(done / total, desc=f"檢查第 {done}/{total} 張"))
+    best = rows[:FS_FIND_SHOWN]
+    items = []
+    for path, m, level, _ in best:
+        mouth = "｜張嘴" if m["mouth_open"] >= face_swap.MOUTH_CAUTION else ""
+        items.append((path, f"{face_swap.LEVEL_ICON[level]} 頭轉 {abs(m['yaw'])}° 低頭 {abs(m['pitch'])}°{mouth}｜臉 {m['size']}px"))
+    good = sum(1 for row in rows if row[2] == "good")
+    status = (f"圖庫最新 {len(paths)} 張裡有 {len(rows)} 張找得到臉，其中 {good} 張適合換；"
+              f"下面列出最適合的 {len(best)} 張，點一張就會帶到上面。" if rows else "這些圖裡都找不到清楚的臉。")  # fmt: skip
+    return items, [path for path, *_ in best], status
+
+
+def face_swap_pick(paths, evt: gr.SelectData):
+    try:
+        path = paths[evt.index]
+    except (IndexError, TypeError):
+        raise gr.Error("清單已經變了，請重新按「找」") from None
+    gr.Info("已帶到上面當作要換臉的圖")
+    return path, path
+
+
 @_show_usage_errors
 def face_swap_run(target, target_origin, source_mode, character, anchor, upload, which, declared, refine, refine_denoise):
     """The 🔄 tab: put a fictional character's face on a picture. Both pictures must be this tool's own or declared to be
@@ -1129,6 +1170,10 @@ def face_swap_run(target, target_origin, source_mode, character, anchor, upload,
     if not target:
         raise gr.Error("請先放入要換臉的圖")
     target = face_swap.original_if_same(target, target_origin)  # a gallery picture is the tool's own, not an upload
+    try:
+        advice = face_swap.advice(target, which)
+    except Exception:  # noqa: BLE001 - only a courtesy: the swap itself reports a missing face
+        advice = None
     result = face_swap.swap(target, source, which=which, declared=bool(declared))
     final, refined = result["output"], False
     if refine:
@@ -1152,6 +1197,8 @@ def face_swap_run(target, target_origin, source_mode, character, anchor, upload,
     note = f"✔ 換了 {result['faces_swapped']} 張臉（圖裡共 {result['faces_in_target']} 張）{verdict}\n\n檔案：`{final}`"
     if refined:
         note += f"\n\n已用 Z-Image 以 {float(refine_denoise):g} 的強度重畫過；換臉原圖：`{result['output']}`"
+    if advice and advice["level"] != "good":
+        note += f"\n\n{face_swap.advice_text(advice)}"
     return final, note
 
 
@@ -3363,12 +3410,22 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             fs_target = gr.Image(label="要換臉的圖（可從圖庫按「🔄 拿來換臉」帶進來，或自己上傳）", type="filepath",
                                                  height=380)  # fmt: skip
                             fs_which = gr.Dropdown(FS_WHICH_CHOICES, value="largest", label="換圖裡的哪張臉")
+                            fs_check = gr.Markdown()  # is this a good face to swap onto? (head angle, mouth, size)
                         with gr.Column():
                             fs_source_mode = gr.Radio(FS_SOURCE_CHOICES, value="anchor", label="臉從哪裡來")
                             fs_character = gr.Dropdown(CHARACTER_CHOICES, label="角色", value=NO_CHARACTER)
                             fs_anchor = gr.Dropdown([], label="Anchor 圖（選了角色才有）")
                             fs_anchor_preview = gr.Image(label="Anchor 預覽", interactive=False, height=170)
                             fs_upload = gr.Image(label="或上傳臉的來源圖（要勾聲明）", type="filepath", height=200)
+                    with gr.Accordion("🔎 從圖庫挑適合換臉的圖（接近正面、嘴沒張很開、臉夠大的排前面）", open=False):
+                        with gr.Row():
+                            fs_find_count = gr.Dropdown(FS_FIND_COUNTS, value=50, label="看圖庫最新幾張", scale=1)
+                            fs_find_kind = gr.Radio(GALLERY_IMAGE_CHOICES, value="final", label="看哪一張", scale=2)
+                            fs_find_btn = gr.Button("🔎 找", scale=1)
+                        fs_find_status = gr.Markdown()
+                        fs_cands = gr.Gallery(columns=6, height=320, allow_preview=False, object_fit="cover",
+                                              show_label=False)  # fmt: skip
+                        fs_cand_paths = gr.State([])
                     with gr.Row():
                         fs_refine = gr.Checkbox(value=False, label="換完用 Z-Image 重畫（修臉部偏軟，需要 ComfyUI，約 30 秒）")
                         fs_refine_denoise = gr.Slider(0.1, 0.4, value=0.15, step=0.05, label="重畫強度（越低越像換臉後的樣子）")
@@ -3378,6 +3435,11 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     fs_info = gr.Markdown()
                     fs_character.change(refresh_anchors, inputs=fs_character, outputs=[fs_anchor, fs_anchor_preview])
                     fs_anchor.change(lambda path: path, inputs=fs_anchor, outputs=fs_anchor_preview)
+                    fs_target.change(face_swap_check, inputs=[fs_target, fs_which], outputs=fs_check, show_progress="hidden")
+                    fs_which.change(face_swap_check, inputs=[fs_target, fs_which], outputs=fs_check, show_progress="hidden")
+                    fs_find_btn.click(face_swap_find, inputs=[fs_find_count, fs_find_kind],
+                                      outputs=[fs_cands, fs_cand_paths, fs_find_status])  # fmt: skip
+                    fs_cands.select(face_swap_pick, inputs=fs_cand_paths, outputs=[fs_target, fs_target_origin])
                     fs_target.upload(lambda: "", inputs=None, outputs=fs_target_origin)  # an upload is nobody's own picture
                     fs_target.clear(lambda: "", inputs=None, outputs=fs_target_origin)
                     fs_btn.click(

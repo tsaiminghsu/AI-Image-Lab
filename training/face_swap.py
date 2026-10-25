@@ -261,3 +261,154 @@ def swap(
         json.dump(info, f, ensure_ascii=False, indent=1)
     return {"output": out_path, "record": record, "faces_swapped": len(chosen), "similarity": similarity,
             "faces_in_target": len(target_faces)}  # fmt: skip
+
+
+# --- is this a good face to swap onto? ----------------------------------------------------------------------------------
+# Measured on the project's own pictures (2026-10-25, same source face on six targets): similarity 0.81 at a head turn of
+# 3 degrees, 0.79 at 19-24, 0.75 at 41, 0.69 at 54, and the shape of the face goes wrong with it; a wide-open mouth bends the
+# face even when it is frontal (the source face has a closed mouth: its mouth-open measure is 0.017, open mouths measure
+# 0.125-0.185); a face of ~128 px or less comes out soft because the swap model works at 128 px. These are the limits that
+# follow. The advice never blocks a swap: it says what to expect.
+YAW_CAUTION, YAW_POOR = 25, 40
+PITCH_CAUTION, PITCH_POOR = 20, 30
+ROLL_CAUTION, ROLL_POOR = 25, 40
+MOUTH_CAUTION = 0.12
+SMALL_CAUTION, SMALL_POOR = 160, 100
+SUITABILITY_CACHE = os.path.join(OUT_DIR, "suitability.json")
+LEVEL_ICON = {"good": "✅", "caution": "⚠️", "poor": "⛔"}
+
+_pose_analyser = None
+
+
+def _default_pose_analyser():
+    """buffalo_l with the 68-point 3D landmarks: they give the head angle (pitch, yaw, roll) and the opening of the mouth."""
+    global _pose_analyser
+    if _pose_analyser is None:
+        from insightface.app import FaceAnalysis
+
+        app = FaceAnalysis(name="buffalo_l", root=INSIGHTFACE_ROOT, providers=["CPUExecutionProvider"],
+                           allowed_modules=["detection", "landmark_3d_68"])  # fmt: skip
+        app.prepare(ctx_id=-1, det_size=(640, 640))
+        _pose_analyser = app
+    return _pose_analyser
+
+
+def describe(face):
+    """What matters for a swap about one analysed face: size in px, detection score, head angle in degrees, mouth opening
+    (inner lips, as a fraction of the face height)."""
+    landmarks = face.landmark_3d_68
+    height = max(float(face.bbox[3]) - float(face.bbox[1]), 1e-6)  # plain floats: numpy scalars cannot be saved as JSON
+    pitch, yaw, roll = (float(v) for v in face.pose)
+    return {
+        "size": int(_area(face) ** 0.5),
+        "score": round(float(face.det_score), 2),
+        "pitch": round(pitch),
+        "yaw": round(yaw),
+        "roll": round(roll),
+        "mouth_open": round(float(abs(float(landmarks[66][1]) - float(landmarks[62][1])) / height), 3),
+    }
+
+
+def assess(m):
+    """(level, reasons) for a describe() dict: "good", "caution" (some distortion likely) or "poor" (very likely)."""
+    level, reasons = "good", []
+
+    def note(value, caution, poor, text):
+        nonlocal level
+        if value >= poor:
+            level = "poor"
+        elif value >= caution and level != "poor":
+            level = "caution"
+        if value >= caution:
+            reasons.append(text)
+
+    note(abs(m["yaw"]), YAW_CAUTION, YAW_POOR, f"頭轉了 {abs(m['yaw'])}°（超過 {YAW_CAUTION}° 開始變形，{YAW_POOR}° 以上很明顯）")
+    note(abs(m["pitch"]), PITCH_CAUTION, PITCH_POOR, f"頭低或仰了 {abs(m['pitch'])}°（超過 {PITCH_CAUTION}° 容易變形）")
+    note(abs(m["roll"]), ROLL_CAUTION, ROLL_POOR, f"頭歪了 {abs(m['roll'])}°")
+    if m["mouth_open"] >= MOUTH_CAUTION:
+        reasons.append("嘴張得很開（來源臉通常是閉嘴，嘴型會被硬撐開）")
+        level = "caution" if level == "good" else level
+    # a small face is the one value where less is worse
+    if m["size"] <= SMALL_POOR:
+        level = "poor"
+        reasons.append(f"臉只有約 {m['size']} 像素，換完會很糊")
+    elif m["size"] <= SMALL_CAUTION:
+        level = "caution" if level == "good" else level
+        reasons.append(f"臉只有約 {m['size']} 像素，換完會偏糊")
+    return level, reasons
+
+
+def penalty(m):
+    """A number to sort pictures by (smaller = a better face to swap onto): each of the things assess() looks at, in units of
+    its own caution limit."""
+    small = max(0.0, (SMALL_CAUTION - m["size"]) / SMALL_CAUTION)
+    return round(abs(m["yaw"]) / YAW_CAUTION + abs(m["pitch"]) / PITCH_CAUTION + abs(m["roll"]) / ROLL_CAUTION
+                 + m["mouth_open"] / MOUTH_CAUTION + 2 * small, 3)  # fmt: skip
+
+
+def faces_for_swap(path, which="largest", *, analyser=None, read=_read_bgr):
+    """describe() of the face(s) a swap with `which` would change in the picture at `path` (the same choice swap() makes)."""
+    analyser = analyser or _default_pose_analyser()
+    return [describe(f) for f in pick_faces(_faces(analyser, read(path)), which)]
+
+
+def advice(path, which="largest", *, analyser=None, read=_read_bgr):
+    """{"level", "reasons", "faces"} for the face(s) that would be swapped, the worst of them deciding; None when the picture
+    has no face."""
+    faces = faces_for_swap(path, which, analyser=analyser, read=read)
+    if not faces:
+        return None
+    rank = {"good": 0, "caution": 1, "poor": 2}
+    verdicts = [assess(m) for m in faces]
+    level = max((v[0] for v in verdicts), key=rank.get)
+    reasons = list(dict.fromkeys(r for _, rs in verdicts for r in rs))
+    return {"level": level, "reasons": reasons, "faces": faces}
+
+
+def advice_text(a):
+    """One line (Chinese, Markdown) for the page; "" when there is nothing to say."""
+    if a is None:
+        return "⚠️ 這張圖裡找不到臉，沒辦法換臉"
+    m = a["faces"][0]
+    angle = f"頭轉 {abs(m['yaw'])}°、低頭／仰 {abs(m['pitch'])}°、歪 {abs(m['roll'])}°，臉約 {m['size']} 像素"
+    if a["level"] == "good":
+        return f"{LEVEL_ICON['good']} 這張臉適合換（{angle}）"
+    head = "可能會有點變形" if a["level"] == "caution" else "很容易變形，建議換一張"
+    return f"{LEVEL_ICON[a['level']]} {head}：" + "；".join(a["reasons"]) + f"（{angle}）"
+
+
+def suitability(paths, *, cache_path=SUITABILITY_CACHE, measure=None, progress=None):
+    """[(path, describe-dict, level, penalty)] for the pictures that have a face, best first. The result for a picture is
+    kept in `cache_path` keyed by its size and modification time, so scanning a gallery again only looks at new pictures.
+    progress(done, total) is called after every picture."""
+    measure = measure or (lambda p: faces_for_swap(p, "largest"))
+    try:
+        with open(cache_path, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    found, dirty = [], False
+    for done, path in enumerate(paths, 1):
+        try:
+            key = [os.path.getmtime(path), os.path.getsize(path)]
+        except OSError:
+            continue
+        entry = cache.get(path)
+        if not entry or entry.get("key") != key:
+            try:
+                faces = measure(path)
+            except (gc.UsageError, OSError, ValueError):
+                faces = []
+            entry = cache[path] = {"key": key, "m": faces[0] if faces else None}
+            dirty = True
+        if entry["m"] is not None:
+            found.append((path, entry["m"], assess(entry["m"])[0], penalty(entry["m"])))
+        if progress:
+            progress(done, len(paths))
+    if dirty:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        tmp = cache_path + ".tmp"  # written whole, then swapped in: a failure never leaves a half-written cache
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False)
+        os.replace(tmp, cache_path)
+    return sorted(found, key=lambda r: r[3])
