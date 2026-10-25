@@ -111,31 +111,40 @@ BUILDS_M = [
     ("微胖", "stocky build"),
     ("高大", "tall build"),
 ]
-EXTRAS = [
+EXTRAS_COMMON = [
     ("戴眼鏡", "wearing glasses"),
     ("雀斑", "freckles"),
-    ("淚痣", "small beauty mark under one eye"),
     ("酒窩", "dimples"),
-    ("自然淡妝", "natural light makeup"),
-    ("濃妝", "bold makeup"),
     ("耳環", "wearing earrings"),
-    ("鬍渣", "light stubble"),
     ("沒有特別特徵", ""),
 ]
+EXTRAS_F = [
+    *EXTRAS_COMMON,
+    ("淚痣", "small beauty mark under one eye"),
+    ("自然淡妝", "natural light makeup"),
+    ("濃妝", "bold makeup"),
+]
+EXTRAS_M = [*EXTRAS_COMMON, ("鬍渣", "light stubble"), ("淚痣", "small beauty mark under one eye")]
 # every outfit names what covers the lower body too: with only a top ("blazer", "leather jacket") a wider shot makes Pony
 # draw the legs bare (seen 2026-10-26 with "cowboy shot, thighs visible": the safe tier still produced bare hips)
-OUTFITS = [
+OUTFITS_COMMON = [
     ("休閒 T 恤牛仔褲", "casual t-shirt and jeans"),
     ("連帽衫街頭風", "oversized hoodie and cargo pants, streetwear"),
     ("上班西裝", "tailored blazer, buttoned shirt and trousers, office wear"),
-    ("洋裝／襯衫裙", "elegant dress"),
-    ("運動服", "sports top and leggings, sportswear"),
-    ("針織毛衣", "knit sweater and long skirt"),
+    ("運動服", "sports top and track pants, sportswear"),
+    ("針織毛衣", "knit sweater and long trousers"),
     ("皮衣", "leather jacket, t-shirt and jeans"),
     ("日系簡約", "Japanese minimalist outfit, knit top and wide trousers"),
-    ("正式晚宴", "formal evening gown"),
     ("襯衫外套", "button-up shirt, light jacket and trousers"),
 ]
+OUTFITS_F = [
+    *OUTFITS_COMMON,
+    ("洋裝", "elegant dress"),
+    ("針織毛衣配長裙", "knit sweater and long skirt"),
+    ("正式晚宴", "formal evening gown"),
+]
+OUTFITS_M = [*OUTFITS_COMMON, ("正式晚宴", "formal tuxedo")]
+OUTFITS = OUTFITS_F + OUTFITS_M
 EXPRESSIONS = [
     ("微笑", "gentle smile"),
     ("開心大笑", "laughing"),
@@ -173,8 +182,10 @@ TRAITS = [
     ("skin", "膚色", SKIN_TONES, None),
     ("build_f", "身材（女性）", BUILDS_F, "woman"),
     ("build_m", "身材（男性）", BUILDS_M, "man"),
-    ("extra", "特徵", EXTRAS, None),
-    ("outfit", "穿搭", OUTFITS, None),
+    ("extra_f", "特徵（女性）", EXTRAS_F, "woman"),
+    ("extra_m", "特徵（男性）", EXTRAS_M, "man"),
+    ("outfit_f", "穿搭（女性）", OUTFITS_F, "woman"),
+    ("outfit_m", "穿搭（男性）", OUTFITS_M, "man"),
     ("expression", "表情", EXPRESSIONS, None),
     ("setting", "場景", SETTINGS, None),
     ("shot", "鏡頭", SHOTS, None),

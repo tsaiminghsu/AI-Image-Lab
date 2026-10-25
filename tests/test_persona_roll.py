@@ -52,10 +52,10 @@ def test_a_man_gets_his_not_her_and_only_his_own_hair_and_build_pools():
 
 
 def test_narrowing_a_trait_limits_the_draw_and_empty_means_any():
-    people = pr.roll(6, {"age": ["30 代"], "extra": ["戴眼鏡"], "shot": ["全身"]}, rng=random.Random(4))
+    people = pr.roll(6, {"age": ["30 代"], "extra_f": ["戴眼鏡"], "extra_m": ["戴眼鏡"], "shot": ["全身"]}, rng=random.Random(4))
     for p in people:
         assert "thirties" in p["prompt"] and "wearing glasses" in p["prompt"] and p["prompt"].endswith(dict(pr.SHOTS)["全身"])
-    assert len({p["traits"]["outfit"] for p in pr.roll(10, {"age": []}, rng=random.Random(5))}) > 1
+    assert len({p["traits"]["expression"] for p in pr.roll(10, {"age": []}, rng=random.Random(5))}) > 1
 
 
 def test_hair_eyes_and_skin_follow_the_origin_unless_the_user_picked_them():
@@ -119,7 +119,7 @@ def test_the_chinese_lines_are_adult_descriptions_one_per_person():
 
 def test_every_outfit_names_something_for_the_lower_body():
     # a top alone lets a wider shot draw bare legs (2026-10-26 run: "cowboy shot, thighs visible" + a jacket, safe tier)
-    lower = re.compile(r"jeans|pants|trousers|skirt|leggings|dress|gown")
+    lower = re.compile(r"jeans|pants|trousers|skirt|leggings|dress|gown|tuxedo")
     for label, phrase in pr.OUTFITS:
         assert lower.search(phrase), (label, phrase)
 
@@ -133,3 +133,16 @@ def test_the_tab_sends_the_persona_negative_and_it_only_adds_terms():
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "training", "gui.py")
     fn = next(n for n in ast.walk(ast.parse(open(path, encoding="utf-8").read())) if getattr(n, "name", "") == "persona_generate")
     assert "PERSONA_NEGATIVE" in ast.unparse(fn)
+
+
+def test_a_man_is_never_dressed_in_a_dress_or_a_gown_and_a_woman_may_be():
+    for p in pr.roll(10, genders=["男性"], rng=random.Random(11)):
+        assert not re.search(r"dress|gown|skirt", p["prompt"].replace("dressed", "")), p["prompt"]
+    assert any(re.search(r"dress|gown|skirt", p["prompt"]) for p in pr.roll(10, {"outfit_f": ["洋裝"]}, genders=["女性"], rng=random.Random(12)))
+
+
+def test_makeup_and_stubble_follow_the_gender_and_nobody_wears_leggings_by_default_for_men():
+    for p in pr.roll(10, genders=["男性"], rng=random.Random(13)):
+        assert "makeup" not in p["prompt"] and "leggings" not in p["prompt"]
+    for p in pr.roll(10, genders=["女性"], rng=random.Random(14)):
+        assert "stubble" not in p["prompt"]
