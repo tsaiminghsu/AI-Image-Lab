@@ -244,6 +244,15 @@ def test_the_count_line_follows_lines_scenes_and_pictures_each():
     assert "**0** 張" in pb.count_summary("  \n", 0, 2)
 
 
+def test_one_prompt_may_use_the_whole_batch_limit():
+    jobs = pb.plan_jobs(["a"], pb.MAX_TOTAL)  # 24 pictures of one prompt: the slider used to stop at 8
+    assert len(jobs) == pb.MAX_TOTAL == pb.MAX_PER_PROMPT and len({j.seed for j in jobs}) == pb.MAX_TOTAL
+    with pytest.raises(gc.UsageError):
+        pb.plan_jobs(["a"], pb.MAX_TOTAL + 1)
+    assert "**24** 張" in pb.count_summary("a", 0, 24) and not pb.count_summary("a", 0, 24).startswith("⚠")
+    assert pb.count_summary("a\nb", 0, 24).startswith("⚠")  # two prompts of 24 are over the total
+
+
 def test_the_count_line_warns_exactly_where_plan_jobs_and_parse_prompts_refuse():
     over = pb.count_summary("a", 15, 2)  # 30 pictures
     assert over.startswith("⚠") and "多 6 張" in over

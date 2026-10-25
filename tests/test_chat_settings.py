@@ -44,7 +44,7 @@ def test_unknown_keys_cannot_reach_anything_the_user_did_not_list():
 
 
 def test_a_value_outside_its_range_is_dropped_not_clamped_and_cfg_keeps_its_floor():
-    changes, notes = cs.parse_settings(block('{"pony_cfg": 1.0, "zimage_cfg": 1.4, "denoise": 0.9, "per_prompt": 9}'))
+    changes, notes = cs.parse_settings(block('{"pony_cfg": 1.0, "zimage_cfg": 1.4, "denoise": 0.9, "per_prompt": 25}'))
     assert changes == {} and len(notes) == 4 and all("超出範圍" in n for n in notes)
     assert cs.limits("pony_cfg")[0] == cs.limits("zimage_cfg")[0] == client.SAFETY_MIN_CFG
     assert cs.parse_settings(block(f'{{"pony_cfg": {client.SAFETY_MIN_CFG}}}'))[0] == {

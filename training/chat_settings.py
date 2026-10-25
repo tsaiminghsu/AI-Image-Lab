@@ -17,6 +17,7 @@ import json
 import re
 
 import comfyui_client as client
+import pony_zimage_batch
 
 # key -> (label shown to the user, kind, low, high, step); "choice" and "bool" have no range
 SETTINGS = {
@@ -27,7 +28,7 @@ SETTINGS = {
     "zimage_cfg": ("Z-Image 重畫 CFG", "float", client.SAFETY_MIN_CFG, 6.0, 0.5),
     "resolution": ("畫布比例", "choice", None, None, None),
     "skip_refine": ("只出 Pony 底圖", "bool", None, None, None),
-    "per_prompt": ("批次每個 prompt 生幾張", "int", 1, 8, 1),
+    "per_prompt": ("批次每個 prompt 生幾張", "int", 1, pony_zimage_batch.MAX_PER_PROMPT, 1),
     "use_qwen": ("用 Qwen 改寫", "bool", None, None, None),
 }
 ORDER = list(SETTINGS)

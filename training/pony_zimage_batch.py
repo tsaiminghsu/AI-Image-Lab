@@ -18,8 +18,8 @@ from dataclasses import dataclass
 import generate_character as gc
 
 MAX_PROMPTS = 10
-MAX_PER_PROMPT = 8
 MAX_TOTAL = 24
+MAX_PER_PROMPT = MAX_TOTAL  # one prompt may use the whole batch; the total is the real limit
 SEED_MAX = 2**31 - 1  # the range image_api and the Colab skill use
 
 
