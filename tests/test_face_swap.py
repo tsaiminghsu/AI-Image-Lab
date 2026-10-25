@@ -432,3 +432,78 @@ def test_the_gui_picks_the_source_from_what_is_there_and_keeps_its_complaints_on
     )  # complaints are returned, not raised
     assert "gr.Warning(text)" in handler and 'f"⚠️ {text}"' in handler
     assert 'fs_upload.upload(lambda: "upload"' in gui and "outputs=fs_source_mode" in gui
+
+
+# --- the picture the face is taken FROM; the step log ------------------------------------------------------------------
+
+
+def src_m(**change):
+    return {"size": 300, "score": 0.85, "pitch": 0, "yaw": 0, "roll": 0, "mouth_open": 0.02} | change
+
+
+@pytest.mark.parametrize(
+    ("change", "faces", "level"),
+    [
+        ({}, 1, "good"),
+        ({"yaw": 30}, 1, "good"),  # measured: a turned source swaps as well as a frontal one
+        ({"mouth_open": 0.19}, 1, "good"),  # and so does an open mouth: it does not show in the result
+        ({"size": 101}, 1, "good"),
+        ({"size": 100}, 1, "caution"),
+        ({"size": 60}, 1, "poor"),
+        ({"yaw": 49}, 1, "good"),
+        ({"yaw": 50}, 1, "caution"),
+        ({"yaw": -70}, 1, "poor"),
+        ({"pitch": 40}, 1, "caution"),
+        ({"score": 0.6}, 1, "good"),
+        ({"score": 0.59}, 1, "caution"),
+        ({"score": 0.44}, 1, "poor"),
+        ({}, 2, "caution"),  # several faces: only the largest is used
+        ({"size": 60, "yaw": 55}, 3, "poor"),  # the worst thing decides
+    ],
+)
+def test_what_makes_a_picture_a_poor_place_to_take_a_face_from(change, faces, level):
+    got, reasons = fs.assess_source(src_m(**change), faces)
+    assert got == level and bool(reasons) == (level != "good")
+
+
+def test_the_source_advice_uses_the_largest_face_and_says_how_many_there_were():
+    analyser = Analyser({"group": [pface(size=120, x=0), pface(size=300, x=200), pface(size=90, x=600)], "none": []})
+    a = fs.source_advice("group", analyser=analyser, read=lambda p: Img(p))
+    assert a["count"] == 3 and a["faces"][0]["size"] == 300 and a["level"] == "caution"
+    assert any("3 張臉" in r and "最大" in r for r in a["reasons"])
+    assert fs.source_advice("none", analyser=analyser, read=lambda p: Img(p)) is None
+
+
+def test_the_source_advice_line_for_the_page():
+    ok = fs.source_advice_text({"level": "good", "reasons": [], "faces": [src_m(yaw=6, size=342)], "count": 1})
+    assert ok.startswith("✅") and "可以當來源" in ok and "342 像素" in ok
+    side = fs.source_advice_text({"level": "caution", "reasons": ["幾乎是側臉"], "faces": [src_m(yaw=56)], "count": 1})
+    assert side.startswith("⚠️") and "可以用，但要注意" in side and "幾乎是側臉" in side
+    assert fs.source_advice_text(
+        {"level": "poor", "reasons": ["太小"], "faces": [src_m(size=50)], "count": 1}
+    ).startswith("⛔")
+    assert "找不到臉" in fs.source_advice_text(None)
+
+
+def test_the_swap_reports_each_step_so_the_page_and_the_terminal_can_show_them(folders):
+    lines = []
+    run(folders, STANDARD, declared=True, which="all", log=lines.append, target_dir=folders.other)
+    text = "\n".join(lines)
+    for expected in ("來源檢查通過", "上傳的（已聲明）", "臉的來源圖：找到 1 張臉", "要換臉的圖：找到 2 張臉，要換其中 2 張",
+                     "換第 1/2 張臉", "換第 2/2 張臉", "換臉完成", "已存檔", "量它和來源臉的相似度"):  # fmt: skip
+        assert expected in text, expected
+    assert lines.index(next(x for x in lines if "換第 1/2" in x)) < lines.index(next(x for x in lines if "已存檔" in x))
+    run(folders, STANDARD)  # no log given: still fine
+
+
+def test_the_gui_streams_the_swap_and_checks_the_source_picture():
+    gui = open(os.path.join(os.path.dirname(__file__), "..", "training", "gui.py"), encoding="utf-8").read()
+    start = gui.index("def face_swap_run(")
+    handler = gui[start : gui.index("def gallery_toggle_mark(", start)]
+    assert (
+        "for kind, value in _live(work)" in handler and "_Heartbeat(log" in handler
+    )  # log page + terminal + GPU/RAM line
+    assert "client.progress_reporter(_step_logger(progress, log))" in handler  # the ComfyUI step bar of the repaint
+    assert "face_swap.source_advice(" in handler and "log=log" in handler
+    for needle in ("face_swap_source_check", "fs_source_check", "fs_log", "fs_upload.upload, fs_upload.clear"):
+        assert needle in gui, needle

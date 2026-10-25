@@ -219,31 +219,50 @@ def swap(
     write=_write_png,
     model_ok=None,
     now=None,
+    log=None,
 ):
     """Put the face of `source` on the chosen face(s) of `target` and save the picture. Returns {"output", "record",
     "faces_swapped", "similarity", "faces_in_target"}. `similarity` is the cosine between the source face and the swapped
     face found again in the result (the same measure face_similarity.py uses: same person usually >= 0.5)."""
+    say = log or (lambda text: None)
     check_sources(target, source, declared)
+    say(
+        "來源檢查通過：要換臉的圖"
+        + ("是本工具生成的" if is_trusted(target) else "是上傳的（已聲明）")
+        + "，臉的來源圖"
+        + ("是本工具生成的" if is_trusted(source) else "是上傳的（已聲明）")
+    )
     ok, message = model_status() if model_ok is None else model_ok
     if not ok:
         raise gc.UsageError(message)
+    if analyser is None:
+        say("載入臉部偵測模型 buffalo_l（第一次要幾秒）…")
     analyser = analyser or _default_analyser()
     source_img, target_img = read(source), read(target)
     source_faces = _faces(analyser, source_img)
     if not source_faces:
         raise gc.UsageError("臉的來源圖裡找不到臉：換一張臉清楚、正面的圖")
     source_face = max(source_faces, key=_area)
+    say(f"臉的來源圖：找到 {len(source_faces)} 張臉，用最大的那張（約 {int(_area(source_face) ** 0.5)} 像素）")
     target_faces = _faces(analyser, target_img)
     chosen = pick_faces(target_faces, which)
     if not chosen:
         raise gc.UsageError("要換臉的圖裡找不到臉")
+    say(f"要換臉的圖：找到 {len(target_faces)} 張臉，要換其中 {len(chosen)} 張（{which}）")
+    if swapper is None:
+        say(f"載入換臉模型 {MODEL_NAME}（約 529 MiB，第一次要幾秒）…")
     swapper = swapper or _default_swapper()
     result = target_img.copy()
-    for face in chosen:
+    started = time.time()
+    for number, face in enumerate(chosen, 1):
+        say(f"換第 {number}/{len(chosen)} 張臉…")
         result = swapper.get(result, face, source_face, paste_back=True)
+    say(f"換臉完成，用了 {time.time() - started:.1f} 秒（CPU）")
     stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
     out_path = out_path or os.path.join(OUT_DIR, f"swap_{stamp}_{_sha(target)[:6]}_{_sha(source)[:6]}.png")
     write(out_path, result)
+    say(f"已存檔：{out_path}")
+    say("重新偵測結果圖，量它和來源臉的相似度…")
     again = _faces(analyser, result)
     similarity = None
     if again:
@@ -261,6 +280,7 @@ def swap(
         "target_trusted": is_trusted(target),
         "source_trusted": is_trusted(source),
         "declared_fictional_adults": bool(declared),
+        "faces_in_source": len(source_faces),
         "faces_in_target": len(target_faces),
         "faces_swapped": len(chosen),
         "which": which,
@@ -424,3 +444,72 @@ def suitability(paths, *, cache_path=SUITABILITY_CACHE, measure=None, progress=N
             json.dump(cache, f, ensure_ascii=False)
         os.replace(tmp, cache_path)
     return sorted(found, key=lambda r: r[3])
+
+
+# --- is this a good picture to take the face FROM? ----------------------------------------------------------------------
+# Measured (2026-10-25): inswapper only takes an identity vector from the source face, so what the source looked like barely
+# matters. Swapping 42 different source faces onto one frontal target gave a similarity to the source of 0.84-0.93 whatever
+# their head angle (0-90 degrees), mouth opening or size; shrinking a source face from 200 to 60 px (or blowing it back up
+# blurred) left its vector at 0.96-1.00 of the original. A wide-open mouth in the source did not show in the result. What does
+# matter is a different list from the target's: which face is used when there are several, a face that is covered or hard to
+# detect, a nearly side-on face (only half the features are there, and a number cannot say whether it looks like the person),
+# and a face too small to be found reliably.
+SRC_YAW_CAUTION, SRC_YAW_POOR = 50, 70
+SRC_PITCH_CAUTION = 40
+SRC_SCORE_CAUTION, SRC_SCORE_POOR = 0.6, 0.45
+SRC_SMALL_CAUTION, SRC_SMALL_POOR = 100, 60
+
+
+def assess_source(m, n_faces=1):
+    """(level, reasons) of a source face (a describe() dict) and how many faces its picture has."""
+    level, reasons = "good", []
+
+    def raise_to(new):
+        nonlocal level
+        if {"good": 0, "caution": 1, "poor": 2}[new] > {"good": 0, "caution": 1, "poor": 2}[level]:
+            level = new
+
+    if n_faces > 1:
+        raise_to("caution")
+        reasons.append(f"圖裡有 {n_faces} 張臉，只會用最大的那張（約 {m['size']} 像素）；要用別張請先裁切")
+    yaw = abs(m["yaw"])
+    if yaw >= SRC_YAW_CAUTION:
+        raise_to("poor" if yaw >= SRC_YAW_POOR else "caution")
+        reasons.append(f"幾乎是側臉（頭轉 {yaw}°）：只看得到半邊臉，身分特徵不完整，換出來可能不像本人")
+    if abs(m["pitch"]) >= SRC_PITCH_CAUTION:
+        raise_to("caution")
+        reasons.append(f"頭低或仰得很多（{abs(m['pitch'])}°），臉的特徵不完整")
+    if m["score"] < SRC_SCORE_CAUTION:
+        raise_to("poor" if m["score"] < SRC_SCORE_POOR else "caution")
+        reasons.append(f"臉偵測的信心只有 {m['score']}：可能被遮住（手、口罩、頭髮、物體）或太糊")
+    if m["size"] <= SRC_SMALL_POOR:
+        raise_to("poor")
+        reasons.append(f"臉只有約 {m['size']} 像素，太小了")
+    elif m["size"] <= SRC_SMALL_CAUTION:
+        raise_to("caution")
+        reasons.append(f"臉只有約 {m['size']} 像素，細節很少，換出來會比較「大眾臉」")
+    return level, reasons
+
+
+def source_advice(path, *, analyser=None, read=_read_bgr):
+    """{"level", "reasons", "faces", "count"} for the face that would be taken from the picture at `path` (the largest one);
+    None when the picture has no face."""
+    analyser = analyser or _default_pose_analyser()
+    faces = _faces(analyser, read(path))
+    if not faces:
+        return None
+    m = describe(max(faces, key=_area))
+    level, reasons = assess_source(m, len(faces))
+    return {"level": level, "reasons": reasons, "faces": [m], "count": len(faces)}
+
+
+def source_advice_text(a):
+    """One line (Chinese, Markdown) for the page."""
+    if a is None:
+        return "⚠️ 這張圖裡找不到臉，不能當臉的來源"
+    m = a["faces"][0]
+    where = f"頭轉 {abs(m['yaw'])}°，臉約 {m['size']} 像素"
+    if a["level"] == "good":
+        return f"{LEVEL_ICON['good']} 這張臉可以當來源（{where}）"
+    head = "可以用，但要注意" if a["level"] == "caution" else "不建議當來源"
+    return f"{LEVEL_ICON[a['level']]} {head}：" + "；".join(a["reasons"]) + f"（{where}）"

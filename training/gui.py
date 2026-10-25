@@ -1157,10 +1157,30 @@ def face_swap_pick(paths, evt: gr.SelectData):
     return path, path
 
 
+def face_swap_source_check(source_mode, character, anchor, upload):
+    """Under the face-source box: is the picture the face will be taken from a good one (face found, one face, not covered,
+    not side-on, big enough)? The same choice of source as the swap makes."""
+    chosen_anchor = anchor if character and character != NO_CHARACTER else None
+    source, kind = face_swap.choose_source(source_mode, chosen_anchor, upload)
+    if not source:
+        return ""
+    label = "角色的 Anchor 圖" if kind == "anchor" else "上傳的圖"
+    try:
+        return f"臉的來源（{label}）：" + face_swap.source_advice_text(face_swap.source_advice(source))
+    except gc.UsageError as exc:
+        return f"⚠️ {exc}"
+    except Exception as exc:  # noqa: BLE001 - a courtesy: it must never break the tab
+        return f"（沒辦法檢查這張來源臉：{type(exc).__name__}）"
+
+
 @_show_usage_errors
-def face_swap_run(target, target_origin, source_mode, character, anchor, upload, which, declared, refine, refine_denoise):
+def face_swap_run(target, target_origin, source_mode, character, anchor, upload, which, declared, refine, refine_denoise,
+                  progress=gr.Progress()):
     """The 🔄 tab: put a fictional character's face on a picture. Both pictures must be this tool's own or declared to be
-    fictional adults (face_swap.check_sources); the swap runs on the CPU, the optional repaint is a light Z-Image pass."""
+    fictional adults (face_swap.check_sources); the swap runs on the CPU, the optional repaint is a light Z-Image pass.
+    Streams (picture, note, log) like the other generating tabs: every step is in the page's log box and in the terminal, with
+    the GPU / RAM line every 10 s and the ComfyUI step bar during the repaint."""
+
     def problem(text):  # shown under the button too: a toast alone disappears before it can be read
         gr.Warning(text)
         return gr.update(), f"⚠️ {text}"
@@ -1168,45 +1188,83 @@ def face_swap_run(target, target_origin, source_mode, character, anchor, upload,
     chosen_anchor = anchor if character and character != NO_CHARACTER else None
     source, source_kind = face_swap.choose_source(source_mode, chosen_anchor, upload)
     if not source:
-        return problem("還沒有臉的來源：選一個角色和它的 Anchor 圖，或在右邊上傳一張臉的來源圖")
+        yield (*problem("還沒有臉的來源：選一個角色和它的 Anchor 圖，或在右邊上傳一張臉的來源圖"), "")
+        return
     if not target:
-        return problem("請先放入要換臉的圖")
+        yield (*problem("請先放入要換臉的圖"), "")
+        return
     target = face_swap.original_if_same(target, target_origin)  # a gallery picture is the tool's own, not an upload
-    try:
-        advice = face_swap.advice(target, which)
-    except Exception:  # noqa: BLE001 - only a courtesy: the swap itself reports a missing face
-        advice = None
-    try:
-        result = face_swap.swap(target, source, which=which, declared=bool(declared))
-    except gc.UsageError as exc:
-        return problem(str(exc))
-    final, refined = result["output"], False
-    if refine:
-        _ensure_comfyui()
-        missing = client.zimage_missing_files("z_image_turbo")
-        if missing:
-            return problem(f"找不到 Z-Image 模型檔：{', '.join(missing)}；已換臉的圖在 {result['output']}")
-        prompt, negative = gc._build_prompt_and_negative(FS_REFINE_PROMPT, "", "safe", None, None, None, "z_image_turbo")
-        raw = client.submit_img2img_refine_zimage(
-            result["output"], prompt, negative, int(time.time()) % 1_000_000, "faceswap_refine",
-            denoise=float(refine_denoise))  # fmt: skip
-        final = os.path.splitext(result["output"])[0] + "_refined.png"
-        shutil.move(raw, final)
-        refined = True
-    score = result["similarity"]
-    if refined:  # the repaint changes the face a little: say what the shown picture scores, not the swap before it
-        after = face_swap.similarity_between(final, source)
-        verdict = "" if after is None else f"｜和來源臉的相似度 換臉後 **{score}** → 重畫後 **{after}**（同一個人通常 ≥ 0.5）"
-    else:
-        verdict = "" if score is None else f"｜和來源臉的相似度 **{score}**（同一個人通常 ≥ 0.5）"
     used = f"角色 {character} 的 Anchor 圖" if source_kind == "anchor" else "你上傳的圖"
-    note = (f"✔ 用{used}的臉，換了 {result['faces_swapped']} 張臉（圖裡共 {result['faces_in_target']} 張）{verdict}"
-            f"\n\n檔案：`{final}`")  # fmt: skip
-    if refined:
-        note += f"\n\n已用 Z-Image 以 {float(refine_denoise):g} 的強度重畫過；換臉原圖：`{result['output']}`"
-    if advice and advice["level"] != "good":
-        note += f"\n\n{face_swap.advice_text(advice)}"
-    return final, note
+
+    def work(log):
+        started = time.time()
+        log(f"開始換臉：目標圖 {os.path.basename(target)}｜臉來源：{used}｜換 {which}｜重畫：{'開（強度 ' + format(float(refine_denoise), 'g') + '）' if refine else '關'}")
+        log(f"機器狀態：{_h3_local_choices.machine_status()}")
+        warnings = []
+        with _h3_local_choices._Heartbeat(log, "處理中"):
+            for label, check, text_of in (
+                ("目標臉", lambda: face_swap.advice(target, which), face_swap.advice_text),
+                ("臉的來源", lambda: face_swap.source_advice(source), face_swap.source_advice_text),
+            ):
+                try:
+                    advice = check()
+                except Exception as exc:  # noqa: BLE001 - only a courtesy: the swap itself reports a missing face
+                    log(f"{label}檢查略過：{type(exc).__name__}")
+                    continue
+                log(f"{label}檢查：{text_of(advice)}")
+                if advice and advice["level"] != "good":
+                    warnings.append(f"{label}：{text_of(advice)}")
+            try:
+                result = face_swap.swap(target, source, which=which, declared=bool(declared), log=log)
+            except gc.UsageError as exc:
+                log(f"✖ {exc}")
+                return None, f"⚠️ {exc}"
+            final, refined = result["output"], False
+            if refine:
+                log("準備 Z-Image 重畫（需要 ComfyUI，沒開會先啟動）…")
+                _ensure_comfyui()
+                missing = client.zimage_missing_files("z_image_turbo")
+                if missing:
+                    text = f"找不到 Z-Image 模型檔：{', '.join(missing)}；已換臉的圖在 {result['output']}"
+                    log(f"✖ {text}")
+                    return None, f"⚠️ {text}"
+                prompt, negative = gc._build_prompt_and_negative(FS_REFINE_PROMPT, "", "safe", None, None, None, "z_image_turbo")
+                repaint = time.time()
+                log(f"Z-Image 重畫中（強度 {float(refine_denoise):g}）…")
+                with client.progress_reporter(_step_logger(progress, log)):
+                    raw = client.submit_img2img_refine_zimage(
+                        result["output"], prompt, negative, int(time.time()) % 1_000_000, "faceswap_refine",
+                        denoise=float(refine_denoise))  # fmt: skip
+                final = os.path.splitext(result["output"])[0] + "_refined.png"
+                shutil.move(raw, final)
+                refined = True
+                log(f"重畫完成，用了 {time.time() - repaint:.0f} 秒 → {final}")
+            score = result["similarity"]
+            if refined:  # the repaint changes the face a little: say what the shown picture scores
+                log("重新量重畫後的相似度…")
+                after = face_swap.similarity_between(final, source)
+                verdict = "" if after is None else f"｜和來源臉的相似度 換臉後 **{score}** → 重畫後 **{after}**（同一個人通常 ≥ 0.5）"
+            else:
+                verdict = "" if score is None else f"｜和來源臉的相似度 **{score}**（同一個人通常 ≥ 0.5）"
+        log(f"✔ 完成，共 {time.time() - started:.1f} 秒")
+        note = (f"✔ 用{used}的臉，換了 {result['faces_swapped']} 張臉（圖裡共 {result['faces_in_target']} 張）{verdict}"
+                f"\n\n檔案：`{final}`")  # fmt: skip
+        if refined:
+            note += f"\n\n已用 Z-Image 以 {float(refine_denoise):g} 的強度重畫過；換臉原圖：`{result['output']}`"
+        for line in warnings:
+            note += f"\n\n{line}"
+        return final, note
+
+    for kind, value in _live(work):
+        if kind == "log":
+            yield gr.update(), gr.update(), value
+        else:
+            (final, note), log_text = value
+            if final is None:  # a complaint (no face, no declaration, no model): on the page, not only in a toast
+                gr.Warning(note.removeprefix("⚠️ "))
+                yield gr.update(), note, log_text
+            else:
+                yield final, note, log_text
 
 
 def gallery_toggle_mark(rec_id, text, only_marked, image_kind, size, page):
@@ -3424,6 +3482,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             fs_anchor = gr.Dropdown([], label="Anchor 圖（選了角色才有）")
                             fs_anchor_preview = gr.Image(label="Anchor 預覽", interactive=False, height=170)
                             fs_upload = gr.Image(label="或上傳臉的來源圖（要勾聲明）", type="filepath", height=200)
+                            fs_source_check = gr.Markdown()  # is the picture the face is taken from a good one?
                     with gr.Accordion("🔎 從圖庫挑適合換臉的圖（接近正面、嘴沒張很開、臉夠大的排前面）", open=False):
                         with gr.Row():
                             fs_find_count = gr.Dropdown(FS_FIND_COUNTS, value=50, label="看圖庫最新幾張", scale=1)
@@ -3440,6 +3499,8 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     fs_btn = gr.Button("🔄 換臉", variant="primary")
                     fs_result = gr.Image(label="結果", interactive=False, height=520)
                     fs_info = gr.Markdown()
+                    with gr.Accordion("執行過程（即時更新，終端機也看得到）", open=True):
+                        fs_log = gr.Textbox(show_label=False, lines=8, max_lines=16, autoscroll=True, interactive=False)
                     fs_character.change(refresh_anchors, inputs=fs_character, outputs=[fs_anchor, fs_anchor_preview])
                     # choosing a character, or putting a picture in the upload box, says which face is meant
                     fs_character.change(lambda c: "anchor" if c and c != NO_CHARACTER else gr.update(),
@@ -3457,9 +3518,12 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         face_swap_run,
                         inputs=[fs_target, fs_target_origin, fs_source_mode, fs_character, fs_anchor, fs_upload, fs_which, fs_declared,
                                 fs_refine, fs_refine_denoise],
-                        outputs=[fs_result, fs_info],
+                        outputs=[fs_result, fs_info, fs_log],
                         concurrency_id="gpu",
                     )  # fmt: skip
+                    for _fs_source_event in (fs_upload.upload, fs_upload.clear, fs_anchor.change, fs_source_mode.input):
+                        _fs_source_event(face_swap_source_check, inputs=[fs_source_mode, fs_character, fs_anchor, fs_upload],
+                                         outputs=fs_source_check, show_progress="hidden")  # fmt: skip
                     fs_tab.select(face_swap_status, inputs=None, outputs=fs_status)  # the model may have been downloaded since
                     gal_swap_btn.click(gallery_to_swap, inputs=[gal_sel, gal_kind], outputs=[fs_target, fs_target_origin])
                 with gr.Tab("🎬 導演台") as desk_tab:
