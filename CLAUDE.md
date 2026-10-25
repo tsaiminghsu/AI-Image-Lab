@@ -18,6 +18,10 @@
 [ai_workflow/README.md](ai_workflow/README.md)）：它不經過 `comfyui_client`，Core 是純 stdlib、整包部署到
 Google Drive 後在 Colab 上執行。
 
+還有一個獨立的小工具 `caption_editor/`（SDXL LoRA 訓練集的人工 Caption 編輯器，Next.js 靜態匯出＋FastAPI，`127.0.0.1:7865`，
+見 [caption_editor/README.md](caption_editor/README.md)）：不碰 GPU、不 import `training/`，有自己的 `backend\.venv`，
+檢查用 `caption_editor\check.ps1`（根目錄 `check.ps1` 只對它跑 ruff）。
+
 ## 硬體與環境（左右了大部分技術決定）
 
 - **RTX 2070 8 GB、Turing sm_75**：沒有 bf16、沒有 fp8 運算（fp8 只能拿來存，算的時候

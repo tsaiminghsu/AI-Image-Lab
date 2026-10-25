@@ -3,6 +3,24 @@
 每次疊代改了什麼、為什麼這樣改、實測數字如何。安裝步驟和用法在
 [README.md](README.md)，這裡只放結論和對應章節連結。倒序排列，`xxxxxxx` 是 commit。
 
+## 2026-10-25
+
+### SDXL LoRA Caption Editor Lite（`caption_editor/`）
+
+- **為什麼**：`datasets/<角色>/` 已經是 kohya 的「圖片＋同名 TXT」格式，但只能用文字編輯器一個一個改。做一個本機人工標註工具：縮圖瀏覽、改 caption、
+  批次增刪取代（先預覽）、匯出乾淨的訓練資料集。第一版刻意不做 AI 打標與訓練，也不碰 GPU。
+- **架構**：Next.js 16 靜態匯出＋FastAPI，由後端一起提供，使用者只開一個程序（`caption_editor\start.bat`，`127.0.0.1:7865`）。後端有自己的 venv
+  （`caption_editor\backend\.venv`，fastapi／uvicorn／pillow 釘成跟 ComfyUI\.venv 同版本），不往 ComfyUI\.venv 裝東西。SQLite 只記最近資料夾與最後選的圖。
+- **安全**：原圖只唯讀；寫入路徑只能是掃描出來的圖片同名 TXT；原子寫入＋覆寫前備份（`backend/data/backups`）；etag 比對，外部改過的 TXT 不會被默默覆寫，
+  批次套用時直接略過；非 UTF-8 的 TXT 與 `a.png`／`a.jpg` 共用 TXT 的情況會擋下儲存與匯出；Host 檢查＋自訂標頭，其他網站的網頁無法替使用者寫檔。
+- **匯出**：TXT 重寫成 UTF-8 無 BOM（sd-scripts 以 utf-8 開檔，BOM 會黏在第一個 tag 上），多行 caption 合併成一行（sd-scripts 只讀第一行；這是實機操作時發現的，
+  原本會默默丟掉第二行）。
+- **Next.js 版本**：一開始釘 16.4.0，`npm audit` 報 16.0.0–16.4.0 有 critical 漏洞（Image Optimization／Server Actions／`use cache`）。這些都在 Next 伺服器上，
+  靜態匯出由 FastAPI 提供時不會用到，但新專案直接釘修好的 16.4.3，`npm audit` 0 個。
+- **驗證**：後端 pytest 34 個（BOM、非 UTF-8、同名衝突、路徑穿越、兩個資料夾不互相寫錯、外部修改 409、批次略過、匯出規則、原圖 sha256 不變），`tsc`／`next build` 通過。
+  用合成資料夾（JPG／PNG／WebP、4000×3000 大圖、子資料夾、損毀圖）在內建瀏覽器實際操作：載入、未儲存提醒→儲存後繼續、Shift 連選、批次查找取代預覽與套用、
+  外部修改衝突對話框、資料夾瀏覽、搜尋篩選、匯出；之後原圖 sha256 全部不變、沒有殘留暫存檔。**還沒用真的 `datasets/` 資料夾跑過，也還沒拿匯出結果實際訓練。**
+
 ## 2026-10-10
 
 ### 本機 H3 一行指令與 Qwen 想法轉描述（`training/h3_local.py`、`training/h3_idea.py`）

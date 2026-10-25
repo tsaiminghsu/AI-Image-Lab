@@ -40,6 +40,14 @@ web/.amplify/
 web/cdk.out/
 web/amplify_outputs.json
 
+# Caption Editor Lite (caption_editor/README.md): thumbnail cache, TXT backups and the settings
+# db live in backend/data; .next/out are build output.
+caption_editor/backend/data/
+caption_editor/frontend/.next/
+caption_editor/frontend/out/
+caption_editor/frontend/next-env.d.ts
+*.tsbuildinfo
+
 # OS
 Thumbs.db
 .DS_Store

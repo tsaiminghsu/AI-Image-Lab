@@ -1,0 +1,5 @@
+# Runtime for the caption editor backend. Its own venv (caption_editor\backend\.venv), never
+# ComfyUI\.venv: same pinned versions as ComfyUI runs, but nothing here touches a GPU.
+fastapi==0.141.1
+uvicorn==0.52.3
+pillow==12.3.0
