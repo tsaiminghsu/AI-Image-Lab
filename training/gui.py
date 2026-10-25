@@ -1013,7 +1013,8 @@ def persona_generate(prompts_text, zh_text, use_qwen, tier, resolution, skip_ref
     negative and the cfg floor. With Qwen on, the Chinese lines are sent instead: the batch has the local Qwen rewrite each
     one into Pony tags plus a Z-Image sentence (it only rewrites non-ASCII lines)."""
     yield from generate_pony_zimage_batch(
-        NO_CHARACTER, None, None, zh_text if use_qwen else prompts_text, [], tier, "", client.IP_ADAPTER_WEIGHT, POSE_NONE,
+        NO_CHARACTER, None, None, zh_text if use_qwen else prompts_text, [], tier, persona_roll.PERSONA_NEGATIVE,
+        client.IP_ADAPTER_WEIGHT, POSE_NONE,
         client.CONTROLNET_STRENGTH, resolution, gc.PONY_ZIMAGE_DEFAULT_PONY, client.ZIMAGE_REFINE_DENOISE,
         client.HQ_BASE_STEPS, client.CFG, client.ZIMAGE_STEPS, client.ZIMAGE_CFG, skip_refine, bool(use_qwen), 1, force_local,
         progress)  # fmt: skip

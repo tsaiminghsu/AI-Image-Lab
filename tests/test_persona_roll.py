@@ -122,3 +122,14 @@ def test_every_outfit_names_something_for_the_lower_body():
     lower = re.compile(r"jeans|pants|trousers|skirt|leggings|dress|gown")
     for label, phrase in pr.OUTFITS:
         assert lower.search(phrase), (label, phrase)
+
+
+def test_the_tab_sends_the_persona_negative_and_it_only_adds_terms():
+    import ast
+    import os
+
+    assert all(term in pr.PERSONA_NEGATIVE for term in ("bottomless", "underwear", "topless"))
+    assert not any(term in pr.PERSONA_NEGATIVE.split(", ") for term in ("child", "adult", "clothed"))  # nothing that could contradict a safety term
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "training", "gui.py")
+    fn = next(n for n in ast.walk(ast.parse(open(path, encoding="utf-8").read())) if getattr(n, "name", "") == "persona_generate")
+    assert "PERSONA_NEGATIVE" in ast.unparse(fn)

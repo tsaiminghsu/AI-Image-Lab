@@ -13,6 +13,12 @@ import random
 
 import generate_character as gc
 
+# Extra negative terms the tab always sends on top of the project's safety negatives. The safe tier already says
+# "nsfw, nude, naked, explicit" (checked 2026-10-26), but a wide shot with a jacket and nothing named below still drew bare hips:
+# the positive pull of the framing beat those words, so the missing garments are named as well. Also the open
+# neckline seen with "curvy build" and a blazer. This only adds to the negatives; nothing here can remove one.
+PERSONA_NEGATIVE = "bottomless, no pants, bare legs, underwear, panties, topless, plunging neckline, cleavage"
+
 MAX_PEOPLE = 10  # pony_zimage_batch.MAX_PROMPTS: one prompt line per person, one picture each
 
 assert gc.MINIMUM_AGE >= 18
@@ -151,7 +157,7 @@ SETTINGS = [
 SHOTS = [
     ("臉部特寫", "close-up portrait, face focus, looking at viewer"),
     ("胸像", "upper body portrait, head and shoulders"),
-    ("半身", "medium shot, waist-up, cowboy shot"),
+    ("半身（到大腿）", "cowboy shot, from a distance, wide shot, thighs visible, hands visible"),
     ("全身", "full body, standing, wide shot, from a distance, head-to-toe, shoes visible"),
 ]
 
