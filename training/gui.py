@@ -1173,9 +1173,15 @@ def face_swap_source_check(source_mode, character, anchor, upload):
         return f"（沒辦法檢查這張來源臉：{type(exc).__name__}）"
 
 
+FS_MOUTH_CHOICES = [("自動（原圖張嘴時，只把嘴裡面換回原圖）", "auto"), ("整個嘴都換回原圖（嘴型最像原圖，但臉比較不像來源）", "keep"),
+                    ("不處理（用換上的嘴）", "swap")]  # fmt: skip
+FS_EYES_CHOICES = [("自動（原圖閉眼或瞇眼時，把眼睛換回原圖）", "auto"), ("一律把眼睛換回原圖", "keep"),
+                   ("不處理（用換上的眼睛）", "swap")]  # fmt: skip
+
+
 @_show_usage_errors
 def face_swap_run(target, target_origin, source_mode, character, anchor, upload, which, declared, refine, refine_denoise,
-                  progress=gr.Progress()):
+                  fix_color, fix_mouth, fix_eyes, progress=gr.Progress()):
     """The 🔄 tab: put a fictional character's face on a picture. Both pictures must be this tool's own or declared to be
     fictional adults (face_swap.check_sources); the swap runs on the CPU, the optional repaint is a light Z-Image pass.
     Streams (picture, note, log) like the other generating tabs: every step is in the page's log box and in the terminal, with
@@ -1215,7 +1221,9 @@ def face_swap_run(target, target_origin, source_mode, character, anchor, upload,
                 if advice and advice["level"] != "good":
                     warnings.append(f"{label}：{text_of(advice)}")
             try:
-                result = face_swap.swap(target, source, which=which, declared=bool(declared), log=log)
+                result = face_swap.swap(
+                    target, source, which=which, declared=bool(declared), log=log,
+                    fix={"color": bool(fix_color), "mouth": fix_mouth, "eyes": fix_eyes})  # fmt: skip
             except gc.UsageError as exc:
                 log(f"✖ {exc}")
                 return None, f"⚠️ {exc}"
@@ -1247,6 +1255,8 @@ def face_swap_run(target, target_origin, source_mode, character, anchor, upload,
             else:
                 verdict = "" if score is None else f"｜和來源臉的相似度 **{score}**（同一個人通常 ≥ 0.5）"
         log(f"✔ 完成，共 {time.time() - started:.1f} 秒")
+        if result["fixes"]:
+            warnings.insert(0, "已修正：" + "、".join(result["fixes"]) + "（換回原圖的部分不會被換臉，所以相似度會低一點）")
         note = (f"✔ 用{used}的臉，換了 {result['faces_swapped']} 張臉（圖裡共 {result['faces_in_target']} 張）{verdict}"
                 f"\n\n檔案：`{final}`")  # fmt: skip
         if refined:
@@ -3495,6 +3505,16 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     with gr.Row():
                         fs_refine = gr.Checkbox(value=False, label="換完用 Z-Image 重畫（修臉部偏軟，需要 ComfyUI，約 30 秒）")
                         fs_refine_denoise = gr.Slider(0.1, 0.4, value=0.15, step=0.05, label="重畫強度（越低越像換臉後的樣子）")
+                    with gr.Accordion("🩹 修正變形（膚色、嘴、眼睛）", open=True):
+                        gr.Markdown(
+                            "換臉模型只在 128 像素上換，常見的壞處：換上的臉膚色和脖子不一樣、張開的嘴變形（牙齒舌頭變黑洞）、"
+                            "閉著的眼睛變半睜。這裡可以修：**膚色校正**不影響像不像；**把嘴裡面換回原圖**相似度約掉 0.02–0.05；"
+                            "**把眼睛換回原圖**約掉 0.05–0.07；整個嘴換回原圖約掉 0.13–0.2。換回原圖的部分就不是換上的臉，所以越多越不像來源。",
+                            elem_classes="desk-hint")  # fmt: skip
+                        with gr.Row():
+                            fs_fix_color = gr.Checkbox(value=True, label="膚色校正（讓換上的臉的顏色貼近原圖）", scale=2)
+                            fs_fix_mouth = gr.Dropdown(FS_MOUTH_CHOICES, value="auto", label="嘴", scale=3)
+                            fs_fix_eyes = gr.Dropdown(FS_EYES_CHOICES, value="auto", label="眼睛", scale=3)
                     fs_declared = gr.Checkbox(value=False, label=f"聲明：{face_swap.DECLARATION}（上傳的圖才需要）")
                     fs_btn = gr.Button("🔄 換臉", variant="primary")
                     fs_result = gr.Image(label="結果", interactive=False, height=520)
@@ -3517,7 +3537,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     fs_btn.click(
                         face_swap_run,
                         inputs=[fs_target, fs_target_origin, fs_source_mode, fs_character, fs_anchor, fs_upload, fs_which, fs_declared,
-                                fs_refine, fs_refine_denoise],
+                                fs_refine, fs_refine_denoise, fs_fix_color, fs_fix_mouth, fs_fix_eyes],
                         outputs=[fs_result, fs_info, fs_log],
                         concurrency_id="gpu",
                     )  # fmt: skip

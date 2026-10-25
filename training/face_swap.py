@@ -22,6 +22,7 @@ import json
 import os
 import time
 
+import face_swap_fix
 import generate_character as gc
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -166,6 +167,14 @@ def _faces(analyser, img):
     return faces
 
 
+def _nearest_face(faces, face):
+    """The face of `faces` whose box centre is closest to the centre of `face` (the same face found by another analyser)."""
+    if not faces:
+        return None
+    cx, cy = (face.bbox[0] + face.bbox[2]) / 2, (face.bbox[1] + face.bbox[3]) / 2
+    return min(faces, key=lambda f: ((f.bbox[0] + f.bbox[2]) / 2 - cx) ** 2 + ((f.bbox[1] + f.bbox[3]) / 2 - cy) ** 2)
+
+
 def _area(face):
     x1, y1, x2, y2 = face.bbox
     return (x2 - x1) * (y2 - y1)
@@ -220,6 +229,9 @@ def swap(
     model_ok=None,
     now=None,
     log=None,
+    fix=None,
+    pose_analyser=None,
+    fixer=face_swap_fix,
 ):
     """Put the face of `source` on the chosen face(s) of `target` and save the picture. Returns {"output", "record",
     "faces_swapped", "similarity", "faces_in_target"}. `similarity` is the cosine between the source face and the swapped
@@ -258,6 +270,24 @@ def swap(
         say(f"換第 {number}/{len(chosen)} 張臉…")
         result = swapper.get(result, face, source_face, paste_back=True)
     say(f"換臉完成，用了 {time.time() - started:.1f} 秒（CPU）")
+    fixes = []
+    if fix is not None:  # colour match / keep the original mouth / keep the original eyes (face_swap_fix)
+        if pose_analyser is None:
+            say("修正變形：載入臉部關鍵點（第一次要幾秒）…")
+        pose_analyser = pose_analyser or _default_pose_analyser()
+        located = _faces(pose_analyser, target_img)
+        for number, face in enumerate(chosen, 1):
+            match = _nearest_face(located, face)
+            if match is None:
+                say(f"第 {number} 張臉找不到關鍵點，略過修正")
+                continue
+            mouth_open = describe(match)["mouth_open"]
+            eye_open = fixer.eye_openness(match.landmark_3d_68, match.landmark_2d_106)
+            the_plan = fixer.plan(fix, mouth_open, eye_open)
+            result = fixer.apply(target_img, result, match.landmark_3d_68, the_plan)
+            fixes += [n for n in the_plan["notes"] if n not in fixes]
+            say(f"修正第 {number} 張臉：{'、'.join(the_plan['notes']) or '不需要修正'}"
+                f"｜嘴張開度 {mouth_open}｜眼睛張開度 {eye_open}")  # fmt: skip
     stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
     out_path = out_path or os.path.join(OUT_DIR, f"swap_{stamp}_{_sha(target)[:6]}_{_sha(source)[:6]}.png")
     write(out_path, result)
@@ -281,6 +311,7 @@ def swap(
         "source_trusted": is_trusted(source),
         "declared_fictional_adults": bool(declared),
         "faces_in_source": len(source_faces),
+        "fixes": fixes,
         "faces_in_target": len(target_faces),
         "faces_swapped": len(chosen),
         "which": which,
@@ -291,7 +322,7 @@ def swap(
     os.makedirs(os.path.dirname(record), exist_ok=True)
     with open(record, "w", encoding="utf-8") as f:
         json.dump(info, f, ensure_ascii=False, indent=1)
-    return {"output": out_path, "record": record, "faces_swapped": len(chosen), "similarity": similarity,
+    return {"output": out_path, "record": record, "faces_swapped": len(chosen), "similarity": similarity, "fixes": fixes,
             "faces_in_target": len(target_faces)}  # fmt: skip
 
 
@@ -319,7 +350,7 @@ def _default_pose_analyser():
         from insightface.app import FaceAnalysis
 
         app = FaceAnalysis(name="buffalo_l", root=INSIGHTFACE_ROOT, providers=["CPUExecutionProvider"],
-                           allowed_modules=["detection", "landmark_3d_68"])  # fmt: skip
+                           allowed_modules=["detection", "landmark_3d_68", "landmark_2d_106"])  # fmt: skip
         app.prepare(ctx_id=-1, det_size=(640, 640))
         _pose_analyser = app
     return _pose_analyser
@@ -358,7 +389,7 @@ def assess(m):
     note(abs(m["pitch"]), PITCH_CAUTION, PITCH_POOR, f"頭低或仰了 {abs(m['pitch'])}°（超過 {PITCH_CAUTION}° 容易變形）")
     note(abs(m["roll"]), ROLL_CAUTION, ROLL_POOR, f"頭歪了 {abs(m['roll'])}°")
     if m["mouth_open"] >= MOUTH_CAUTION:
-        reasons.append("嘴張得很開（來源臉通常是閉嘴，嘴型會被硬撐開）")
+        reasons.append("嘴張得很開（來源臉通常是閉嘴，嘴型會被硬撐開；預設會自動保留原圖的嘴來修正）")
         level = "caution" if level == "good" else level
     # a small face is the one value where less is worse
     if m["size"] <= SMALL_POOR:
