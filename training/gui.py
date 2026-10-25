@@ -3005,207 +3005,6 @@ with gr.Blocks(title="AI Image Lab") as demo:
     with gr.Tabs():
         with gr.Tab("⭐ 常用"):
             with gr.Tabs():
-                with gr.Tab("🎬 圖片→影片（本機）"):
-                    gr.Markdown(
-                        "兩個區塊：**① 生成圖片**（文字 → 首幀圖，Z-Image 或 Qwen-Image 2.1）、**② 生成影片**"
-                        "（首幀 → 5 秒帶配音的 MiniMax H3 影片）。都跑在這台顯示卡上，不花 Colab 運算單元。"
-                        "①生好按「➡️ 用這張當首幀」就會帶到②；也可以直接在②上傳自己的圖。\n\n"
-                        "**要先知道**：圖片 Z-Image 約 30 秒、Qwen 約 2 分鐘；影片本機 5 秒約 8～10 分鐘，顯存幾乎滿"
-                        "（約 15.7／16 GB），RAM 會用到分頁檔、SSD 會接近 100%。一次只做一件事，聊天模型會被卸載。"
-                        "超過 5 秒本機沒量過，所以固定 5 秒。所有描述都先過跟 Colab 版一樣的內容過濾，有禁字就拒絕。"
-                    )
-                    with gr.Accordion("📁 輸出位置（圖片、影片、成片存在哪）", open=True):
-                        with gr.Row(equal_height=True):
-                            out_dir_box = gr.Textbox(
-                                value=od.current(), label="輸出資料夾（完整路徑）", scale=6,
-                                placeholder="例如 D:\\Videos\\H3　（要回到預設請按「恢復預設」）")  # fmt: skip
-                            out_apply_btn = gr.Button("套用", variant="primary", scale=1, min_width=80)
-                            out_reset_btn = gr.Button("↩ 恢復預設", scale=1, min_width=110)
-                            out_open_btn = gr.Button("📂 開啟", scale=1, min_width=80)
-                        out_dir_info = gr.Markdown(_output_dir_note(), elem_classes="desk-hint")
-                    gr.Markdown("## ① 生成圖片")
-                    with gr.Row():
-                        with gr.Column():
-                            still_prompt = gr.Textbox(
-                                label="圖片描述（中文或英文都行，中文會先自動翻成英文；人物要是成年人）", lines=4,
-                                placeholder="例如：a young adult Taiwanese woman in her mid-twenties wearing a cream apron, "
-                                            "laughing in a home kitchen, steam rising from a pot")
-                            with gr.Row():
-                                still_model = gr.Radio(
-                                    [v["label"] for v in H3_STILL_MODELS.values()],
-                                    value=next(iter(H3_STILL_MODELS.values()))["label"], label="圖片模型")
-                                still_seed = gr.Number(value=8201, label="Seed", precision=0)
-                            still_negative = gr.Textbox(
-                                label="負面詞（選填，中文英文都行；加在系統固定的安全負面詞後面，固定的那些拿不掉）", lines=2,
-                                placeholder="例如：模糊, 多餘的手指, 文字, 浮水印")
-                            still_people = gr.Radio(
-                                [v[0] for v in H3_PEOPLE.values()], value=H3_PEOPLE[1][0],
-                                label="畫面人數（都是成年人；2 人以上描述裡也可以自己寫誰在做什麼）")
-                            still_btn = gr.Button("生成圖片", variant="primary")
-                        with gr.Column():
-                            still_output = gr.Image(label="圖片結果", type="filepath", interactive=False)
-                            still_info = gr.Markdown()
-                            still_use_btn = gr.Button("➡️ 用這張當首幀（帶到下面的影片區塊）")
-                    still_log = gr.Textbox(label="執行過程（即時更新）", lines=10, max_lines=18, autoscroll=True, interactive=False)
-
-                    gr.Markdown("## ② 生成影片")
-                    with gr.Row():
-                        with gr.Column():
-                            h3_image = gr.Image(label="首幀（①帶過來的，或自己上傳／拖進來的圖）", type="filepath")
-                            # Right under the picture: a picture uploaded here (not made by ①) needs the owner's declaration once.
-                            h3_attest = gr.Checkbox(value=False, label=H3_ATTEST_LABEL)
-                            with gr.Row():
-                                h3_gender = gr.Radio(["女", "男", "一男一女"], value="女", label="人物（一男一女：女 S1、男 S2 都在畫面裡）")
-                                h3_seed = gr.Number(value=8201, label="Seed", precision=0)
-                            h3_idea_box = gr.Textbox(label="中文情境（做什麼）", lines=2,
-                                                     placeholder="例如：她笑著指向冒煙的鍋子")
-                            h3_line = gr.Textbox(label="台詞（原樣放進影片，20 字內；一男一女時是女生說的）", placeholder="例如：快！關小火！")
-                            h3_others = gr.Checkbox(
-                                value=False, label="畫面裡可以有其他成年人（只有主角說話；背景人物容易變形，先試一次看看）")
-                            h3_line2 = gr.Textbox(label="男生的回答（選填，只有「一男一女」才用；兩個人同時說話的配音沒有驗證過）")
-                            h3_write_btn = gr.Button("✍️ 用 Qwen 寫描述")
-                            h3_desc = gr.Textbox(
-                                label="影片描述（英文；改成中文也行，會先自動翻譯；台詞要放在 <d>[Chinese] …</d> 裡，不會被翻）", lines=7)
-                            h3_sound = gr.Textbox(label="環境聲（選填，中文英文都行）", placeholder="例如：Home kitchen: a soft sizzle ...")
-                            h3_static = gr.Checkbox(value=False, label="人物與背景保持靜止（貓、蒸氣、背景最容易變形時勾）")
-                            h3_btn = gr.Button("生成影片（本機 H3）", variant="primary")
-                        with gr.Column():
-                            h3_output = gr.Video(label="影片結果")
-                            h3_info = gr.Markdown()
-                    h3_log = gr.Textbox(label="執行過程（即時更新）", lines=10, max_lines=18, autoscroll=True, interactive=False)
-
-                    with gr.Accordion("📈 執行指標（折線圖：看溫度、顯存、RAM、分頁檔，找出慢在哪）", open=True):
-                        with gr.Row(equal_height=True):
-                            metrics_pick = gr.Dropdown(choices=_metrics_choices(), label="選一次執行（預設最新的一次）", scale=6)
-                            metrics_refresh_btn = gr.Button("🔄 重新整理", scale=1, min_width=110)
-                        metrics_notes = gr.Markdown()
-                        metrics_chart = gr.HTML()
-                    still_btn.click(
-                        generate_h3_still_ui,
-                        inputs=[still_prompt, still_model, still_seed, still_people, still_negative],
-                        outputs=[still_output, still_info, still_prompt, still_log],
-                        concurrency_id="gpu",
-                    ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # also after a failure
-                    still_use_btn.click(use_still_as_first_frame, inputs=still_output, outputs=[h3_image, h3_attest])
-                    h3_write_btn.click(
-                        write_h3_description_ui,
-                        inputs=[h3_idea_box, h3_line, h3_gender, h3_line2, h3_others],
-                        outputs=[h3_desc, h3_log],
-                        concurrency_id="gpu",  # the local Qwen takes ~6.7 GB of the card while it answers
-                    )
-                    _h3_run = h3_btn.click(
-                        generate_h3_local_ui,
-                        inputs=[h3_image, h3_desc, h3_sound, h3_static, h3_seed, h3_attest],
-                        outputs=[h3_output, h3_info, h3_desc, h3_log],
-                        concurrency_id="gpu",
-                    )
-                    _metrics_out = [metrics_pick, metrics_chart, metrics_notes]
-                    metrics_refresh_btn.click(metrics_refresh, inputs=None, outputs=_metrics_out)
-                    metrics_pick.input(metrics_show, inputs=metrics_pick, outputs=[metrics_chart, metrics_notes])
-
-                with gr.Tab("🎯 圖片選擇生圖"):
-                    gr.Markdown(
-                        "**點圖就好，不用自己想 prompt。**選人物、姿勢、場景各一張，系統會依照你選的 checkpoint "
-                        "組出它聽得懂的敘述——Pony 系自動加品質標籤、SD1.5 自動加性別權重，"
-                        "而且在 SDXL/Pony 上姿勢是走 ControlNet 骨架、臉是走 FaceID，不是只用文字講。\n\n"
-                        "Z-Image 跟 SD1.5 沒有這兩個功能，選到那些 checkpoint 時姿勢和臉會**自動改成文字描述**，"
-                        "下方會明講哪些被降級了。送出的完整 prompt 會即時顯示在預覽欄，不用猜。"
-                    )
-                    pick_char_state = gr.State(None)
-                    pick_pose_state = gr.State(None)
-                    pick_scene_state = gr.State(None)
-                    with gr.Row():
-                        with gr.Column(scale=3):
-                            with gr.Row():
-                                gr.Markdown("### 1. 人物")
-                                pick_char_clear = gr.Button("清除人物", size="sm", scale=0)
-                            pick_char_gallery = gr.Gallery(
-                                value=_gallery_value(picker_characters()), columns=5, height=250,
-                                allow_preview=False, object_fit="cover", show_label=False, buttons=[],
-                            )
-                            _picker_skipped = [t for t in sorted(gc.CHARACTERS) if not gc.picker_anchor_path(t)]
-                            if _picker_skipped:
-                                gr.Markdown(
-                                    f"（{'、'.join(_picker_skipped)} 還沒有 anchor 圖，先不列在這裡——"
-                                    "用 `generate_character.py anchors` 產生後就會自動出現）"
-                                )
-                            with gr.Row():
-                                gr.Markdown("### 2. 姿勢")
-                                pick_pose_clear = gr.Button("清除姿勢", size="sm", scale=0)
-                            pick_pose_gallery = gr.Gallery(
-                                value=_gallery_value(picker_pose_items()), columns=6, height=300,
-                                allow_preview=False, object_fit="contain", show_label=False, buttons=[],
-                            )
-                            with gr.Row():
-                                gr.Markdown("### 3. 場景")
-                                pick_scene_clear = gr.Button("清除場景", size="sm", scale=0)
-                            pick_scene_gallery = gr.Gallery(
-                                value=_gallery_value(picker_scene_items("safe")), columns=5, height=250,
-                                allow_preview=False, object_fit="cover", show_label=False, buttons=[],
-                            )
-                        with gr.Column(scale=2):
-                            pick_checkpoint = gr.Dropdown(
-                                CHECKPOINT_CHOICES, value=CHECKPOINT_DEFAULT, label="Checkpoint 模型",
-                            )
-                            pick_tier = gr.Radio(
-                                ["safe", "suggestive"], value="safe",
-                                label="內容分級（suggestive 會多出海灘/泳池等場景；露骨內容依然封鎖）",
-                            )
-                            # Distinct from every other tab's default (9000: 自訂生圖/GIF; 6001: AnimateDiff/SVD) -
-                            # measured 2026-09-12: two GUI sessions both defaulting to 9000 submitted around the
-                            # same time and one clobbered gui_seed9000.png before the other's client read it back,
-                            # so a tab's own client displayed a completely different generation as its result.
-                            # Different defaults across tabs reduce how often that collision fires; it doesn't
-                            # eliminate it (nothing stops someone typing 9000 here too, or two picker tabs racing
-                            # each other), since output filenames are seed-keyed rather than job-id-keyed.
-                            pick_seed = gr.Number(value=4001, label="Seed", precision=0)
-                            pick_extra = gr.Textbox(
-                                label="補充描述（選填，中文也可以，送出前會自動翻成英文）", lines=2,
-                                placeholder="例如：手上拿著紙杯、戴著耳機",
-                            )
-                            pick_preview = gr.Textbox(
-                                label="實際送出的 prompt（唯讀，含這個 checkpoint 需要的標籤）",
-                                lines=6, interactive=False,
-                            )
-                            pick_notice = gr.Markdown("選一個場景或姿勢（或填補充描述）就會在這裡看到實際送出的 prompt。")
-                            pick_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
-                            pick_btn = gr.Button("生成", variant="primary")
-                            pick_output = gr.Image(label="結果")
-
-                    _preview_inputs = [pick_char_state, pick_pose_state, pick_scene_state,
-                                       pick_checkpoint, pick_tier, pick_extra]
-                    _preview_outputs = [pick_preview, pick_notice]
-                    pick_char_gallery.select(select_picker_character, inputs=None, outputs=pick_char_state).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_pose_gallery.select(select_picker_pose, inputs=None, outputs=pick_pose_state).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_scene_gallery.select(select_picker_scene, inputs=[pick_tier], outputs=pick_scene_state).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_char_clear.click(
-                        lambda: (None, gr.update(selected_index=None)), inputs=None,
-                        outputs=[pick_char_state, pick_char_gallery]).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_pose_clear.click(
-                        lambda: (None, gr.update(selected_index=None)), inputs=None,
-                        outputs=[pick_pose_state, pick_pose_gallery]).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_scene_clear.click(
-                        lambda: (None, gr.update(selected_index=None)), inputs=None,
-                        outputs=[pick_scene_state, pick_scene_gallery]).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_tier.change(
-                        refresh_picker_scenes, inputs=pick_tier, outputs=[pick_scene_gallery, pick_scene_state]).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_checkpoint.change(update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_extra.change(update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_btn.click(
-                        generate_from_picker,
-                        inputs=[pick_char_state, pick_pose_state, pick_scene_state, pick_checkpoint,
-                                pick_tier, pick_seed, pick_extra, pick_force_local],
-                        outputs=pick_output,
-                        concurrency_id="gpu",
-                    )
-
                 with gr.Tab("🧩 Pony × Z-Image 整合"):
                     gr.Markdown(
                         "**分工**：Realistic Pony 決定「長什麼樣」——人是誰（Anchor 鎖臉）、姿勢、構圖；"
@@ -3643,13 +3442,6 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 desk_transition, desk_image_secs, desk_trim_in, desk_trim_out, desk_preview]  # fmt: skip
                     desk_in = [desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
                                cut_end_secs, cut_music]  # fmt: skip
-                    _out_view = [out_dir_box, out_dir_info, desk_library_gallery, desk_media, desk_overlay_pick,
-                                 desk_sfx_pick, desk_import_info]  # fmt: skip
-                    out_apply_btn.click(output_dir_apply, inputs=out_dir_box, outputs=_out_view)
-                    out_dir_box.submit(output_dir_apply, inputs=out_dir_box, outputs=_out_view)
-                    out_reset_btn.click(output_dir_reset, inputs=None, outputs=_out_view)
-                    out_open_btn.click(output_dir_open, inputs=None, outputs=out_dir_info)
-                    demo.load(output_dir_show, inputs=None, outputs=[out_dir_box, out_dir_info])  # F5 shows the saved setting
                     desk_refresh_btn.click(desk_library_refresh, inputs=None,
                                            outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick])  # fmt: skip
                     _desk_page_out = [desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick, desk_page]
@@ -3765,15 +3557,226 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     ).then(desk_view, inputs=desk_in, outputs=desk_out)  # fmt: skip
                     desk_tab.select(desk_library_refresh, inputs=None,  # the drive is read when the tab is opened, not on page load
                                     outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick])  # fmt: skip
-                    _pz_video_run.then(desk_library_refresh, inputs=None,
-                                       outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick]
-                    ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # fmt: skip
-                    _h3_run.then(desk_library_refresh, inputs=None,
-                                 outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick]
-                    ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # fmt: skip
 
         with gr.Tab("🧰 其他分類"):
             with gr.Tabs():
+                with gr.Tab("🎬 圖片→影片（本機）"):
+                    gr.Markdown(
+                        "兩個區塊：**① 生成圖片**（文字 → 首幀圖，Z-Image 或 Qwen-Image 2.1）、**② 生成影片**"
+                        "（首幀 → 5 秒帶配音的 MiniMax H3 影片）。都跑在這台顯示卡上，不花 Colab 運算單元。"
+                        "①生好按「➡️ 用這張當首幀」就會帶到②；也可以直接在②上傳自己的圖。\n\n"
+                        "**要先知道**：圖片 Z-Image 約 30 秒、Qwen 約 2 分鐘；影片本機 5 秒約 8～10 分鐘，顯存幾乎滿"
+                        "（約 15.7／16 GB），RAM 會用到分頁檔、SSD 會接近 100%。一次只做一件事，聊天模型會被卸載。"
+                        "超過 5 秒本機沒量過，所以固定 5 秒。所有描述都先過跟 Colab 版一樣的內容過濾，有禁字就拒絕。"
+                    )
+                    with gr.Accordion("📁 輸出位置（圖片、影片、成片存在哪）", open=True):
+                        with gr.Row(equal_height=True):
+                            out_dir_box = gr.Textbox(
+                                value=od.current(), label="輸出資料夾（完整路徑）", scale=6,
+                                placeholder="例如 D:\\Videos\\H3　（要回到預設請按「恢復預設」）")  # fmt: skip
+                            out_apply_btn = gr.Button("套用", variant="primary", scale=1, min_width=80)
+                            out_reset_btn = gr.Button("↩ 恢復預設", scale=1, min_width=110)
+                            out_open_btn = gr.Button("📂 開啟", scale=1, min_width=80)
+                        out_dir_info = gr.Markdown(_output_dir_note(), elem_classes="desk-hint")
+                    gr.Markdown("## ① 生成圖片")
+                    with gr.Row():
+                        with gr.Column():
+                            still_prompt = gr.Textbox(
+                                label="圖片描述（中文或英文都行，中文會先自動翻成英文；人物要是成年人）", lines=4,
+                                placeholder="例如：a young adult Taiwanese woman in her mid-twenties wearing a cream apron, "
+                                            "laughing in a home kitchen, steam rising from a pot")
+                            with gr.Row():
+                                still_model = gr.Radio(
+                                    [v["label"] for v in H3_STILL_MODELS.values()],
+                                    value=next(iter(H3_STILL_MODELS.values()))["label"], label="圖片模型")
+                                still_seed = gr.Number(value=8201, label="Seed", precision=0)
+                            still_negative = gr.Textbox(
+                                label="負面詞（選填，中文英文都行；加在系統固定的安全負面詞後面，固定的那些拿不掉）", lines=2,
+                                placeholder="例如：模糊, 多餘的手指, 文字, 浮水印")
+                            still_people = gr.Radio(
+                                [v[0] for v in H3_PEOPLE.values()], value=H3_PEOPLE[1][0],
+                                label="畫面人數（都是成年人；2 人以上描述裡也可以自己寫誰在做什麼）")
+                            still_btn = gr.Button("生成圖片", variant="primary")
+                        with gr.Column():
+                            still_output = gr.Image(label="圖片結果", type="filepath", interactive=False)
+                            still_info = gr.Markdown()
+                            still_use_btn = gr.Button("➡️ 用這張當首幀（帶到下面的影片區塊）")
+                    still_log = gr.Textbox(label="執行過程（即時更新）", lines=10, max_lines=18, autoscroll=True, interactive=False)
+
+                    gr.Markdown("## ② 生成影片")
+                    with gr.Row():
+                        with gr.Column():
+                            h3_image = gr.Image(label="首幀（①帶過來的，或自己上傳／拖進來的圖）", type="filepath")
+                            # Right under the picture: a picture uploaded here (not made by ①) needs the owner's declaration once.
+                            h3_attest = gr.Checkbox(value=False, label=H3_ATTEST_LABEL)
+                            with gr.Row():
+                                h3_gender = gr.Radio(["女", "男", "一男一女"], value="女", label="人物（一男一女：女 S1、男 S2 都在畫面裡）")
+                                h3_seed = gr.Number(value=8201, label="Seed", precision=0)
+                            h3_idea_box = gr.Textbox(label="中文情境（做什麼）", lines=2,
+                                                     placeholder="例如：她笑著指向冒煙的鍋子")
+                            h3_line = gr.Textbox(label="台詞（原樣放進影片，20 字內；一男一女時是女生說的）", placeholder="例如：快！關小火！")
+                            h3_others = gr.Checkbox(
+                                value=False, label="畫面裡可以有其他成年人（只有主角說話；背景人物容易變形，先試一次看看）")
+                            h3_line2 = gr.Textbox(label="男生的回答（選填，只有「一男一女」才用；兩個人同時說話的配音沒有驗證過）")
+                            h3_write_btn = gr.Button("✍️ 用 Qwen 寫描述")
+                            h3_desc = gr.Textbox(
+                                label="影片描述（英文；改成中文也行，會先自動翻譯；台詞要放在 <d>[Chinese] …</d> 裡，不會被翻）", lines=7)
+                            h3_sound = gr.Textbox(label="環境聲（選填，中文英文都行）", placeholder="例如：Home kitchen: a soft sizzle ...")
+                            h3_static = gr.Checkbox(value=False, label="人物與背景保持靜止（貓、蒸氣、背景最容易變形時勾）")
+                            h3_btn = gr.Button("生成影片（本機 H3）", variant="primary")
+                        with gr.Column():
+                            h3_output = gr.Video(label="影片結果")
+                            h3_info = gr.Markdown()
+                    h3_log = gr.Textbox(label="執行過程（即時更新）", lines=10, max_lines=18, autoscroll=True, interactive=False)
+
+                    with gr.Accordion("📈 執行指標（折線圖：看溫度、顯存、RAM、分頁檔，找出慢在哪）", open=True):
+                        with gr.Row(equal_height=True):
+                            metrics_pick = gr.Dropdown(choices=_metrics_choices(), label="選一次執行（預設最新的一次）", scale=6)
+                            metrics_refresh_btn = gr.Button("🔄 重新整理", scale=1, min_width=110)
+                        metrics_notes = gr.Markdown()
+                        metrics_chart = gr.HTML()
+                    still_btn.click(
+                        generate_h3_still_ui,
+                        inputs=[still_prompt, still_model, still_seed, still_people, still_negative],
+                        outputs=[still_output, still_info, still_prompt, still_log],
+                        concurrency_id="gpu",
+                    ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # also after a failure
+                    still_use_btn.click(use_still_as_first_frame, inputs=still_output, outputs=[h3_image, h3_attest])
+                    h3_write_btn.click(
+                        write_h3_description_ui,
+                        inputs=[h3_idea_box, h3_line, h3_gender, h3_line2, h3_others],
+                        outputs=[h3_desc, h3_log],
+                        concurrency_id="gpu",  # the local Qwen takes ~6.7 GB of the card while it answers
+                    )
+                    _h3_run = h3_btn.click(
+                        generate_h3_local_ui,
+                        inputs=[h3_image, h3_desc, h3_sound, h3_static, h3_seed, h3_attest],
+                        outputs=[h3_output, h3_info, h3_desc, h3_log],
+                        concurrency_id="gpu",
+                    )
+                    _metrics_out = [metrics_pick, metrics_chart, metrics_notes]
+                    metrics_refresh_btn.click(metrics_refresh, inputs=None, outputs=_metrics_out)
+                    metrics_pick.input(metrics_show, inputs=metrics_pick, outputs=[metrics_chart, metrics_notes])
+
+                # Wiring that connects this tab's output folder / run chart / finished videos to the director desk's media
+                # bin. It lives here, after the tab it uses, because a component must exist before an event refers to it.
+                _out_view = [out_dir_box, out_dir_info, desk_library_gallery, desk_media, desk_overlay_pick,
+                             desk_sfx_pick, desk_import_info]  # fmt: skip
+                out_apply_btn.click(output_dir_apply, inputs=out_dir_box, outputs=_out_view)
+                out_dir_box.submit(output_dir_apply, inputs=out_dir_box, outputs=_out_view)
+                out_reset_btn.click(output_dir_reset, inputs=None, outputs=_out_view)
+                out_open_btn.click(output_dir_open, inputs=None, outputs=out_dir_info)
+                demo.load(output_dir_show, inputs=None, outputs=[out_dir_box, out_dir_info])  # F5 shows the saved setting
+                _pz_video_run.then(desk_library_refresh, inputs=None,
+                                   outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick]
+                ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # fmt: skip
+                _h3_run.then(desk_library_refresh, inputs=None,
+                             outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick]
+                ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # fmt: skip
+
+                with gr.Tab("🎯 圖片選擇生圖"):
+                    gr.Markdown(
+                        "**點圖就好，不用自己想 prompt。**選人物、姿勢、場景各一張，系統會依照你選的 checkpoint "
+                        "組出它聽得懂的敘述——Pony 系自動加品質標籤、SD1.5 自動加性別權重，"
+                        "而且在 SDXL/Pony 上姿勢是走 ControlNet 骨架、臉是走 FaceID，不是只用文字講。\n\n"
+                        "Z-Image 跟 SD1.5 沒有這兩個功能，選到那些 checkpoint 時姿勢和臉會**自動改成文字描述**，"
+                        "下方會明講哪些被降級了。送出的完整 prompt 會即時顯示在預覽欄，不用猜。"
+                    )
+                    pick_char_state = gr.State(None)
+                    pick_pose_state = gr.State(None)
+                    pick_scene_state = gr.State(None)
+                    with gr.Row():
+                        with gr.Column(scale=3):
+                            with gr.Row():
+                                gr.Markdown("### 1. 人物")
+                                pick_char_clear = gr.Button("清除人物", size="sm", scale=0)
+                            pick_char_gallery = gr.Gallery(
+                                value=_gallery_value(picker_characters()), columns=5, height=250,
+                                allow_preview=False, object_fit="cover", show_label=False, buttons=[],
+                            )
+                            _picker_skipped = [t for t in sorted(gc.CHARACTERS) if not gc.picker_anchor_path(t)]
+                            if _picker_skipped:
+                                gr.Markdown(
+                                    f"（{'、'.join(_picker_skipped)} 還沒有 anchor 圖，先不列在這裡——"
+                                    "用 `generate_character.py anchors` 產生後就會自動出現）"
+                                )
+                            with gr.Row():
+                                gr.Markdown("### 2. 姿勢")
+                                pick_pose_clear = gr.Button("清除姿勢", size="sm", scale=0)
+                            pick_pose_gallery = gr.Gallery(
+                                value=_gallery_value(picker_pose_items()), columns=6, height=300,
+                                allow_preview=False, object_fit="contain", show_label=False, buttons=[],
+                            )
+                            with gr.Row():
+                                gr.Markdown("### 3. 場景")
+                                pick_scene_clear = gr.Button("清除場景", size="sm", scale=0)
+                            pick_scene_gallery = gr.Gallery(
+                                value=_gallery_value(picker_scene_items("safe")), columns=5, height=250,
+                                allow_preview=False, object_fit="cover", show_label=False, buttons=[],
+                            )
+                        with gr.Column(scale=2):
+                            pick_checkpoint = gr.Dropdown(
+                                CHECKPOINT_CHOICES, value=CHECKPOINT_DEFAULT, label="Checkpoint 模型",
+                            )
+                            pick_tier = gr.Radio(
+                                ["safe", "suggestive"], value="safe",
+                                label="內容分級（suggestive 會多出海灘/泳池等場景；露骨內容依然封鎖）",
+                            )
+                            # Distinct from every other tab's default (9000: 自訂生圖/GIF; 6001: AnimateDiff/SVD) -
+                            # measured 2026-09-12: two GUI sessions both defaulting to 9000 submitted around the
+                            # same time and one clobbered gui_seed9000.png before the other's client read it back,
+                            # so a tab's own client displayed a completely different generation as its result.
+                            # Different defaults across tabs reduce how often that collision fires; it doesn't
+                            # eliminate it (nothing stops someone typing 9000 here too, or two picker tabs racing
+                            # each other), since output filenames are seed-keyed rather than job-id-keyed.
+                            pick_seed = gr.Number(value=4001, label="Seed", precision=0)
+                            pick_extra = gr.Textbox(
+                                label="補充描述（選填，中文也可以，送出前會自動翻成英文）", lines=2,
+                                placeholder="例如：手上拿著紙杯、戴著耳機",
+                            )
+                            pick_preview = gr.Textbox(
+                                label="實際送出的 prompt（唯讀，含這個 checkpoint 需要的標籤）",
+                                lines=6, interactive=False,
+                            )
+                            pick_notice = gr.Markdown("選一個場景或姿勢（或填補充描述）就會在這裡看到實際送出的 prompt。")
+                            pick_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
+                            pick_btn = gr.Button("生成", variant="primary")
+                            pick_output = gr.Image(label="結果")
+
+                    _preview_inputs = [pick_char_state, pick_pose_state, pick_scene_state,
+                                       pick_checkpoint, pick_tier, pick_extra]
+                    _preview_outputs = [pick_preview, pick_notice]
+                    pick_char_gallery.select(select_picker_character, inputs=None, outputs=pick_char_state).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_pose_gallery.select(select_picker_pose, inputs=None, outputs=pick_pose_state).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_scene_gallery.select(select_picker_scene, inputs=[pick_tier], outputs=pick_scene_state).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_char_clear.click(
+                        lambda: (None, gr.update(selected_index=None)), inputs=None,
+                        outputs=[pick_char_state, pick_char_gallery]).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_pose_clear.click(
+                        lambda: (None, gr.update(selected_index=None)), inputs=None,
+                        outputs=[pick_pose_state, pick_pose_gallery]).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_scene_clear.click(
+                        lambda: (None, gr.update(selected_index=None)), inputs=None,
+                        outputs=[pick_scene_state, pick_scene_gallery]).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_tier.change(
+                        refresh_picker_scenes, inputs=pick_tier, outputs=[pick_scene_gallery, pick_scene_state]).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_checkpoint.change(update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_extra.change(update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_btn.click(
+                        generate_from_picker,
+                        inputs=[pick_char_state, pick_pose_state, pick_scene_state, pick_checkpoint,
+                                pick_tier, pick_seed, pick_extra, pick_force_local],
+                        outputs=pick_output,
+                        concurrency_id="gpu",
+                    )
+
                 with gr.Tab("🖼️ 自訂生圖"):
                     with gr.Row():
                         with gr.Column():

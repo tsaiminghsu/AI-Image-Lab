@@ -1038,6 +1038,8 @@ powershell -ExecutionPolicy Bypass -File D:\AI-Image-Lab\training\stop_comfyui.p
 
 ### 「🎬 圖片→影片（本機）」分頁與「🎬 導演台」分頁
 
+（「🎬 圖片→影片（本機）」和「🎯 圖片選擇生圖」在「🧰 其他分類」的最前面；「🎬 導演台」在「⭐ 常用」。）
+
 全部在這台顯示卡上跑（`training/h3_local.py`、`training/director.py`），不花 Colab 運算單元。三個區塊：
 
 - **① 生成圖片**：文字（中文會先自動翻成英文）→ 720×1280 首幀，Z-Image（可商用，約 30 秒）或 Qwen-Image 2.1（非商用，只做內部測試，約 2 分鐘），可選畫面人數與自己的負面詞。
@@ -1183,7 +1185,7 @@ powershell -ExecutionPolicy Bypass -File D:\AI-Image-Lab\training\stop_comfyui.p
 
 #### 圖片選擇生圖（點縮圖組 prompt，不用自己打字）
 
-- 分頁「🎯 圖片選擇生圖」：人物、姿勢、場景三個縮圖庫各點一張，系統依照你選的
+- 分頁「🧰 其他分類」→「🎯 圖片選擇生圖」：人物、姿勢、場景三個縮圖庫各點一張，系統依照你選的
   checkpoint 組出它聽得懂的敘述，送出的完整 prompt 會即時顯示在右邊的預覽欄
 - **每個模型的敘述方式不一樣，這個分頁替你處理掉**：Pony 系自動加
   `score_9, score_8_up, score_7_up` 品質標籤、SD1.5 自動把性別加權重（見「男性角色被
