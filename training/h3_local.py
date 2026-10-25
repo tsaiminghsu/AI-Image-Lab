@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -88,6 +89,65 @@ AUDIO_VAE = "minimax_h3_audio_vae_fp32.safetensors"
 SAFE_SECONDS = 5.0  # the only length measured on this card
 DEFAULT_SIZE = (576, 1024)
 DEFAULT_MEGAPIXELS = 0.59
+SIZE_STEP = 32  # the video model works in multiples of 32 (the same step ImageScaleToTotalPixels is given)
+SIZE_RANGE = (256, 2048)
+MAX_ASPECT_MISMATCH = 0.1  # an explicit size this far from the picture's shape stretches the first frame
+
+
+def auto_size(img_w, img_h, megapixels=DEFAULT_MEGAPIXELS):
+    """The video size for a first frame: multiples of 32 that follow the picture's own shape as closely as possible and
+    stay inside the pixel budget (this card is already at ~15.7 of 16.3 GB at 0.59 MP, so a square is 768x768, not bigger).
+    A fixed portrait size used to be applied to every picture, which stretched squares and landscapes into tall frames."""
+    budget, aspect = megapixels * 1_000_000, img_w / img_h
+    lo, hi = SIZE_RANGE
+    best = None
+    for w in range(lo, hi + 1, SIZE_STEP):
+        h = round(w / aspect / SIZE_STEP) * SIZE_STEP
+        if not lo <= h <= hi or w * h > budget:
+            continue
+        key = (round(abs((w / h) / aspect - 1) * 50), -w * h)  # shapes within 2% count as equal: then the larger picture
+        if best is None or key < best[0]:
+            best = (key, (w, h))
+    return best[1] if best else DEFAULT_SIZE
+
+
+def _header_size(path):
+    """(width, height) read straight from a PNG or JPEG header; None for anything else or a damaged file."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(32)
+            if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+                return struct.unpack(">II", head[16:24])
+            if head[:2] != b"\xff\xd8":
+                return None
+            f.seek(2)
+            while True:
+                marker = f.read(2)
+                if len(marker) < 2 or marker[0] != 0xFF:
+                    return None
+                kind = marker[1]
+                if kind == 0xD8 or kind == 0x01 or 0xD0 <= kind <= 0xD7:  # markers without a length
+                    continue
+                (length,) = struct.unpack(">H", f.read(2))
+                if 0xC0 <= kind <= 0xCF and kind not in (0xC4, 0xC8, 0xCC):  # a start-of-frame marker
+                    _, height, width = struct.unpack(">BHH", f.read(5))
+                    return width, height
+                f.seek(length - 2, 1)
+    except (OSError, struct.error):
+        return None
+
+
+def _image_size(path):
+    """(width, height) of the first frame (Pillow when it is installed, else the PNG / JPEG header), None if unreadable."""
+    try:
+        from PIL import Image
+
+        with Image.open(path) as im:
+            return im.size
+    except Exception:  # noqa: BLE001 - no Pillow, or a file it cannot open: the header may still say
+        return _header_size(path)
+
+
 MIN_FREE_VRAM_MIB = 14000  # the run peaks at ~15.7 GB of 16.3 GB; anything else holding the card makes it fail
 POLL_SECONDS = 3
 TIMEOUT_SECONDS = 2400
@@ -438,8 +498,8 @@ def generate(
     static=False,
     seconds=SAFE_SECONDS,
     seed=None,
-    width=DEFAULT_SIZE[0],
-    height=DEFAULT_SIZE[1],
+    width=None,
+    height=None,
     megapixels=DEFAULT_MEGAPIXELS,
     tag=None,
     out_dir=None,
@@ -466,7 +526,17 @@ def generate(
     if not os.path.isfile(image):
         raise gc.UsageError(f"找不到首幀：{image}")
     frames = check_seconds(seconds, allow_long)
-    log(f"首幀：{os.path.basename(image)}｜{seconds:g} 秒 = {frames} 幀｜{width}×{height}")
+    shape = _image_size(image)
+    if width is None or height is None:  # the size follows the first frame unless it was asked for
+        width, height = auto_size(*shape, megapixels) if shape else DEFAULT_SIZE
+        how = f"依首幀 {shape[0]}×{shape[1]} 的比例" if shape else "讀不到圖片尺寸，用預設"
+    else:
+        how = "指定"
+        if shape and abs((width / height) / (shape[0] / shape[1]) - 1) > MAX_ASPECT_MISMATCH:
+            log(f"⚠ 指定的 {width}×{height} 和首幀 {shape[0]}×{shape[1]} 的比例差很多，首幀會被拉伸；不指定寬高就會自動配合首幀")
+    log(f"首幀：{os.path.basename(image)}｜{seconds:g} 秒 = {frames} 幀｜影片 {width}×{height}（{how}）")
+    if shape and how.startswith("依首幀") and abs((width / height) / (shape[0] / shape[1]) - 1) > MAX_ASPECT_MISMATCH:
+        log("⚠ 這張圖的長寬比太極端，沒有合適的尺寸，首幀會被拉伸；建議先裁成接近 9:16、1:1 或 16:9")
     content_gate.check(description, soundscape)  # explicit / minor wording: refused before anything else, no bypass
     original_description = description
     for text in (description, soundscape):
@@ -777,8 +847,8 @@ def main(argv=None):
     p.add_argument("--seconds", type=float, default=SAFE_SECONDS)
     p.add_argument("--allow-long", action="store_true", help="allow more than 5 s (not measured on this card)")
     p.add_argument("--seed", type=int)
-    p.add_argument("--width", type=int, default=DEFAULT_SIZE[0])
-    p.add_argument("--height", type=int, default=DEFAULT_SIZE[1])
+    p.add_argument("--width", type=int, default=None, help="default: follows the first frame's shape")
+    p.add_argument("--height", type=int, default=None, help="default: follows the first frame's shape")
     p.add_argument("--megapixels", type=float, default=DEFAULT_MEGAPIXELS)
     p.add_argument("--tag")
     p.add_argument("--out-dir", default=None, help="default: the folder set in the GUI (outputs/h3_local unless changed)")
