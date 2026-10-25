@@ -1144,7 +1144,11 @@ def face_swap_run(target, target_origin, source_mode, character, anchor, upload,
         shutil.move(raw, final)
         refined = True
     score = result["similarity"]
-    verdict = "" if score is None else f"｜和來源臉的相似度 **{score}**（同一個人通常 ≥ 0.5）"
+    if refined:  # the repaint changes the face a little: say what the shown picture scores, not the swap before it
+        after = face_swap.similarity_between(final, source)
+        verdict = "" if after is None else f"｜和來源臉的相似度 換臉後 **{score}** → 重畫後 **{after}**（同一個人通常 ≥ 0.5）"
+    else:
+        verdict = "" if score is None else f"｜和來源臉的相似度 **{score}**（同一個人通常 ≥ 0.5）"
     note = f"✔ 換了 {result['faces_swapped']} 張臉（圖裡共 {result['faces_in_target']} 張）{verdict}\n\n檔案：`{final}`"
     if refined:
         note += f"\n\n已用 Z-Image 以 {float(refine_denoise):g} 的強度重畫過；換臉原圖：`{result['output']}`"

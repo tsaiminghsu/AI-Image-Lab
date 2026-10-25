@@ -184,6 +184,16 @@ def _similarity(a, b):
     return dot / norm
 
 
+def similarity_between(picture, source, *, analyser=None, read=_read_bgr):
+    """Cosine similarity between the largest face of `picture` and the largest face of `source` (None when either has
+    no face). Used after a repaint, which changes the face a little: the number must describe the picture that is shown."""
+    analyser = analyser or _default_analyser()
+    a, b = _faces(analyser, read(picture)), _faces(analyser, read(source))
+    if not a or not b:
+        return None
+    return round(_similarity(max(a, key=_area).normed_embedding, max(b, key=_area).normed_embedding), 3)
+
+
 def swap(
     target,
     source,

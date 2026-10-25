@@ -117,6 +117,19 @@ def test_a_gallery_picture_copied_to_gradios_cache_is_trusted_only_while_the_byt
     assert fs.original_if_same(None, origin) is None
 
 
+def test_the_similarity_of_a_finished_picture_is_measured_on_that_picture():
+    faces = {
+        "shown": [face(0, 0, 50, 50, emb=(0.6, 0.8)), face(100, 0, 120, 20, emb=(0.0, 1.0))],  # the larger face counts
+        "source": [face(0, 0, 40, 40, emb=(1.0, 0.0))],
+        "empty": [],
+    }
+    analyser = Analyser(faces)
+    read = lambda path: Img(path)  # noqa: E731
+    assert fs.similarity_between("shown", "source", analyser=analyser, read=read) == 0.6
+    assert fs.similarity_between("empty", "source", analyser=analyser, read=read) is None
+    assert fs.similarity_between("shown", "empty", analyser=analyser, read=read) is None
+
+
 def test_the_model_status_says_how_to_get_the_missing_file_and_spots_a_broken_download(tmp_path, monkeypatch):
     path = tmp_path / "inswapper_128.onnx"
     ok, message = fs.model_status(str(path))
