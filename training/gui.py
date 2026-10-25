@@ -19,6 +19,7 @@ import glob
 import inspect
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -31,6 +32,7 @@ import browser_guard
 import caption_image
 import chat_settings
 import desk_chat
+import face_swap
 import cloud_video
 import comfyui_client as client
 import gallery_log
@@ -1090,6 +1092,63 @@ def gallery_open_root():
     os.makedirs(folder, exist_ok=True)
     _open_in_file_manager(folder)
     gr.Info(f"已開啟：{folder}")
+
+
+FS_SOURCE_CHOICES = [("專案角色的 Anchor 圖", "anchor"), ("上傳一張圖", "upload")]
+FS_WHICH_CHOICES = [("最大的臉", "largest"), ("圖裡全部的臉", "all"), ("第 1 張（由左數）", "1"), ("第 2 張", "2"),
+                    ("第 3 張", "3")]  # fmt: skip
+FS_REFINE_PROMPT = "a natural, detailed photograph of an adult, sharp face, natural skin texture"
+
+
+def face_swap_status():
+    ok, message = face_swap.model_status()
+    return "✅ 換臉模型已就緒" if ok else f"⚠️ {message}"
+
+
+def gallery_to_swap(rec_id, image_kind):
+    """The selected gallery picture becomes the picture to put a face on (it was made by this tool: no declaration).
+    Returns it twice: for the image box (which Gradio copies to a cache) and as the remembered original path."""
+    rec = gallery_log.find(rec_id) if rec_id else None
+    path = gallery_log.picture(rec, image_kind) if rec else None
+    if not path:
+        raise gr.Error("先點一張圖")
+    gr.Info("已帶到「🔄 換臉」分頁當作要換臉的圖")
+    return path, path
+
+
+@_show_usage_errors
+def face_swap_run(target, target_origin, source_mode, character, anchor, upload, which, declared, refine, refine_denoise):
+    """The 🔄 tab: put a fictional character's face on a picture. Both pictures must be this tool's own or declared to be
+    fictional adults (face_swap.check_sources); the swap runs on the CPU, the optional repaint is a light Z-Image pass."""
+    if source_mode == "anchor":
+        if not character or character == NO_CHARACTER or not anchor:
+            raise gr.Error("選一個角色和它的 Anchor 圖，或改成上傳臉的來源圖")
+        source = anchor
+    else:
+        source = upload
+    if not target:
+        raise gr.Error("請先放入要換臉的圖")
+    target = face_swap.original_if_same(target, target_origin)  # a gallery picture is the tool's own, not an upload
+    result = face_swap.swap(target, source, which=which, declared=bool(declared))
+    final, refined = result["output"], False
+    if refine:
+        _ensure_comfyui()
+        missing = client.zimage_missing_files("z_image_turbo")
+        if missing:
+            raise gr.Error(f"找不到 Z-Image 模型檔：{', '.join(missing)}；已換臉的圖在 {result['output']}")
+        prompt, negative = gc._build_prompt_and_negative(FS_REFINE_PROMPT, "", "safe", None, None, None, "z_image_turbo")
+        raw = client.submit_img2img_refine_zimage(
+            result["output"], prompt, negative, int(time.time()) % 1_000_000, "faceswap_refine",
+            denoise=float(refine_denoise))  # fmt: skip
+        final = os.path.splitext(result["output"])[0] + "_refined.png"
+        shutil.move(raw, final)
+        refined = True
+    score = result["similarity"]
+    verdict = "" if score is None else f"｜和來源臉的相似度 **{score}**（同一個人通常 ≥ 0.5）"
+    note = f"✔ 換了 {result['faces_swapped']} 張臉（圖裡共 {result['faces_in_target']} 張）{verdict}\n\n檔案：`{final}`"
+    if refined:
+        note += f"\n\n已用 Z-Image 以 {float(refine_denoise):g} 的強度重畫過；換臉原圖：`{result['output']}`"
+    return final, note
 
 
 def gallery_toggle_mark(rec_id, text, only_marked, image_kind, size, page):
@@ -3250,6 +3309,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             with gr.Row():
                                 gal_open_btn = gr.Button("📂 開啟這張圖的資料夾")
                                 gal_open_root_btn = gr.Button("📁 開啟圖片總資料夾")
+                                gal_swap_btn = gr.Button("🔄 拿來換臉")
                     with gr.Accordion("匯出訓練資料夾（只匯出有 ★ 標記的圖）", open=False):
                         with gr.Row():
                             gal_name = gr.Textbox(label="資料集名稱（英數字、底線）", value="my_dataset")
@@ -3283,6 +3343,48 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     gal_export_btn.click(gallery_export,
                                          inputs=[gal_name, gal_repeats, gal_caption_kind, gal_image_kind, gal_trigger],
                                          outputs=gal_export_status)
+                with gr.Tab("🔄 換臉（虛構角色）") as fs_tab:
+                    gr.Markdown(
+                        "把一張圖裡的臉，換成另一個**虛構成人角色**的臉（InsightFace inswapper_128，在 CPU 上跑，約一兩秒）。"
+                        "兩張圖都必須是虛構／AI 生成的成人角色：**本工具生成的圖**（圖庫、角色 Anchor）免聲明，"
+                        "**上傳的圖**要勾下面的聲明；真人照片不能用，程式分辨不出真人，所以聲明是你的責任。"
+                        "每次換臉會在結果圖旁存一份紀錄（兩張圖的檔名和雜湊、有沒有聲明）。\n\n"
+                        "⚠️ 換臉模型的授權只限非商用研究，成品不能商用（跟 Pony 底圖一樣）。換完的臉會偏軟（模型只做 128 像素），"
+                        "可以勾「換完用 Z-Image 重畫」用低強度修一下質感。"
+                    )
+                    fs_status = gr.Markdown(face_swap_status())
+                    fs_target_origin = gr.State("")  # where the picture in the box came from, when it was the gallery
+                    with gr.Row():
+                        with gr.Column():
+                            fs_target = gr.Image(label="要換臉的圖（可從圖庫按「🔄 拿來換臉」帶進來，或自己上傳）", type="filepath",
+                                                 height=380)  # fmt: skip
+                            fs_which = gr.Dropdown(FS_WHICH_CHOICES, value="largest", label="換圖裡的哪張臉")
+                        with gr.Column():
+                            fs_source_mode = gr.Radio(FS_SOURCE_CHOICES, value="anchor", label="臉從哪裡來")
+                            fs_character = gr.Dropdown(CHARACTER_CHOICES, label="角色", value=NO_CHARACTER)
+                            fs_anchor = gr.Dropdown([], label="Anchor 圖（選了角色才有）")
+                            fs_anchor_preview = gr.Image(label="Anchor 預覽", interactive=False, height=170)
+                            fs_upload = gr.Image(label="或上傳臉的來源圖（要勾聲明）", type="filepath", height=200)
+                    with gr.Row():
+                        fs_refine = gr.Checkbox(value=False, label="換完用 Z-Image 重畫（修臉部偏軟，需要 ComfyUI，約 30 秒）")
+                        fs_refine_denoise = gr.Slider(0.1, 0.4, value=0.15, step=0.05, label="重畫強度（越低越像換臉後的樣子）")
+                    fs_declared = gr.Checkbox(value=False, label=f"聲明：{face_swap.DECLARATION}（上傳的圖才需要）")
+                    fs_btn = gr.Button("🔄 換臉", variant="primary")
+                    fs_result = gr.Image(label="結果", interactive=False, height=520)
+                    fs_info = gr.Markdown()
+                    fs_character.change(refresh_anchors, inputs=fs_character, outputs=[fs_anchor, fs_anchor_preview])
+                    fs_anchor.change(lambda path: path, inputs=fs_anchor, outputs=fs_anchor_preview)
+                    fs_target.upload(lambda: "", inputs=None, outputs=fs_target_origin)  # an upload is nobody's own picture
+                    fs_target.clear(lambda: "", inputs=None, outputs=fs_target_origin)
+                    fs_btn.click(
+                        face_swap_run,
+                        inputs=[fs_target, fs_target_origin, fs_source_mode, fs_character, fs_anchor, fs_upload, fs_which, fs_declared,
+                                fs_refine, fs_refine_denoise],
+                        outputs=[fs_result, fs_info],
+                        concurrency_id="gpu",
+                    )  # fmt: skip
+                    fs_tab.select(face_swap_status, inputs=None, outputs=fs_status)  # the model may have been downloaded since
+                    gal_swap_btn.click(gallery_to_swap, inputs=[gal_sel, gal_kind], outputs=[fs_target, fs_target_origin])
                 with gr.Tab("🎬 導演台") as desk_tab:
                     _desk_items, _desk_paths = desk_library()
                     with gr.Column(elem_classes="dk-app"):

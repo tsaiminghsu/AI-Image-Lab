@@ -1183,6 +1183,21 @@ powershell -ExecutionPolicy Bypass -File D:\AI-Image-Lab\training\stop_comfyui.p
 - **場景**：「場景」下拉有 35 個（舊場景庫 15 個＋新增 20 個日常場景，例如夜市、雨天街道、圖書館、水族館），選一個就會和你寫的 prompt 結合（中文 prompt 也行）。批次區的「場景」可多選：每行 prompt 在每個選的場景各做一次，例如 2 行 × 5 個場景 × 每個 2 張 = 20 張。新場景在 `training/scenes/extra_scenes.json`（沒有縮圖，只出現在這個選單，不在「圖片選擇生圖」）。
 - **圖庫**：「⭐ 常用」→「📚 圖庫（圖片＋prompt）」。整合分頁生成的每張圖都會自動記下 prompt 和設定（`outputs/gallery/records.json`），在圖庫點圖就看得到中文原句、Pony 標籤、Z-Image 句子；「載入到生成分頁」可微調，「⭐ 標記」選要訓練的圖，「匯出」把標記的圖複製成kohya 格式的資料夾（`<重複次數>_<名稱>/` 裡每張圖旁邊有同名 .txt 說明文字，輸出在 `outputs/lora_datasets/`）。訓練 Pony 系人物 LoRA 建議匯出「Pony 底圖」（Z-Image 成品的臉常比底圖老）；這些圖來自 Pony 系模型，授權不能商用。圖庫是分頁顯示的：預設一頁 10 張，可改成 20／30／50／100 張，上方有頁碼和總張數，圖再多也不會一次全載入。選一張圖後可按「📂 開啟這張圖的資料夾」（檔案總管會選取那個圖檔）或「📁 開啟圖片總資料夾」直接檢視檔案。
 
+#### 換臉（「⭐ 常用」→「🔄 換臉（虛構角色）」）
+
+把一張圖（例如 Pony 生成的）裡的臉，換成另一個**虛構成人角色**的臉；不使用真人。用 InsightFace 的 inswapper_128，在 CPU 上跑，約一兩秒。
+
+- **用法**：圖庫選一張圖按「🔄 拿來換臉」（或自己上傳）→ 臉的來源選專案角色的 Anchor 圖（或上傳）→ 選換哪張臉 → 按「換臉」。換出來的臉只有 128 像素所以偏軟，可以勾「換完用 Z-Image 重畫」（強度 0.15）修一下質感，需要 ComfyUI。結果存在 `outputs/face_swap/`，旁邊有一份 `.json` 記錄。
+- **不使用真人的規則**：程式分辨不出真人照片，所以兩張圖都必須是「本工具生成的」（在 `training/reference_candidates` 或 `outputs` 底下，例如圖庫的圖、角色 Anchor），或勾「這兩張圖都是虛構／AI 生成的成人角色，不是真人照片」。上傳的圖沒勾聲明會被擋；聲明是你的責任。記錄裡會寫兩張圖各自是不是本工具的、有沒有聲明。
+- **要先下載模型**：`inswapper_128.onnx`（約 529 MiB）授權只限**非商用研究**，所以程式不會自己下載，成品也不能商用（跟 Pony 一樣）。放到 `ComfyUI\models\insightface\`：
+
+```powershell
+curl.exe -L -o ComfyUI\models\insightface\inswapper_128.onnx https://huggingface.co/ezioruan/inswapper_128.onnx/resolve/main/inswapper_128.onnx
+```
+
+  下載完要 554,253,681 bytes；沒下載時分頁頂端會寫怎麼下載。
+- **限制**：偵測不到臉（背影、裁掉、臉太小）就換不了；一張圖裡有多張臉時要選換哪張；換臉不會改表情以外的東西，也不檢查年齡，所以兩張圖都要是成人角色。
+
 #### 圖片選擇生圖（點縮圖組 prompt，不用自己打字）
 
 - 分頁「🧰 其他分類」→「🎯 圖片選擇生圖」：人物、姿勢、場景三個縮圖庫各點一張，系統依照你選的
