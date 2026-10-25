@@ -43,6 +43,7 @@ import job_scheduler
 import job_service
 import job_store
 import persona_roll
+import persona_templates
 import pony_tags
 import pony_zimage_batch
 import prompt_chat
@@ -1002,19 +1003,79 @@ def persona_roll_ui(count, genders, *picked):
     """「產生人物清單」: draw the characters from the picked traits (no GPU) -> (one English prompt per line, summary table)."""
     choices = dict(zip((trait[0] for trait in persona_roll.TRAITS), picked))
     people = persona_roll.roll(count, choices, genders)
-    return persona_roll.prompt_lines(people), persona_roll.summary_table(people)
+    return persona_roll.prompt_lines(people), persona_roll.zh_lines(people), persona_roll.summary_table(people)
 
 
 @_show_usage_errors
-def persona_generate(prompts_text, tier, resolution, skip_refine, force_local, progress=gr.Progress()):
+def persona_generate(prompts_text, zh_text, use_qwen, tier, resolution, skip_refine, force_local, progress=gr.Progress()):
     """「生成這些人物」: the Pony x Z-Image batch with the standard settings, one picture per line, no character anchor
     (every person is a different face). The prompt box is editable, so the usual prompt assembly still adds the age-safety
-    negative and the cfg floor."""
+    negative and the cfg floor. With Qwen on, the Chinese lines are sent instead: the batch has the local Qwen rewrite each
+    one into Pony tags plus a Z-Image sentence (it only rewrites non-ASCII lines)."""
     yield from generate_pony_zimage_batch(
-        NO_CHARACTER, None, None, prompts_text, [], tier, "", client.IP_ADAPTER_WEIGHT, POSE_NONE,
+        NO_CHARACTER, None, None, zh_text if use_qwen else prompts_text, [], tier, "", client.IP_ADAPTER_WEIGHT, POSE_NONE,
         client.CONTROLNET_STRENGTH, resolution, gc.PONY_ZIMAGE_DEFAULT_PONY, client.ZIMAGE_REFINE_DENOISE,
-        client.HQ_BASE_STEPS, client.CFG, client.ZIMAGE_STEPS, client.ZIMAGE_CFG, skip_refine, False, 1, force_local,
+        client.HQ_BASE_STEPS, client.CFG, client.ZIMAGE_STEPS, client.ZIMAGE_CFG, skip_refine, bool(use_qwen), 1, force_local,
         progress)  # fmt: skip
+
+
+def _wall_caption(value):
+    """The caption of the picked wall item, whatever shape this Gradio version gives the select event."""
+    if isinstance(value, dict):
+        return value.get("caption")
+    if isinstance(value, (list, tuple)) and len(value) > 1:
+        return value[1]
+    return None
+
+
+def persona_pick(evt: gr.SelectData):
+    """Click on a picture of the result wall -> (its seed for the "save as template" button, what was picked)."""
+    seed = persona_templates.seed_from_caption(_wall_caption(evt.value))
+    job = persona_templates.find_job(seed) if seed is not None else None
+    if job is None:
+        return None, "找不到這張圖的批次紀錄（太舊的批次、或不是批次生成的圖不能做模板）"
+    return seed, f"已選這張（seed {seed}）：\n\n`{job['prompt']}`"
+
+
+@_show_usage_errors
+def persona_template_save(name, seed):
+    """「存成模板」: the picked picture, its prompt and seed, under a name -> (status, template gallery, name box)."""
+    job = persona_templates.find_job(seed) if seed is not None else None
+    template = persona_templates.save(name, job)
+    return f"✅ 已存成模板「{template['name']}」", persona_templates.gallery_items(), ""
+
+
+def persona_template_pick(evt: gr.SelectData):
+    """Click on a template -> (its id, its text)."""
+    templates = persona_templates.list_templates()
+    if evt.index is None or not 0 <= evt.index < len(templates):
+        return None, "找不到這個模板，按「重新整理」"
+    return templates[evt.index]["id"], persona_templates.describe(templates[evt.index])
+
+
+@_show_usage_errors
+def persona_template_add(template_id, lines_text):
+    """「放進人物清單」: the template's prompt becomes one more line of the list box."""
+    template = persona_templates.get(template_id)
+    return persona_templates.add_to_lines(lines_text, template["prompt"], persona_roll.MAX_PEOPLE)
+
+
+@_show_usage_errors
+def persona_template_to_main(template_id):
+    """「填入 🧩 整合分頁」: the template's prompt and seed for the single-picture button there."""
+    template = persona_templates.get(template_id)
+    gr.Info("已填入「🧩 Pony × Z-Image 整合」的 Prompt 和 Seed，同一個 seed 加同一段 prompt 會得到差不多的圖")
+    return template["prompt"], template["seed"]
+
+
+@_show_usage_errors
+def persona_template_delete(template_id):
+    persona_templates.delete(template_id)
+    return "🗑 已刪除模板", persona_templates.gallery_items(), None, ""
+
+
+def persona_template_refresh():
+    return persona_templates.gallery_items()
 
 
 # --- 📚 gallery of the recorded Pony x Z-Image pictures (training/gallery_log.py) ----------------------------------
@@ -3592,6 +3653,9 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     pr_roll_btn = gr.Button("🎲 產生人物清單（不用顯卡）", variant="primary")
                     pr_table = gr.Markdown()
                     pr_prompts = gr.Textbox(label="每行一位的英文 prompt（可以直接改、刪掉不要的行）", lines=8)
+                    pr_zh = gr.Textbox(label="每行一位的中文描述（勾「用 Qwen 改寫」時送這個；一樣可以改、刪行）", lines=4)
+                    pr_qwen = gr.Checkbox(value=False, label="用本機 Qwen 改寫（qwen3.5:9b：把上面的中文描述寫成 Pony 標籤＋Z-Image 句子，"
+                                                              "每位約多 10–30 秒；沒勾就直接用英文 prompt）")
                     with gr.Row():
                         pr_tier = gr.Radio(["safe", "suggestive"], value="safe", label="內容分級")
                         pr_resolution = gr.Radio([RESOLUTION_PORTRAIT, RESOLUTION_SQUARE], value=RESOLUTION_PORTRAIT,
@@ -3606,12 +3670,43 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     pr_status = gr.Markdown()
                     pr_log = gr.Textbox(label="執行過程（終端機也看得到）", lines=10, max_lines=16, interactive=False,
                                         autoscroll=True)
+                    with gr.Accordion("📌 模板：把滿意的結果存起來，之後點圖就帶入提示詞", open=True):
+                        gr.Markdown(
+                            "**存**：在上面的結果牆點一張圖 → 取名字 → 「存成模板」。**用**：點下面模板的縮圖 → 「放進人物清單」"
+                            "（加到上面清單的最後一行）或「填入 🧩 整合分頁」（Prompt 和 Seed 一起帶過去，同 seed 同 prompt 會得到差不多的圖）。"
+                            "模板存在 `outputs/persona_templates/`。",
+                            elem_classes="desk-hint")
+                        pr_pick_seed = gr.State(None)
+                        pr_picked = gr.Markdown("還沒選圖：在結果牆點一張。")
+                        with gr.Row():
+                            pr_tpl_name = gr.Textbox(label="模板名字", max_lines=1, scale=3)
+                            pr_tpl_save_btn = gr.Button("💾 存成模板", variant="primary", scale=1)
+                        pr_tpl_status = gr.Markdown()
+                        pr_tpl_gallery = gr.Gallery(value=persona_templates.gallery_items(), label="我的模板（點一張）",
+                                                    columns=5, height=260, object_fit="contain", allow_preview=False)
+                        pr_tpl_id = gr.State(None)
+                        pr_tpl_text = gr.Markdown()
+                        with gr.Row():
+                            pr_tpl_add_btn = gr.Button("➡️ 放進人物清單")
+                            pr_tpl_main_btn = gr.Button("➡️ 填入 🧩 整合分頁（Prompt＋Seed）")
+                            pr_tpl_refresh_btn = gr.Button("重新整理")
+                            pr_tpl_delete_btn = gr.Button("🗑 刪除這個模板", variant="stop")
                     pr_roll_btn.click(persona_roll_ui, inputs=[pr_count, pr_gender] + pr_trait_boxes,
-                                      outputs=[pr_prompts, pr_table])  # fmt: skip
-                    pr_btn.click(persona_generate, inputs=[pr_prompts, pr_tier, pr_resolution, pr_skip, pr_force_local],
+                                      outputs=[pr_prompts, pr_zh, pr_table])  # fmt: skip
+                    pr_btn.click(persona_generate, inputs=[pr_prompts, pr_zh, pr_qwen, pr_tier, pr_resolution, pr_skip,
+                                         pr_force_local],
                                  outputs=[pr_wall, pr_status, pr_log], concurrency_id="gpu")
                     # no concurrency_id: the stop click must run while the batch holds the "gpu" slot
                     pr_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pr_status)
+                    pr_wall.select(persona_pick, inputs=None, outputs=[pr_pick_seed, pr_picked])
+                    pr_tpl_save_btn.click(persona_template_save, inputs=[pr_tpl_name, pr_pick_seed],
+                                          outputs=[pr_tpl_status, pr_tpl_gallery, pr_tpl_name])
+                    pr_tpl_gallery.select(persona_template_pick, inputs=None, outputs=[pr_tpl_id, pr_tpl_text])
+                    pr_tpl_add_btn.click(persona_template_add, inputs=[pr_tpl_id, pr_prompts], outputs=pr_prompts)
+                    pr_tpl_main_btn.click(persona_template_to_main, inputs=[pr_tpl_id], outputs=[pz_prompt, pz_seed])
+                    pr_tpl_refresh_btn.click(persona_template_refresh, inputs=None, outputs=pr_tpl_gallery)
+                    pr_tpl_delete_btn.click(persona_template_delete, inputs=[pr_tpl_id],
+                                            outputs=[pr_tpl_status, pr_tpl_gallery, pr_tpl_id, pr_tpl_text])
                 with gr.Tab("🎬 導演台") as desk_tab:
                     _desk_items, _desk_paths = desk_library()
                     with gr.Column(elem_classes="dk-app"):

@@ -1187,6 +1187,8 @@ powershell -ExecutionPolicy Bypass -File D:\AI-Image-Lab\training\stop_comfyui.p
 
 選常見的人物特徵（年齡層、長相風格、髮型髮色、眼睛、臉型、身材、特徵、穿搭、表情、場景、鏡頭），按「產生人物清單」隨機湊出一批不同的**虛構成人**（不用顯卡）；每個欄位沒選＝隨機，髮色、眼睛、膚色沒選時會配合長相風格。清單是每位一行的英文 prompt，可以改、刪行，再按「生成這些人物」（Pony 底圖＋Z-Image 重畫，每位一張，一次最多 10 位）。年齡從 20 出頭起，沒有姓名欄，不能指定真人。
 
+**模板**：結果牆點一張滿意的圖 → 取名字 → 「💾 存成模板」（存名字、prompt、seed 和圖的副本，在 `outputs/persona_templates/`）。之後點模板縮圖 → 「➡️ 放進人物清單」把它的 prompt 加成清單的一行，或「➡️ 填入 🧩 整合分頁」帶 Prompt 和 Seed。`用本機 Qwen 改寫` 需要 `training/prompt_rewrite.py` 的 `SYSTEM` 有內容（空的時候 Qwen 回不出程式要的格式，會整批失敗）。
+
 #### 換臉（「⭐ 常用」→「🔄 換臉（虛構角色）」）
 
 把一張圖（例如 Pony 生成的）裡的臉，換成另一個**虛構成人角色**的臉；不使用真人。用 InsightFace 的 inswapper_128，在 CPU 上跑，約一兩秒。

@@ -54,7 +54,7 @@ def test_a_man_gets_his_not_her_and_only_his_own_hair_and_build_pools():
 def test_narrowing_a_trait_limits_the_draw_and_empty_means_any():
     people = pr.roll(6, {"age": ["30 代"], "extra": ["戴眼鏡"], "shot": ["全身"]}, rng=random.Random(4))
     for p in people:
-        assert "thirties" in p["prompt"] and "wearing glasses" in p["prompt"] and p["prompt"].endswith("full body shot")
+        assert "thirties" in p["prompt"] and "wearing glasses" in p["prompt"] and p["prompt"].endswith(dict(pr.SHOTS)["全身"])
     assert len({p["traits"]["outfit"] for p in pr.roll(10, {"age": []}, rng=random.Random(5))}) > 1
 
 
@@ -109,3 +109,9 @@ def test_the_tab_is_wired_to_the_batch_with_fixed_safe_settings():
         n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "generate_pony_zimage_batch"
     ]
     assert len(calls) == 1 and len(calls[0].args) == 22  # the batch's 21 parameters plus progress
+
+
+def test_the_chinese_lines_are_adult_descriptions_one_per_person():
+    people = pr.roll(3, rng=random.Random(9))
+    lines = pr.zh_lines(people).splitlines()
+    assert len(lines) == 3 and all(line.startswith("成年人物，") and "、" not in line for line in lines)

@@ -147,10 +147,10 @@ SETTINGS = [
     ("夜晚霓虹", "neon city at night"),
 ]
 SHOTS = [
-    ("臉部特寫", "close-up portrait"),
-    ("胸像", "upper body portrait"),
-    ("半身", "waist-up shot"),
-    ("全身", "full body shot"),
+    ("臉部特寫", "close-up portrait, face focus, looking at viewer"),
+    ("胸像", "upper body portrait, head and shoulders"),
+    ("半身", "medium shot, waist-up, cowboy shot"),
+    ("全身", "full body, standing, wide shot, from a distance, head-to-toe, shoes visible"),
 ]
 
 # the pools the tab offers, in display order: (key, 中文名稱, choices, gender it belongs to or None for both)
@@ -257,6 +257,11 @@ def roll(count, choices=None, genders=None, rng=None):
 def prompt_lines(people):
     """The batch box content: one English prompt per line."""
     return "\n".join(p["prompt"] for p in people)
+
+
+def zh_lines(people):
+    """One Chinese description per line, for the local Qwen to turn into Pony tags and a Z-Image sentence."""
+    return "\n".join("成年人物，" + p["summary"].replace("、", "，") for p in people)
 
 
 def summary_table(people):
