@@ -320,6 +320,92 @@ class _Heartbeat:
             self.recorder.add()
 
 
+# --- clips ComfyUI finished but nobody copied -------------------------------------------------------------------
+# The copy into the output folder and the record (.json) are made by the loop that waits for ComfyUI. If that loop is gone
+# (the GUI was closed, restarted or crashed during the 8-10 minutes) ComfyUI still finishes and leaves the clip in its own
+# output folder. generate() has written graph_<tag>.json before it submitted, which holds everything the record needs.
+
+ORPHAN_MIN_AGE_SECONDS = 180  # a clip this young may be about to be copied by a render that is still alive
+_SAVED_CLIP = re.compile(r"h3local_(.+)_(\d{5})_\.mp4")
+# the prompt also says "(from [Shot 1])" in its first sentence: anchor on the description's own label
+_DESCRIPTION = re.compile(r"integrated_multimodal_description:\s*\[Shot 1\]\s*(.*?)\s*\n\s*\noverall_soundscape", re.S)
+
+
+def find_orphans(out_dir=None, comfy_dir=None, now=None, min_age=ORPHAN_MIN_AGE_SECONDS):
+    """[(tag, clip in ComfyUI's output, graph file)] for every clip that has a graph file in `out_dir` but is missing its
+    copy or its record (.json) there. Clips younger than `min_age` seconds are left alone. When a tag was saved more than
+    once the newest file is used, as generate() does."""
+    out_dir = out_dir or od.clips_dir()
+    video_dir = os.path.join(comfy_dir or client.COMFYUI_DIR, "output", "video")
+    now = time.time() if now is None else now
+    by_tag = {}
+    for path in glob.glob(os.path.join(video_dir, "h3local_*.mp4")):
+        match = _SAVED_CLIP.fullmatch(os.path.basename(path))
+        if match:
+            by_tag.setdefault(match.group(1), []).append(path)
+    found = []
+    for tag, files in sorted(by_tag.items()):
+        graph = os.path.join(out_dir, f"graph_{tag}.json")
+        newest = max(files, key=os.path.getmtime)
+        complete = os.path.exists(os.path.join(out_dir, f"h3_local_{tag}.mp4")) and os.path.exists(
+            os.path.join(out_dir, f"h3_local_{tag}.json")
+        )
+        if complete or not os.path.isfile(graph) or now - os.path.getmtime(newest) < min_age:
+            continue
+        found.append((tag, newest, graph))
+    return found
+
+
+def _record_from_graph(tag, graph, clip, dest):
+    """The record generate() would have written, rebuilt from the saved graph (what the graph does not hold is None)."""
+    prompt = graph["7"]["inputs"]["prompt"]
+    described = _DESCRIPTION.search(prompt)
+    frames = graph["7"]["inputs"]["length"]
+    return {
+        "tag": tag,
+        "image": graph["6"]["inputs"]["image"],  # the name ComfyUI knew it by; the original path is not in the graph
+        "seed": graph["9"]["inputs"]["noise_seed"],
+        "width": graph["7"]["inputs"]["width"],
+        "height": graph["7"]["inputs"]["height"],
+        "frames": frames,
+        "seconds_requested": None,
+        "steps": graph["11"]["inputs"]["steps"],
+        "megapixels": graph["16"]["inputs"]["megapixels"],
+        "prompt": prompt,
+        "description_used": described.group(1) if described else None,
+        "description_original": None,
+        "seconds_taken": None,
+        "output": dest,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(os.path.getmtime(clip))),
+        "model": graph["1"]["inputs"]["unet_name"],
+        "lora": graph["2"]["inputs"]["lora_name"],
+        "metrics_file": None,
+        "recovered": True,
+    }
+
+
+def recover_orphans(out_dir=None, comfy_dir=None, now=None, log=print):
+    """Copy every clip find_orphans reports into `out_dir` and write its record. Returns the destination paths. One broken
+    graph file never stops the others."""
+    out_dir = out_dir or od.clips_dir()
+    done = []
+    for tag, clip, graph_path in find_orphans(out_dir, comfy_dir, now):
+        dest = os.path.join(out_dir, f"h3_local_{tag}.mp4")
+        try:
+            with open(graph_path, encoding="utf-8") as f:
+                record = _record_from_graph(tag, json.load(f), clip, dest)
+            if not os.path.exists(dest):  # a copy made by hand keeps its own file; only its record was missing
+                shutil.copy2(clip, dest)
+            with open(os.path.join(out_dir, f"h3_local_{tag}.json"), "w", encoding="utf-8") as f:
+                json.dump(record, f, ensure_ascii=False, indent=1)
+        except (OSError, ValueError, KeyError) as exc:
+            log(f"找不到補回 {tag} 需要的資料，略過（{type(exc).__name__}: {exc}）")
+            continue
+        log(f"補回上次中斷時 ComfyUI 已做完的影片：{dest}")
+        done.append(dest)
+    return done
+
+
 def _save_metrics(rec, out_dir, stem):
     """Write the run chart's rows next to the job's record; None when there is nothing worth saving."""
     if rec is None or len(rec.rows) < 2:

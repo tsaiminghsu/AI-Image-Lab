@@ -4320,6 +4320,17 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     res_cancel_btn.click(cancel_deferred, inputs=res_job, outputs=[res_status, res_table])
 
 
+def _recover_unfinished_clips():
+    """A clip ComfyUI finished while the GUI that was waiting for it was gone (closed, restarted, crashed) is copied
+    into the output folder now, with its record, so it shows up in the desk's media bin."""
+    try:
+        import h3_local
+
+        h3_local.recover_orphans(log=lambda line: print(f"[recover] {line}", flush=True))
+    except Exception as exc:  # noqa: BLE001 - never keep the GUI from starting over a folder that cannot be read
+        print(f"[recover] 沒辦法檢查沒複製的影片：{type(exc).__name__}: {exc}", flush=True)
+
+
 if __name__ == "__main__":
     # 7861, not Gradio's default 7860 - kohya_ss's own training GUI (kohya_gui.py, this repo's parent
     # tool) also defaults to 7860 and can auto-start on this machine, silently stealing the port and
@@ -4328,6 +4339,7 @@ if __name__ == "__main__":
     # Here, not at import: importing gui.py (the offline build check, a REPL) must not start a thread
     # that could launch ComfyUI and run a queued job.
     _SCHEDULER.start()
+    _recover_unfinished_clips()
     # The picture / video tab writes under <repo>/outputs/h3_local, outside the working directory when the GUI is started
     # from training/ (the documented way): Gradio refuses to show files outside the cwd and the temp dir unless the
     # folder is allowed (2026-10-18: InvalidPathError after a successful render). Only that one folder is opened up.
