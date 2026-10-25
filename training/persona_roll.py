@@ -116,17 +116,19 @@ EXTRAS = [
     ("鬍渣", "light stubble"),
     ("沒有特別特徵", ""),
 ]
+# every outfit names what covers the lower body too: with only a top ("blazer", "leather jacket") a wider shot makes Pony
+# draw the legs bare (seen 2026-10-26 with "cowboy shot, thighs visible": the safe tier still produced bare hips)
 OUTFITS = [
     ("休閒 T 恤牛仔褲", "casual t-shirt and jeans"),
-    ("連帽衫街頭風", "oversized hoodie, streetwear"),
-    ("上班西裝", "tailored blazer, office wear"),
+    ("連帽衫街頭風", "oversized hoodie and cargo pants, streetwear"),
+    ("上班西裝", "tailored blazer, buttoned shirt and trousers, office wear"),
     ("洋裝／襯衫裙", "elegant dress"),
-    ("運動服", "sportswear"),
-    ("針織毛衣", "knit sweater"),
-    ("皮衣", "leather jacket"),
-    ("日系簡約", "Japanese minimalist outfit"),
-    ("正式晚宴", "formal evening wear"),
-    ("襯衫外套", "button-up shirt and light jacket"),
+    ("運動服", "sports top and leggings, sportswear"),
+    ("針織毛衣", "knit sweater and long skirt"),
+    ("皮衣", "leather jacket, t-shirt and jeans"),
+    ("日系簡約", "Japanese minimalist outfit, knit top and wide trousers"),
+    ("正式晚宴", "formal evening gown"),
+    ("襯衫外套", "button-up shirt, light jacket and trousers"),
 ]
 EXPRESSIONS = [
     ("微笑", "gentle smile"),

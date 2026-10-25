@@ -115,3 +115,10 @@ def test_the_chinese_lines_are_adult_descriptions_one_per_person():
     people = pr.roll(3, rng=random.Random(9))
     lines = pr.zh_lines(people).splitlines()
     assert len(lines) == 3 and all(line.startswith("成年人物，") and "、" not in line for line in lines)
+
+
+def test_every_outfit_names_something_for_the_lower_body():
+    # a top alone lets a wider shot draw bare legs (2026-10-26 run: "cowboy shot, thighs visible" + a jacket, safe tier)
+    lower = re.compile(r"jeans|pants|trousers|skirt|leggings|dress|gown")
+    for label, phrase in pr.OUTFITS:
+        assert lower.search(phrase), (label, phrase)
