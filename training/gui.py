@@ -1972,7 +1972,7 @@ DIRECTOR_CSS = """
 #qwen-where p { margin: 0; font-size: 12px; opacity: .7; }
 #qwen-fill { flex-wrap: nowrap !important; gap: 6px; }
 #qwen-fill button { font-size: 13px; }
-#qwen-settings { border-radius: 10px; }
+#qwen-settings { border-radius: 10px; overflow-x: hidden !important; max-width: 100%; }
 .desk-toolbar { background: linear-gradient(90deg, #111827, #1f2937); border-radius: 14px; padding: 8px 14px;
   align-items: center; }
 .desk-toolbar .prose, .desk-toolbar .prose * { color: #f3f4f6 !important; }
