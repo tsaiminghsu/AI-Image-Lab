@@ -104,3 +104,43 @@ def test_the_limit_the_gui_uses_is_the_batch_box_limit():
     import pony_zimage_batch
 
     assert persona_roll.MAX_PEOPLE <= pony_zimage_batch.MAX_PROMPTS
+
+
+def test_find_job_returns_the_pony_base_when_there_is_one(tmp_path):
+    folder = make_batch(tmp_path, "20261025_100000", [(111, "ok")])
+    base = folder / "p1_s111_pony.png"
+    base.write_bytes(b"base")
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    manifest["jobs"][0]["base"] = str(base)
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    job = pt.find_job(111, str(tmp_path))
+    assert job["base"] == str(base) and job["image"].endswith("p1_s111.png")
+    base.unlink()
+    assert pt.find_job(111, str(tmp_path))["base"] is None  # a missing base is not offered
+
+
+def test_the_qwen_chat_is_outside_every_tab_so_it_is_on_all_of_them():
+    import ast
+    import os
+
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "training", "gui.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+
+    def parents_of(name):
+        found = []
+
+        def visit(node, chain):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.Assign) and any(getattr(t, "id", None) == name for t in child.targets):
+                    found.append(chain)
+                new = chain
+                if isinstance(child, ast.With):
+                    new = chain + [ast.unparse(item.context_expr) for item in child.items]
+                visit(child, new)
+
+        visit(tree, [])
+        return found
+
+    (chain,) = parents_of("pz_chat")
+    assert any("qwen-float" in c for c in chain) and not any("gr.Tab(" in c for c in chain), chain
+    assert parents_of("pr_chat_add_btn") and parents_of("pr_prev_base")

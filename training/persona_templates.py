@@ -32,7 +32,8 @@ def seed_from_caption(caption):
 
 def find_job(seed, batch_root=None):
     """The finished job with this seed from the newest batch manifest that has it, or None:
-    {"prompt": English prompt, "zimage_prompt", "seed", "image": path of the picture, "batch": folder}."""
+    {"prompt": English prompt, "zimage_prompt", "seed", "image": path of the picture (the Z-Image one when there is
+    one), "base": path of the Pony base picture or None, "batch": folder}."""
     batch_root = batch_root or BATCH_ROOT
     for manifest in sorted(glob.glob(os.path.join(batch_root, "ponyz_batch_*", "manifest.json")), reverse=True):
         try:
@@ -50,6 +51,7 @@ def find_job(seed, batch_root=None):
                         "zimage_prompt": english.get("zimage"),
                         "seed": seed,
                         "image": image,
+                        "base": job["base"] if job.get("base") and os.path.isfile(job["base"]) else None,
                         "batch": os.path.dirname(manifest),
                     }
     return None

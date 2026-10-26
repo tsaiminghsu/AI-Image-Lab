@@ -1049,9 +1049,10 @@ def persona_pick(evt: gr.SelectData):
     job = persona_templates.find_job(seed) if seed is not None else None
     if job is None:
         _persona_say(f"點了結果牆的圖（seed {seed}）：找不到批次紀錄")
-        return None, "找不到這張圖的批次紀錄（太舊的批次、或不是批次生成的圖不能做模板）"
+        return None, "找不到這張圖的批次紀錄（太舊的批次、或不是批次生成的圖不能做模板）", None, None
     _persona_say(f"選了結果牆的圖：seed {seed}")
-    return seed, f"已選這張（seed {seed}）：\n\n`{job['prompt']}`"
+    final = job["image"] if job["base"] and job["image"] != job["base"] else None  # a base-only run shows one picture
+    return seed, f"已選這張（seed {seed}）：\n\n`{job['prompt']}`", final, job["base"] or job["image"]
 
 
 @_show_usage_errors
@@ -1590,6 +1591,14 @@ def pz_chat_use_prompt(history):
     return _chat_block(history, "prompt", "上面的 Prompt 欄")
 
 
+def persona_chat_add(history, lines_text):
+    """「加進人物清單」: the chat's last final prompt block becomes one more line of the 🧬 tab's list."""
+    block = _chat_block(history, "prompt", "人物產生器的清單")
+    if not isinstance(block, str):
+        return gr.update()
+    return persona_templates.add_to_lines(lines_text, " ".join(block.split()), persona_roll.MAX_PEOPLE)
+
+
 def pz_chat_use_motion(history):
     return _chat_block(history, "motion", "影片區的「中文情境」")
 
@@ -1945,6 +1954,15 @@ def generate_h3_local_ui(image, description, soundscape, static, seed, attest):
 # All state lives in gr.State; every edit goes through director.* (tested), the handlers only wire it to the page.
 
 DIRECTOR_CSS = """
+#qwen-float { position: fixed; right: 16px; bottom: 16px; z-index: 1000; width: min(440px, calc(100vw - 32px));
+  background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important;
+  align-items: flex-end; gap: 8px; pointer-events: none; }
+#qwen-float > * { pointer-events: auto; }
+#qwen-toggle { width: auto !important; flex: 0 0 auto; border-radius: 999px; box-shadow: 0 4px 14px rgba(0, 0, 0, .25); }
+#qwen-panel { display: none; width: 100%; max-height: 78vh; overflow-y: auto; padding: 10px; border-radius: 14px;
+  border: 1px solid var(--border-color-primary); background: var(--background-fill-primary);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, .3); }
+#qwen-float.open #qwen-panel { display: flex; }
 .desk-toolbar { background: linear-gradient(90deg, #111827, #1f2937); border-radius: 14px; padding: 8px 14px;
   align-items: center; }
 .desk-toolbar .prose, .desk-toolbar .prose * { color: #f3f4f6 !important; }
@@ -2260,6 +2278,18 @@ if (!window.__dkGlobal) {
 # Enter sends and Ctrl+Enter (or Shift+Enter) inserts a line break in the Qwen chat box, like the chat apps people know
 # (Gradio's own multi-line box does the opposite). Pressing Enter to confirm a Chinese input-method candidate must not
 # send, so key events of a composition are left alone.
+QWEN_FLOAT_JS = r"""
+if (!window.__qwenFloat) {
+  window.__qwenFloat = true;
+  document.addEventListener('click', (e) => {
+    const toggle = e.target.closest && e.target.closest('#qwen-toggle');
+    if (!toggle) return;
+    const box = document.querySelector('#qwen-float');
+    if (box) box.classList.toggle('open');
+  });
+}
+"""
+
 CHAT_KEYS_JS = r"""
 if (!window.__pzChatKeys) {
   window.__pzChatKeys = true;
@@ -3293,6 +3323,42 @@ with gr.Blocks(title="AI Image Lab") as demo:
     gr.Markdown(f"# AI Image Lab\n先確定 ComfyUI server 已經在跑（{client.COMFYUI_URL.removeprefix('http://')}）。\n\n"
                 f"{gpu_topology.describe()}")
 
+    # The Qwen chat lives outside the tabs, in a floating panel, so it is there on every tab. The button toggles a class
+    # (QWEN_FLOAT_JS), the chat components and their events are the same ones the 🧩 tab used to hold.
+    with gr.Column(elem_id="qwen-float"):
+        gr.Button("💬 Qwen 助手（每個分頁都能用）", elem_id="qwen-toggle", size="sm")
+        gr.HTML("", js_on_load=QWEN_FLOAT_JS, apply_default_css=False, elem_id="qwen-float-js")
+        with gr.Column(elem_id="qwen-panel"):
+            gr.Markdown(
+                "用本機 qwen3.5:9b 聊你想要的畫面或影片動作：它會追問、建議，想好了會把定稿放在一個區塊裡。"
+                "按「填入 Prompt 欄」或「填入影片情境」就會把**最後一個**定稿搬過去，之後照常生成。"
+                "每則回覆要載入模型約 7～12 秒，答完就卸載，不佔顯卡；聊天和生圖不會同時跑。"
+                "內容過濾與成人規則照樣適用。"
+            )
+            pz_chat = gr.Chatbot(label="和 Qwen 聊 prompt", height=320)
+            pz_chat_msg = gr.Textbox(
+                label="想說的話（Enter 送出，Ctrl+Enter 換行）", lines=2, elem_id="pz-chat-msg",
+                placeholder="例如：我想要一個女生在咖啡廳窗邊看書的畫面，幫我想得更具體")
+            with gr.Row():
+                pz_chat_send_btn = gr.Button("送出", variant="primary", elem_id="pz-chat-send")
+                gr.HTML("", js_on_load=CHAT_KEYS_JS, apply_default_css=False, elem_id="pz-chat-keys")
+                pz_chat_prompt_btn = gr.Button("➡️ 填入 Prompt 欄")
+                pz_chat_motion_btn = gr.Button("➡️ 填入影片情境")
+                pr_chat_add_btn = gr.Button("➡️ 加進人物清單")
+                pz_chat_clear_btn = gr.Button("清除對話")
+            with gr.Row():
+                pz_chat_auto = gr.Checkbox(
+                    value=True, label="Qwen 建議的設定自動套用（會顯示改了什麼；不勾就要按右邊的按鈕才套用）")
+                pz_chat_apply_btn = gr.Button("⚙️ 套用 Qwen 的設定建議")
+                pz_chat_undo_btn = gr.Button("↩ 還原上次套用")
+            gr.Markdown(
+                "可以直接叫它調設定，例如「臉想要更像底圖」「這張要直式」「多一點細節」：它會回答並附上設定區塊，"
+                "頁面驗證範圍後套到下面的控制項。**只能調**重畫強度、Pony／Z-Image 的 Steps 和 CFG、畫布比例、"
+                "只出 Pony 底圖、批次張數、用 Qwen 改寫；內容分級、seed、角色、負面詞和安全設定它改不了。",
+                elem_classes="desk-hint")
+            pz_chat_prev = gr.State(None)
+
+
     with gr.Tabs():
         with gr.Tab("⭐ 常用"):
             with gr.Tabs():
@@ -3305,34 +3371,6 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         "想要更明顯的質感時，同一個 seed 用 0.2 / 0.3 / 0.4 各跑一次再挑。\n\n"
                         "⚠️ 底圖來自 Pony 系模型，授權不能商用，所以成品也不能直接商用。"
                     )
-                    with gr.Accordion("💬 先跟 Qwen 聊，確認 prompt 再填入（不用另外開 Open WebUI）", open=False):
-                        gr.Markdown(
-                            "用本機 qwen3.5:9b 聊你想要的畫面或影片動作：它會追問、建議，想好了會把定稿放在一個區塊裡。"
-                            "按「填入 Prompt 欄」或「填入影片情境」就會把**最後一個**定稿搬過去，之後照常生成。"
-                            "每則回覆要載入模型約 7～12 秒，答完就卸載，不佔顯卡；聊天和生圖不會同時跑。"
-                            "內容過濾與成人規則照樣適用。"
-                        )
-                        pz_chat = gr.Chatbot(label="和 Qwen 聊 prompt", height=320)
-                        pz_chat_msg = gr.Textbox(
-                            label="想說的話（Enter 送出，Ctrl+Enter 換行）", lines=2, elem_id="pz-chat-msg",
-                            placeholder="例如：我想要一個女生在咖啡廳窗邊看書的畫面，幫我想得更具體")
-                        with gr.Row():
-                            pz_chat_send_btn = gr.Button("送出", variant="primary", elem_id="pz-chat-send")
-                            gr.HTML("", js_on_load=CHAT_KEYS_JS, apply_default_css=False, elem_id="pz-chat-keys")
-                            pz_chat_prompt_btn = gr.Button("➡️ 填入 Prompt 欄")
-                            pz_chat_motion_btn = gr.Button("➡️ 填入影片情境")
-                            pz_chat_clear_btn = gr.Button("清除對話")
-                        with gr.Row():
-                            pz_chat_auto = gr.Checkbox(
-                                value=True, label="Qwen 建議的設定自動套用（會顯示改了什麼；不勾就要按右邊的按鈕才套用）")
-                            pz_chat_apply_btn = gr.Button("⚙️ 套用 Qwen 的設定建議")
-                            pz_chat_undo_btn = gr.Button("↩ 還原上次套用")
-                        gr.Markdown(
-                            "可以直接叫它調設定，例如「臉想要更像底圖」「這張要直式」「多一點細節」：它會回答並附上設定區塊，"
-                            "頁面驗證範圍後套到下面的控制項。**只能調**重畫強度、Pony／Z-Image 的 Steps 和 CFG、畫布比例、"
-                            "只出 Pony 底圖、批次張數、用 Qwen 改寫；內容分級、seed、角色、負面詞和安全設定它改不了。",
-                            elem_classes="desk-hint")
-                        pz_chat_prev = gr.State(None)
                     with gr.Row():
                         with gr.Column():
                             pz_character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填）", value=NO_CHARACTER)
@@ -3687,7 +3725,11 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     with gr.Row():
                         pr_btn = gr.Button("生成這些人物", variant="primary")
                         pr_stop_btn = gr.Button("⏹ 停止", variant="stop")
-                    pr_wall = gr.Gallery(label="人物結果牆（標題有編號與 seed）", columns=3, height=420, object_fit="contain")
+                    pr_wall = gr.Gallery(label="人物結果牆（標題有編號與 seed；點一張會在下面看大圖，也能全螢幕）", columns=3,
+                                         height=420, object_fit="contain", allow_preview=True)
+                    with gr.Row():
+                        pr_prev_base = gr.Image(label="Pony 底圖（點牆上的圖）", type="filepath", interactive=False, height=620)
+                        pr_prev_final = gr.Image(label="Z-Image 重畫成品", type="filepath", interactive=False, height=620)
                     pr_status = gr.Markdown()
                     pr_log = gr.Textbox(label="執行過程（終端機也看得到）", lines=10, max_lines=16, interactive=False,
                                         autoscroll=True)
@@ -3704,7 +3746,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             pr_tpl_save_btn = gr.Button("💾 存成模板", variant="primary", scale=1)
                         pr_tpl_status = gr.Markdown()
                         pr_tpl_gallery = gr.Gallery(value=persona_templates.gallery_items(), label="我的模板（點一張）",
-                                                    columns=5, height=260, object_fit="contain", allow_preview=False)
+                                                    columns=5, height=260, object_fit="contain", allow_preview=True)
                         pr_tpl_id = gr.State(None)
                         pr_tpl_text = gr.Markdown()
                         with gr.Row():
@@ -3719,7 +3761,8 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                  outputs=[pr_wall, pr_status, pr_log], concurrency_id="gpu")
                     # no concurrency_id: the stop click must run while the batch holds the "gpu" slot
                     pr_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pr_status)
-                    pr_wall.select(persona_pick, inputs=None, outputs=[pr_pick_seed, pr_picked])
+                    pr_chat_add_btn.click(persona_chat_add, inputs=[pz_chat, pr_prompts], outputs=pr_prompts)
+                    pr_wall.select(persona_pick, inputs=None, outputs=[pr_pick_seed, pr_picked, pr_prev_final, pr_prev_base])
                     pr_tpl_save_btn.click(persona_template_save, inputs=[pr_tpl_name, pr_pick_seed],
                                           outputs=[pr_tpl_status, pr_tpl_gallery, pr_tpl_name])
                     pr_tpl_gallery.select(persona_template_pick, inputs=None, outputs=[pr_tpl_id, pr_tpl_text])
