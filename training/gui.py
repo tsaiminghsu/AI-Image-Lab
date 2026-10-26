@@ -42,6 +42,7 @@ import gpu_topology
 import job_scheduler
 import job_service
 import job_store
+import persona_rewrite
 import persona_roll
 import persona_templates
 import pony_tags
@@ -891,7 +892,7 @@ def _batch_status(records, total, note=""):
 def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, scenes, tier, negative_prompt,
                                ip_adapter_weight, pose_library, controlnet_strength, resolution, pony_checkpoint,
                                denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, skip_refine, use_qwen,
-                               per_prompt, force_local, progress=gr.Progress()):
+                               per_prompt, force_local, progress=gr.Progress(), *, rewriter=None):
     """Batch button of the 🧩 tab: one prompt per line, `per_prompt` pictures each, every picture with its own random seed.
     Streams (gallery items, status, log) while the card works: the log box and the terminal show every step, the ComfyUI
     step bar and a GPU/RAM line every 10 s, and each finished picture is added to the wall."""
@@ -934,7 +935,7 @@ def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, s
                 log(f"Qwen 改寫：{prompt[:40]}…")
                 _free_comfyui_models()
                 try:
-                    pony, zimage = prompt_rewrite.rewrite(prompt)
+                    pony, zimage = (rewriter or prompt_rewrite.rewrite)(prompt)
                 except (requests.RequestException, KeyError, ValueError) as exc:
                     raise RuntimeError(f"Qwen 改寫失敗（{exc}）") from exc
                 log(f"  Pony 標籤：{pony}")
@@ -1030,7 +1031,7 @@ def persona_generate(prompts_text, zh_text, use_qwen, tier, resolution, skip_ref
         client.IP_ADAPTER_WEIGHT, POSE_NONE,
         client.CONTROLNET_STRENGTH, resolution, gc.PONY_ZIMAGE_DEFAULT_PONY, client.ZIMAGE_REFINE_DENOISE,
         client.HQ_BASE_STEPS, client.CFG, client.ZIMAGE_STEPS, client.ZIMAGE_CFG, skip_refine, bool(use_qwen), 1, force_local,
-        progress)  # fmt: skip
+        progress, rewriter=persona_rewrite.rewrite)  # fmt: skip
 
 
 def _wall_caption(value):

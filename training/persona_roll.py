@@ -279,8 +279,9 @@ def prompt_lines(people):
 
 
 def zh_lines(people):
-    """One Chinese description per line, for the local Qwen to turn into Pony tags and a Z-Image sentence."""
-    return "\n".join("成年人物，" + p["summary"].replace("、", "，") for p in people)
+    """One line per person for the local Qwen (persona_rewrite): the Chinese description and the drawn English tags as the
+    reference it must keep, to be turned into Pony tags and Z-Image sentences."""
+    return "\n".join(f"成年人物，{p['summary'].replace('、', '，')}。Reference tags: {p['prompt']}" for p in people)
 
 
 def summary_table(people):
