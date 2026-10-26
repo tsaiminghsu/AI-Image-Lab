@@ -998,11 +998,21 @@ def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, s
 # --- 🧬 random fictional adult characters from common traits (training/persona_roll.py) ---------------------------
 
 
+def _persona_say(text):
+    """One timestamped line in the terminal for a step of the 🧬 tab that has no log box of its own."""
+    _console_line(f"[{datetime.datetime.now():%H:%M:%S}] [人物產生器] {text}")
+
+
 @_show_usage_errors
 def persona_roll_ui(count, genders, *picked):
     """「產生人物清單」: draw the characters from the picked traits (no GPU) -> (one English prompt per line, summary table)."""
     choices = dict(zip((trait[0] for trait in persona_roll.TRAITS), picked))
+    narrowed = [persona_roll.TRAIT_NAMES[key] for key, labels in choices.items() if labels]
+    _persona_say(f"產生清單：{int(count)} 位，性別 {'、'.join(genders) or '不限'}，限制的特徵：{'、'.join(narrowed) or '無（全部隨機）'}")
     people = persona_roll.roll(count, choices, genders)
+    for number, person in enumerate(people, 1):
+        _persona_say(f"  #{number} {person['summary']}")
+    _persona_say(f"清單完成：{len(people)} 位（沒用顯卡）")
     return persona_roll.prompt_lines(people), persona_roll.zh_lines(people), persona_roll.summary_table(people)
 
 
@@ -1012,6 +1022,9 @@ def persona_generate(prompts_text, zh_text, use_qwen, tier, resolution, skip_ref
     (every person is a different face). The prompt box is editable, so the usual prompt assembly still adds the age-safety
     negative and the cfg floor. With Qwen on, the Chinese lines are sent instead: the batch has the local Qwen rewrite each
     one into Pony tags plus a Z-Image sentence (it only rewrites non-ASCII lines)."""
+    _persona_say(f"按下生成：{len([x for x in (zh_text if use_qwen else prompts_text).splitlines() if x.strip()])} 行，"
+                 f"分級 {tier}，{resolution}，{'只出 Pony 底圖' if skip_refine else 'Pony＋Z-Image 重畫'}，"
+                 f"{'用 Qwen 改寫' if use_qwen else '直接用英文 prompt'}，額外負面詞 {persona_roll.PERSONA_NEGATIVE}")
     yield from generate_pony_zimage_batch(
         NO_CHARACTER, None, None, zh_text if use_qwen else prompts_text, [], tier, persona_roll.PERSONA_NEGATIVE,
         client.IP_ADAPTER_WEIGHT, POSE_NONE,
@@ -1034,7 +1047,9 @@ def persona_pick(evt: gr.SelectData):
     seed = persona_templates.seed_from_caption(_wall_caption(evt.value))
     job = persona_templates.find_job(seed) if seed is not None else None
     if job is None:
+        _persona_say(f"點了結果牆的圖（seed {seed}）：找不到批次紀錄")
         return None, "找不到這張圖的批次紀錄（太舊的批次、或不是批次生成的圖不能做模板）"
+    _persona_say(f"選了結果牆的圖：seed {seed}")
     return seed, f"已選這張（seed {seed}）：\n\n`{job['prompt']}`"
 
 
@@ -1043,6 +1058,7 @@ def persona_template_save(name, seed):
     """「存成模板」: the picked picture, its prompt and seed, under a name -> (status, template gallery, name box)."""
     job = persona_templates.find_job(seed) if seed is not None else None
     template = persona_templates.save(name, job)
+    _persona_say(f"存成模板「{template['name']}」：seed {template['seed']}，檔案 {template['id']}")
     return f"✅ 已存成模板「{template['name']}」", persona_templates.gallery_items(), ""
 
 
@@ -1058,6 +1074,7 @@ def persona_template_pick(evt: gr.SelectData):
 def persona_template_add(template_id, lines_text):
     """「放進人物清單」: the template's prompt becomes one more line of the list box."""
     template = persona_templates.get(template_id)
+    _persona_say(f"模板「{template['name']}」放進人物清單")
     return persona_templates.add_to_lines(lines_text, template["prompt"], persona_roll.MAX_PEOPLE)
 
 
@@ -1065,6 +1082,7 @@ def persona_template_add(template_id, lines_text):
 def persona_template_to_main(template_id):
     """「填入 🧩 整合分頁」: the template's prompt and seed for the single-picture button there."""
     template = persona_templates.get(template_id)
+    _persona_say(f"模板「{template['name']}」填入 🧩 整合分頁（seed {template['seed']}）")
     gr.Info("已填入「🧩 Pony × Z-Image 整合」的 Prompt 和 Seed，同一個 seed 加同一段 prompt 會得到差不多的圖")
     return template["prompt"], template["seed"]
 
@@ -1072,6 +1090,7 @@ def persona_template_to_main(template_id):
 @_show_usage_errors
 def persona_template_delete(template_id):
     persona_templates.delete(template_id)
+    _persona_say(f"刪除模板 {template_id}")
     return "🗑 已刪除模板", persona_templates.gallery_items(), None, ""
 
 
