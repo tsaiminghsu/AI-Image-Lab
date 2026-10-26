@@ -1954,15 +1954,25 @@ def generate_h3_local_ui(image, description, soundscape, static, seed, attest):
 # All state lives in gr.State; every edit goes through director.* (tested), the handlers only wire it to the page.
 
 DIRECTOR_CSS = """
-#qwen-float { position: fixed; right: 16px; bottom: 16px; z-index: 1000; width: min(440px, calc(100vw - 32px));
+#qwen-float { position: fixed; right: 16px; bottom: 16px; z-index: 1000; width: min(420px, calc(100vw - 32px));
   background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important;
-  align-items: flex-end; gap: 8px; pointer-events: none; }
+  flex-direction: column-reverse !important; align-items: flex-end; gap: 8px; pointer-events: none; }
 #qwen-float > * { pointer-events: auto; }
 #qwen-toggle { width: auto !important; flex: 0 0 auto; border-radius: 999px; box-shadow: 0 4px 14px rgba(0, 0, 0, .25); }
-#qwen-panel { display: none; width: 100%; max-height: 78vh; overflow-y: auto; padding: 10px; border-radius: 14px;
-  border: 1px solid var(--border-color-primary); background: var(--background-fill-primary);
+#qwen-panel { display: none; width: 100%; max-height: 86vh; overflow-y: auto; overflow-x: hidden; padding: 10px; border-radius: 14px;
+  gap: 8px !important; border: 1px solid var(--border-color-primary); background: var(--background-fill-primary);
   box-shadow: 0 10px 32px rgba(0, 0, 0, .3); }
 #qwen-float.open #qwen-panel { display: flex; }
+#qwen-panel .block { padding: 0 !important; border: none !important; box-shadow: none !important; background: transparent; }
+#qwen-head { align-items: center; flex-wrap: nowrap !important; gap: 6px; }
+#qwen-title { flex: 1 1 auto; }
+#qwen-title p { margin: 0; font-size: 15px; }
+#qwen-chat { border: 1px solid var(--border-color-primary) !important; border-radius: 10px !important; }
+#qwen-input { flex-wrap: nowrap !important; gap: 6px; align-items: stretch; }
+#qwen-where p { margin: 0; font-size: 12px; opacity: .7; }
+#qwen-fill { flex-wrap: nowrap !important; gap: 6px; }
+#qwen-fill button { font-size: 13px; }
+#qwen-settings { border-radius: 10px; }
 .desk-toolbar { background: linear-gradient(90deg, #111827, #1f2937); border-radius: 14px; padding: 8px 14px;
   align-items: center; }
 .desk-toolbar .prose, .desk-toolbar .prose * { color: #f3f4f6 !important; }
@@ -2282,10 +2292,11 @@ QWEN_FLOAT_JS = r"""
 if (!window.__qwenFloat) {
   window.__qwenFloat = true;
   document.addEventListener('click', (e) => {
-    const toggle = e.target.closest && e.target.closest('#qwen-toggle');
-    if (!toggle) return;
+    const hit = e.target.closest && e.target.closest('#qwen-toggle, #qwen-close');
+    if (!hit) return;
     const box = document.querySelector('#qwen-float');
-    if (box) box.classList.toggle('open');
+    if (!box) return;
+    if (hit.id === 'qwen-close') box.classList.remove('open'); else box.classList.toggle('open');
   });
 }
 """
@@ -3326,36 +3337,39 @@ with gr.Blocks(title="AI Image Lab") as demo:
     # The Qwen chat lives outside the tabs, in a floating panel, so it is there on every tab. The button toggles a class
     # (QWEN_FLOAT_JS), the chat components and their events are the same ones the 🧩 tab used to hold.
     with gr.Column(elem_id="qwen-float"):
-        gr.Button("💬 Qwen 助手（每個分頁都能用）", elem_id="qwen-toggle", size="sm")
+        gr.Button("💬 Qwen 助手", elem_id="qwen-toggle", size="sm")
         gr.HTML("", js_on_load=QWEN_FLOAT_JS, apply_default_css=False, elem_id="qwen-float-js")
         with gr.Column(elem_id="qwen-panel"):
-            gr.Markdown(
-                "用本機 qwen3.5:9b 聊你想要的畫面或影片動作：它會追問、建議，想好了會把定稿放在一個區塊裡。"
-                "按「填入 Prompt 欄」或「填入影片情境」就會把**最後一個**定稿搬過去，之後照常生成。"
-                "每則回覆要載入模型約 7～12 秒，答完就卸載，不佔顯卡；聊天和生圖不會同時跑。"
-                "內容過濾與成人規則照樣適用。"
-            )
-            pz_chat = gr.Chatbot(label="和 Qwen 聊 prompt", height=320)
-            pz_chat_msg = gr.Textbox(
-                label="想說的話（Enter 送出，Ctrl+Enter 換行）", lines=2, elem_id="pz-chat-msg",
-                placeholder="例如：我想要一個女生在咖啡廳窗邊看書的畫面，幫我想得更具體")
-            with gr.Row():
-                pz_chat_send_btn = gr.Button("送出", variant="primary", elem_id="pz-chat-send")
+            with gr.Row(elem_id="qwen-head", equal_height=True):
+                gr.Markdown("**💬 Qwen 助手**　本機 qwen3.5:9b", elem_id="qwen-title")
+                pz_chat_clear_btn = gr.Button("清除對話", size="sm", min_width=84, elem_id="qwen-clear")
+                gr.Button("✕", size="sm", min_width=40, elem_id="qwen-close")
+            pz_chat = gr.Chatbot(
+                height="40vh", elem_id="qwen-chat", show_label=False, placeholder=(
+                    "跟我說你想要的畫面或影片動作，我會追問、給建議；想好了我會把定稿放在一個區塊，"
+                    "再用下面的按鈕搬到欄位裡。也可以直接叫我調設定，例如「臉要更像底圖」「這張要直式」。"))
+            with gr.Row(elem_id="qwen-input", equal_height=True):
+                pz_chat_msg = gr.Textbox(
+                    show_label=False, lines=2, max_lines=5, elem_id="pz-chat-msg", scale=5,
+                    placeholder="想說的話　Enter 送出，Ctrl+Enter 換行")
+                pz_chat_send_btn = gr.Button("送出", variant="primary", elem_id="pz-chat-send", scale=1, min_width=64)
                 gr.HTML("", js_on_load=CHAT_KEYS_JS, apply_default_css=False, elem_id="pz-chat-keys")
-                pz_chat_prompt_btn = gr.Button("➡️ 填入 Prompt 欄")
-                pz_chat_motion_btn = gr.Button("➡️ 填入影片情境")
-                pr_chat_add_btn = gr.Button("➡️ 加進人物清單")
-                pz_chat_clear_btn = gr.Button("清除對話")
-            with gr.Row():
+            gr.Markdown("把定稿放到：", elem_id="qwen-where")
+            with gr.Row(elem_id="qwen-fill", equal_height=True):
+                pz_chat_prompt_btn = gr.Button("Prompt 欄", size="sm", min_width=80)
+                pz_chat_motion_btn = gr.Button("影片情境", size="sm", min_width=80)
+                pr_chat_add_btn = gr.Button("人物清單", size="sm", min_width=80)
+            with gr.Accordion("⚙️ 設定建議（讓 Qwen 幫你調參數）", open=False, elem_id="qwen-settings"):
                 pz_chat_auto = gr.Checkbox(
-                    value=True, label="Qwen 建議的設定自動套用（會顯示改了什麼；不勾就要按右邊的按鈕才套用）")
-                pz_chat_apply_btn = gr.Button("⚙️ 套用 Qwen 的設定建議")
-                pz_chat_undo_btn = gr.Button("↩ 還原上次套用")
-            gr.Markdown(
-                "可以直接叫它調設定，例如「臉想要更像底圖」「這張要直式」「多一點細節」：它會回答並附上設定區塊，"
-                "頁面驗證範圍後套到下面的控制項。**只能調**重畫強度、Pony／Z-Image 的 Steps 和 CFG、畫布比例、"
-                "只出 Pony 底圖、批次張數、用 Qwen 改寫；內容分級、seed、角色、負面詞和安全設定它改不了。",
-                elem_classes="desk-hint")
+                    value=True, label="自動套用 Qwen 建議的設定（會顯示改了什麼）")
+                with gr.Row():
+                    pz_chat_apply_btn = gr.Button("套用建議", size="sm")
+                    pz_chat_undo_btn = gr.Button("↩ 還原上次套用", size="sm")
+                gr.Markdown(
+                    "可以調：重畫強度、Pony／Z-Image 的 Steps 和 CFG、畫布比例、只出 Pony 底圖、批次張數、用 Qwen 改寫。"
+                    "內容分級、seed、角色、負面詞和安全設定它改不了。\n\n"
+                    "每則回覆要載入模型約 7～12 秒，答完就卸載、不佔顯卡；聊天和生圖不會同時跑；內容過濾與成人規則照樣適用。",
+                    elem_classes="desk-hint")
             pz_chat_prev = gr.State(None)
 
 
