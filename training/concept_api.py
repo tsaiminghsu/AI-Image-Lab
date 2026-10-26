@@ -221,6 +221,7 @@ class Runner:
         self.clock = time.monotonic
         self.zimage_jobs_dir = cc.ZIMAGE_JOBS_DIR                 # where the z-image-colab queue keeps its job files
         self.zimage_sessions_log = os.path.join(REPO_ROOT, "output", "zimage", "zimage_sessions.jsonl")
+        self.on_line = None   # on_line(job_id, text): every state line of an H3 session, for a caller that shows a live log
 
     # -- lifecycle
     def start(self):
@@ -478,6 +479,8 @@ class Runner:
         reader.start()
         for line in proc.stderr:
             line = line.strip()
+            if line and self.on_line:
+                self.on_line(job_id, line)
             if "DRIVE_CONSENT_NEEDED" in line:
                 self._update(job_id, status=WAITING, message="等使用者按 Google Drive 同意",
                              needs_user_action="請在瀏覽器按 Google Drive 的同意，按完後說一聲，再呼叫 consent_done")

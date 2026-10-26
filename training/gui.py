@@ -34,6 +34,7 @@ import chat_settings
 import desk_chat
 import face_swap
 import cloud_video
+import colab_panel
 import comfyui_client as client
 import gallery_log
 import generate_character as gc
@@ -51,6 +52,7 @@ import prompt_chat
 import pose_skeletons
 import resource_policy as rp
 import scene_library
+import studio_api
 import talking_head
 import prompt_rewrite
 import translate_prompt
@@ -997,6 +999,93 @@ def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, s
 
 
 # --- 🧬 random fictional adult characters from common traits (training/persona_roll.py) ---------------------------
+
+
+# --- ☁️ Colab 生成: pictures and clips on Colab, started and followed from the page (training/colab_panel.py) -----------
+
+
+def _colab_say(text):
+    _console_line(f"[{datetime.datetime.now():%H:%M:%S}] [Colab] {text}")
+
+
+@_show_usage_errors
+def colab_images_estimate(prompt, aspect, count):
+    """「預估」: nothing is queued and no compute unit is spent."""
+    result = colab_panel.request_images(prompt, aspect, count, confirm=False)
+    _colab_say(f"預估生圖：{int(count)} 張 {aspect}")
+    return colab_panel.estimate_text(result) + colab_panel.queue_warning(colab_panel.pending_zimage_jobs())
+
+
+@_show_usage_errors
+def colab_images_start(prompt, aspect, count, sure):
+    if not sure:
+        raise gc.UsageError("請先勾選「我了解會花 Colab 運算單位」")
+    result = colab_panel.request_images(prompt, aspect, count, confirm=True)
+    _colab_say(f"開始生圖：{int(count)} 張 {aspect}，工作 {result['job_id']}")
+    gr.Info("已排入佇列，下面會即時顯示狀態；每台新的 Colab VM 要你在瀏覽器按一次 Google Drive 同意")
+    return False
+
+
+def colab_pick_image(evt: gr.SelectData):
+    """Click on a picture of the wall -> its id (the only way to choose an H3 first frame)."""
+    image_id = colab_panel.id_from_caption(_wall_caption(evt.value))
+    return image_id, (f"已選首幀：`{image_id}`" if image_id else "這張圖不是作品牆上的圖，不能當首幀")
+
+
+@_show_usage_errors
+def colab_video_estimate(image_id, description, soundscape, duration, locked, static):
+    result = colab_panel.request_video(image_id, description, soundscape, duration, locked, static, confirm=False)
+    _colab_say(f"預估影片：首幀 {image_id}，{int(duration)} 秒")
+    return colab_panel.estimate_text(result)
+
+
+@_show_usage_errors
+def colab_video_start(image_id, description, soundscape, duration, locked, static, sure):
+    if not sure:
+        raise gc.UsageError("請先勾選「我了解會花 Colab 運算單位」")
+    result = colab_panel.request_video(image_id, description, soundscape, duration, locked, static, confirm=True)
+    _colab_say(f"開始影片：首幀 {image_id}，{int(duration)} 秒，工作 {result['job_id']}")
+    gr.Info("已排入佇列，下面會即時顯示狀態；每個 session 要在瀏覽器按一次 Google Drive 同意，Docker Desktop 要開著")
+    return False
+
+
+@_show_usage_errors
+def colab_consent_done():
+    colab_panel.consent_done()
+    _colab_say("使用者按了「我按好了」（Google Drive 同意）")
+    gr.Info("已通知，會繼續")
+
+
+@_show_usage_errors
+def colab_cancel():
+    result = colab_panel.cancel_current()
+    _colab_say(f"要求取消：{result['job_id']}")
+    gr.Info(result["message"])
+
+
+def colab_check():
+    _colab_say("檢查環境（免費）")
+    return (colab_panel.preflight_summary(colab_panel.preflight()) + "\n\n"
+            + colab_panel.status_summary(colab_panel.colab_status()))
+
+
+def colab_stop():
+    _colab_say("手動停止 Colab runtime")
+    return colab_panel.stop_colab()
+
+
+def colab_refresh(wall_signature):
+    """Timer tick: (job card, consent banner visible, consent button, cancel button, log, job table, image wall,
+    clip wall, signature). The two walls are only rebuilt when the set of files changed."""
+    job = colab_panel.current_job()
+    images, videos = colab_panel.wall("image"), colab_panel.wall("video")
+    signature = [c for _, c in images] + [c for _, c in videos]
+    changed = signature != wall_signature
+    waiting = colab_panel.waiting_for_you(job)
+    log = studio_api.read_log(job["job_id"]) if job else ""
+    return (colab_panel.describe_job(job), gr.update(visible=waiting), gr.update(visible=colab_panel.is_active(job)),
+            log, colab_panel.jobs_table(),
+            images if changed else gr.update(), videos if changed else gr.update(), signature)
 
 
 def _persona_say(text):
@@ -3785,6 +3874,80 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     pr_tpl_refresh_btn.click(persona_template_refresh, inputs=None, outputs=pr_tpl_gallery)
                     pr_tpl_delete_btn.click(persona_template_delete, inputs=[pr_tpl_id],
                                             outputs=[pr_tpl_status, pr_tpl_gallery, pr_tpl_id, pr_tpl_text])
+                with gr.Tab("☁️ Colab 生成") as colab_tab:
+                    gr.Markdown(
+                        "在這裡直接叫 Colab 生圖（Z-Image）和生影片（MiniMax H3），並看到每一步的狀態——不需要 Claude。"
+                        "流程：**填欄位 → 按「預估」看花費 → 勾「我了解會花 Colab 運算單位」→ 按「開始」**；"
+                        "沒有勾選或沒按預估，什麼都不會送出，也不會花運算單位。\n\n"
+                        "要你自己做的事：**Docker Desktop 要開著**；**每台新的 Colab VM 會開 Google Drive 同意頁**，"
+                        "按完後回來按「我按好了」（沒按也能跑，只是會重新下載約 20 GB 且什麼都不存）；第一次要登入 Google。"
+                        "影片的首幀只能是下面作品牆上的圖（本專案 Colab 生的虛構成人圖），**不能上傳**，這是年齡安全的規則。"
+                    )
+                    with gr.Row():
+                        colab_check_btn = gr.Button("🔍 檢查環境（免費）", size="sm")
+                        colab_stop_btn = gr.Button("🛑 強制停止 Colab（避免繼續計費）", size="sm", variant="stop")
+                    colab_check_out = gr.Textbox(label="環境檢查／停止結果", lines=6, interactive=False, visible=True)
+                    gr.Markdown("## 目前的工作")
+                    colab_card = gr.Markdown(colab_panel.describe_job(colab_panel.current_job()))
+                    with gr.Row(visible=False) as colab_consent_row:
+                        gr.Markdown("**🙋 Google Drive 同意頁已在瀏覽器開啟。** 按完「允許」之後，按右邊的按鈕讓流程繼續。")
+                        colab_consent_btn = gr.Button("✅ 我按好了", variant="primary")
+                    colab_cancel_btn = gr.Button("⏹ 取消目前的工作（進行中的 session 會先跑完）", visible=False, size="sm")
+                    colab_log = gr.Textbox(label="即時日誌（每 4 秒更新；Colab 每個步驟都在這裡）", lines=14, max_lines=22,
+                                           interactive=False, autoscroll=True)
+                    with gr.Row():
+                        with gr.Column():
+                            gr.Markdown("## 🖼️ 生圖（Z-Image Turbo，Colab L4）")
+                            colab_prompt = gr.Textbox(label="Prompt（中文或英文；圖裡的人一定是成年人）", lines=3,
+                                                      placeholder="例如：一位三十歲的成年女性在咖啡廳窗邊看書，午後的陽光")
+                            with gr.Row():
+                                colab_aspect = gr.Radio(list(studio_api.ASPECTS), value="9:16", label="比例")
+                                colab_count = gr.Slider(1, studio_api.MAX_IMAGES, value=2, step=1, label="張數")
+                            colab_img_est_btn = gr.Button("預估")
+                            colab_img_est = gr.Markdown()
+                            colab_img_sure = gr.Checkbox(value=False, label="我了解會花 Colab 運算單位")
+                            colab_img_btn = gr.Button("開始生圖", variant="primary")
+                        with gr.Column():
+                            gr.Markdown("## 🎬 生影片（MiniMax H3，Colab A100）")
+                            colab_pick_id = gr.State(None)
+                            colab_picked = gr.Markdown("先在下面「作品牆」點一張圖當首幀。")
+                            colab_desc = gr.Textbox(label="影片描述（英文或中文：首幀裡有什麼、做一個動作、運鏡）", lines=3)
+                            colab_sound = gr.Textbox(label="環境聲（選填）")
+                            with gr.Row():
+                                colab_duration = gr.Radio(list(studio_api.DURATIONS), value=5, label="秒數")
+                                colab_locked = gr.Checkbox(value=False, label="固定鏡頭")
+                                colab_static = gr.Checkbox(value=False, label="人物保持靜止")
+                            colab_vid_est_btn = gr.Button("預估")
+                            colab_vid_est = gr.Markdown()
+                            colab_vid_sure = gr.Checkbox(value=False, label="我了解會花 Colab 運算單位")
+                            colab_vid_btn = gr.Button("開始生影片", variant="primary")
+                    gr.Markdown("## 作品牆")
+                    colab_wall_sig = gr.State([])
+                    colab_img_wall = gr.Gallery(value=colab_panel.wall("image"), label="圖片（點一張當影片首幀）", columns=4,
+                                                height=300, object_fit="contain", allow_preview=True)
+                    colab_vid_wall = gr.Gallery(value=colab_panel.wall("video"), label="影片", columns=3, height=260,
+                                                object_fit="contain", allow_preview=True)
+                    gr.Markdown("## 最近的工作")
+                    colab_jobs = gr.Markdown(colab_panel.jobs_table())
+                    colab_timer = gr.Timer(4)
+                    colab_timer.tick(colab_refresh, inputs=[colab_wall_sig],
+                                     outputs=[colab_card, colab_consent_row, colab_cancel_btn, colab_log, colab_jobs,
+                                              colab_img_wall, colab_vid_wall, colab_wall_sig], show_progress="hidden")
+                    colab_check_btn.click(colab_check, inputs=None, outputs=colab_check_out)
+                    colab_stop_btn.click(colab_stop, inputs=None, outputs=colab_check_out)
+                    colab_img_est_btn.click(colab_images_estimate, inputs=[colab_prompt, colab_aspect, colab_count],
+                                            outputs=colab_img_est)
+                    colab_img_btn.click(colab_images_start, inputs=[colab_prompt, colab_aspect, colab_count, colab_img_sure],
+                                        outputs=colab_img_sure)
+                    colab_img_wall.select(colab_pick_image, inputs=None, outputs=[colab_pick_id, colab_picked])
+                    colab_vid_est_btn.click(colab_video_estimate,
+                                            inputs=[colab_pick_id, colab_desc, colab_sound, colab_duration, colab_locked,
+                                                    colab_static], outputs=colab_vid_est)
+                    colab_vid_btn.click(colab_video_start,
+                                        inputs=[colab_pick_id, colab_desc, colab_sound, colab_duration, colab_locked,
+                                                colab_static, colab_vid_sure], outputs=colab_vid_sure)
+                    colab_consent_btn.click(colab_consent_done, inputs=None, outputs=None)
+                    colab_cancel_btn.click(colab_cancel, inputs=None, outputs=None)
                 with gr.Tab("🎬 導演台") as desk_tab:
                     _desk_items, _desk_paths = desk_library()
                     with gr.Column(elem_classes="dk-app"):
@@ -4841,6 +5004,10 @@ if __name__ == "__main__":
     # Here, not at import: importing gui.py (the offline build check, a REPL) must not start a thread
     # that could launch ComfyUI and run a queued job.
     _SCHEDULER.start()
+    # The Colab tab's jobs: whatever was mid-run when the GUI last stopped is marked interrupted (never re-run), then the
+    # one-at-a-time runner starts. studio_api.py started on its own (port 7864) shares this job folder: use one of the two.
+    studio_api.store.mark_interrupted()
+    studio_api.runner.start()
     _recover_unfinished_clips()
     # The picture / video tab writes under <repo>/outputs/h3_local, outside the working directory when the GUI is started
     # from training/ (the documented way): Gradio refuses to show files outside the cwd and the temp dir unless the

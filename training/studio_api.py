@@ -127,6 +127,21 @@ def library(kind=None):
     return sorted(items, key=lambda m: m.get("created_at", ""), reverse=True)
 
 
+JOB_ID_RE = re.compile(r"[A-Za-z0-9-]{1,80}")
+
+
+def read_log(job_id, tail=200):
+    """The last `tail` lines of a job's log as one string ("" when it has none). The id is matched against a fixed
+    pattern before it becomes part of a path."""
+    if not JOB_ID_RE.fullmatch(job_id or ""):
+        return ""
+    path = os.path.join(STUDIO_ROOT, "jobs", f"{job_id}.log")
+    if not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return "".join(f.readlines()[-tail:])
+
+
 def find_image(image_id):
     """(png path, sidecar) of a wall picture, or an HTTPException. The sha256 must still match: a file swapped in
     by hand is not a picture this project generated."""
@@ -200,6 +215,23 @@ class StudioRunner(ca.Runner):
     def __init__(self, store):
         super().__init__(store)
         self.translate = translate_prompt.translate_to_english
+        self.on_line = self.log_line   # H3 state lines go to the job's log file, which a page can show while it runs
+
+    # -- the job's log: one timestamped line per state change or Colab output line, for a live view
+    def log_path(self, job_id):
+        return os.path.join(STUDIO_ROOT, "jobs", f"{job_id}.log")
+
+    def log_line(self, job_id, text):
+        os.makedirs(os.path.join(STUDIO_ROOT, "jobs"), exist_ok=True)
+        with open(self.log_path(job_id), "a", encoding="utf-8", newline="\n") as f:
+            f.write(f"[{datetime.datetime.now():%H:%M:%S}] {text}\n")
+
+    def _update(self, job_id, **fields):
+        if fields.get("message"):
+            self.log_line(job_id, fields["message"])
+        if fields.get("needs_user_action"):
+            self.log_line(job_id, "需要你動手：" + fields["needs_user_action"])
+        return super()._update(job_id, **fields)
 
     def enqueue(self, kind, params, total):
         job = {"job_id": f"{kind}-{datetime.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}", "kind": kind,
@@ -278,6 +310,8 @@ class StudioRunner(ca.Runner):
                               text=True, encoding="utf-8", errors="replace", env=env, cwd=REPO_ROOT)
             waiting = False
             for line in proc.stdout:
+                if line.strip():
+                    self.log_line(job_id, line.rstrip())
                 if "consent" in line.lower() and "drive" in line.lower():
                     waiting = True
                     self._update(job_id, status=ca.WAITING, message="等使用者按 Google Drive 同意",
