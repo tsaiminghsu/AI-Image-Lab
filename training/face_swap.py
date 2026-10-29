@@ -20,8 +20,12 @@ No gradio here.
 import hashlib
 import json
 import os
+import shutil
+import tempfile
 import time
 
+import face_enact
+import face_restore
 import face_swap_fix
 import generate_character as gc
 
@@ -164,7 +168,29 @@ def _faces(analyser, img):
             faces = analyser.get(img)
         finally:
             analyser.prepare(ctx_id=-1, det_size=(640, 640))
+    if not faces and hasattr(img, "shape"):
+        faces = _faces_padded(analyser, img)
     return faces
+
+
+def _faces_padded(analyser, img):
+    """An extreme close-up (the face fills the frame) is missed by the detector, which expects some margin: look again on a copy
+    with half the picture added on every side, and move the faces back into the coordinates of `img`."""
+    import cv2
+    import numpy as np
+
+    pad = max(img.shape[:2]) // 2
+    big = cv2.copyMakeBorder(img, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    found = analyser.get(big)
+    for face in found:
+        for name in ("bbox", "kps", "landmark_2d_106", "landmark_3d_68"):
+            value = getattr(face, name, None)
+            if value is not None:
+                shifted = np.array(value, dtype=np.float32)
+                shifted[..., 0] -= pad
+                shifted[..., 1] -= pad
+                setattr(face, name, shifted)
+    return found
 
 
 def _nearest_face(faces, face):
@@ -232,6 +258,10 @@ def swap(
     fix=None,
     pose_analyser=None,
     fixer=face_swap_fix,
+    enact=False,
+    enactor=None,
+    restore=None,
+    restorer=face_restore,
 ):
     """Put the face of `source` on the chosen face(s) of `target` and save the picture. Returns {"output", "record",
     "faces_swapped", "similarity", "faces_in_target"}. `similarity` is the cosine between the source face and the swapped
@@ -247,6 +277,14 @@ def swap(
     ok, message = model_status() if model_ok is None else model_ok
     if not ok:
         raise gc.UsageError(message)
+    if enact and enactor is None:
+        ok, message = face_enact.status()
+        if not ok:
+            raise gc.UsageError(message)
+    if restore and restorer is face_restore:
+        ok, message = face_restore.status(restore["model"])
+        if not ok:
+            raise gc.UsageError(message)
     if analyser is None:
         say("載入臉部偵測模型 buffalo_l（第一次要幾秒）…")
     analyser = analyser or _default_analyser()
@@ -264,12 +302,45 @@ def swap(
     if swapper is None:
         say(f"載入換臉模型 {MODEL_NAME}（約 529 MiB，第一次要幾秒）…")
     swapper = swapper or _default_swapper()
-    result = target_img.copy()
     started = time.time()
-    for number, face in enumerate(chosen, 1):
+    swap_on = target_img
+    work = None
+    if enact:
+        # Face enactment: the swap model bends a side-on or open-mouthed face, so give it a face with the source's (frontal,
+        # closed-mouth) angle and expression, swap, then enact the swapped picture back to the target's angle and expression.
+        enactor = enactor or face_enact
+        work = tempfile.mkdtemp(prefix="faceswap_enact_")
+        try:
+            say("角度／表情校正 1/2：把要換臉的圖調成來源臉的角度與表情（LivePortrait，第一次要載入模型）…")
+            framed = enactor.reenact(target, source, os.path.join(work, "frontal.png"))
+            swap_on = read(framed)
+            framed_faces = _faces(analyser, swap_on)
+            chosen_framed = [_nearest_face(framed_faces, f) for f in chosen]
+            if not framed_faces or None in chosen_framed:
+                raise gc.UsageError("角度／表情校正後找不到臉，這張圖不適合校正：請關掉校正再試")
+            chosen_on = chosen_framed
+        except Exception:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+    else:
+        chosen_on = chosen
+    result = swap_on.copy()
+    for number, face in enumerate(chosen_on, 1):
         say(f"換第 {number}/{len(chosen)} 張臉…")
         result = swapper.get(result, face, source_face, paste_back=True)
     say(f"換臉完成，用了 {time.time() - started:.1f} 秒（CPU）")
+    if enact:
+        try:
+            say("角度／表情校正 2/2：把換好的臉調回原圖的角度與表情…")
+            swapped_path = os.path.join(work, "swapped.png")
+            write(swapped_path, result)
+            result = read(enactor.reenact(swapped_path, target, os.path.join(work, "restored.png")))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        if getattr(result, "shape", None) != getattr(target_img, "shape", None):
+            import cv2
+
+            result = cv2.resize(result, (target_img.shape[1], target_img.shape[0]))
     fixes = []
     if fix is not None:  # colour match / keep the original mouth / keep the original eyes (face_swap_fix)
         if pose_analyser is None:
@@ -288,6 +359,16 @@ def swap(
             fixes += [n for n in the_plan["notes"] if n not in fixes]
             say(f"修正第 {number} 張臉：{'、'.join(the_plan['notes']) or '不需要修正'}"
                 f"｜嘴張開度 {mouth_open}｜眼睛張開度 {eye_open}")  # fmt: skip
+    restored_with = None
+    if restore:  # GFPGAN / CodeFormer on the swapped face(s): the swap model only works at 128 px
+        say(f"臉部修復（{restore['model']}，強度 {restore['strength']:g}）…")
+        located = _faces(analyser, result)
+        targets = [m for m in (_nearest_face(located, f) for f in chosen) if m is not None]
+        if not targets:
+            say("臉部修復：換完的圖裡找不到臉，略過")
+        else:
+            result = restorer.restore_faces(result, targets, restore["model"], restore["strength"])
+            restored_with = restore["model"]
     stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
     out_path = out_path or os.path.join(OUT_DIR, f"swap_{stamp}_{_sha(target)[:6]}_{_sha(source)[:6]}.png")
     write(out_path, result)
@@ -312,6 +393,8 @@ def swap(
         "declared_fictional_adults": bool(declared),
         "faces_in_source": len(source_faces),
         "fixes": fixes,
+        "enacted": bool(enact),
+        "restored_with": restored_with,
         "faces_in_target": len(target_faces),
         "faces_swapped": len(chosen),
         "which": which,
@@ -323,7 +406,7 @@ def swap(
     with open(record, "w", encoding="utf-8") as f:
         json.dump(info, f, ensure_ascii=False, indent=1)
     return {"output": out_path, "record": record, "faces_swapped": len(chosen), "similarity": similarity, "fixes": fixes,
-            "faces_in_target": len(target_faces)}  # fmt: skip
+            "enacted": bool(enact), "restored_with": restored_with, "faces_in_target": len(target_faces)}  # fmt: skip
 
 
 # --- is this a good face to swap onto? ----------------------------------------------------------------------------------

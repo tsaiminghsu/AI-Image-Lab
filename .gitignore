@@ -3,6 +3,7 @@
 /ComfyUI/
 /MuseTalk/
 /SadTalker/
+/LivePortrait/
 
 # Model weights - large binaries, sourced separately (see README.md "模型" section)
 /models/

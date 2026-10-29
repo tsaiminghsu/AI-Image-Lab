@@ -507,3 +507,16 @@ def test_the_gui_streams_the_swap_and_checks_the_source_picture():
     assert "face_swap.source_advice(" in handler and "log=log" in handler
     for needle in ("face_swap_source_check", "fs_source_check", "fs_log", "fs_upload.upload, fs_upload.clear"):
         assert needle in gui, needle
+
+
+def test_the_gui_lets_gradio_show_the_swap_results_folder():
+    """Gradio refuses to show a file outside the cwd (training/) and the temp dir unless its folder is allowed: a swap that
+    finished fine ended in InvalidPathError on 2026-10-28 because outputs/face_swap was not in allowed_paths."""
+    gui = open(os.path.join(os.path.dirname(__file__), "..", "training", "gui.py"), encoding="utf-8").read()
+    assert "allowed_paths=[od.current(), face_swap.OUT_DIR]" in gui
+
+
+def test_the_swap_button_does_not_cover_its_own_log_box_while_running():
+    gui = open(os.path.join(os.path.dirname(__file__), "..", "training", "gui.py"), encoding="utf-8").read()
+    start = gui.index("fs_btn.click(")
+    assert 'show_progress="minimal"' in gui[start : gui.index(")  # fmt: skip", start)]

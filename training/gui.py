@@ -32,6 +32,8 @@ import browser_guard
 import caption_image
 import chat_settings
 import desk_chat
+import face_enact
+import face_restore
 import face_swap
 import cloud_video
 import colab_panel
@@ -1301,6 +1303,11 @@ def face_swap_status():
     return "✅ 換臉模型已就緒" if ok else f"⚠️ {message}"
 
 
+def face_enact_status():
+    ok, message = face_enact.status()
+    return "✅ LivePortrait 已就緒" if ok else f"⚠️ {message}"
+
+
 def gallery_to_swap(rec_id, image_kind):
     """The selected gallery picture becomes the picture to put a face on (it was made by this tool: no declaration).
     Returns it twice: for the image box (which Gradio copies to a cache) and as the remembered original path."""
@@ -1377,7 +1384,7 @@ FS_EYES_CHOICES = [("自動（原圖閉眼或瞇眼時，把眼睛換回原圖�
 
 @_show_usage_errors
 def face_swap_run(target, target_origin, source_mode, character, anchor, upload, which, declared, refine, refine_denoise,
-                  fix_color, fix_mouth, fix_eyes, progress=gr.Progress()):
+                  fix_color, fix_mouth, fix_eyes, enact=False, restore_model="none", restore_strength=0.7, progress=gr.Progress()):
     """The 🔄 tab: put a fictional character's face on a picture. Both pictures must be this tool's own or declared to be
     fictional adults (face_swap.check_sources); the swap runs on the CPU, the optional repaint is a light Z-Image pass.
     Streams (picture, note, log) like the other generating tabs: every step is in the page's log box and in the terminal, with
@@ -1419,7 +1426,8 @@ def face_swap_run(target, target_origin, source_mode, character, anchor, upload,
             try:
                 result = face_swap.swap(
                     target, source, which=which, declared=bool(declared), log=log,
-                    fix={"color": bool(fix_color), "mouth": fix_mouth, "eyes": fix_eyes})  # fmt: skip
+                    fix={"color": bool(fix_color), "mouth": fix_mouth, "eyes": fix_eyes}, enact=bool(enact),
+                    restore=None if restore_model in (None, "none") else {"model": restore_model, "strength": float(restore_strength)})  # fmt: skip
             except gc.UsageError as exc:
                 log(f"✖ {exc}")
                 return None, f"⚠️ {exc}"
@@ -1451,6 +1459,8 @@ def face_swap_run(target, target_origin, source_mode, character, anchor, upload,
             else:
                 verdict = "" if score is None else f"｜和來源臉的相似度 **{score}**（同一個人通常 ≥ 0.5）"
         log(f"✔ 完成，共 {time.time() - started:.1f} 秒")
+        if result["restored_with"]:
+            warnings.append(f"已用 {result['restored_with']} 修復臉部（強度 {float(restore_strength):g}）；修復會讓相似度掉一點")
         if result["fixes"]:
             warnings.insert(0, "已修正：" + "、".join(result["fixes"]) + "（換回原圖的部分不會被換臉，所以相似度會低一點）")
         note = (f"✔ 用{used}的臉，換了 {result['faces_swapped']} 張臉（圖裡共 {result['faces_in_target']} 張）{verdict}"
@@ -3762,6 +3772,23 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             fs_fix_color = gr.Checkbox(value=True, label="膚色校正（讓換上的臉的顏色貼近原圖）", scale=2)
                             fs_fix_mouth = gr.Dropdown(FS_MOUTH_CHOICES, value="auto", label="嘴", scale=3)
                             fs_fix_eyes = gr.Dropdown(FS_EYES_CHOICES, value="auto", label="眼睛", scale=3)
+                    with gr.Accordion("🎭 角度／表情校正（Face Enactment，側臉或張嘴時用）", open=False):
+                        gr.Markdown(
+                            "換臉模型對側臉、低頭、張大嘴的目標會把臉換變形。打開後：先用 LivePortrait 把**要換臉的圖**調成來源臉的角度和表情"
+                            "（正面、閉嘴），換臉，再把換好的臉**調回原圖的角度和表情**。多兩次 LivePortrait（每次幾秒到十幾秒，用 GPU），"
+                            "整張臉會被重畫兩次所以會再軟一點；預設關閉，正臉不需要。",
+                            elem_classes="desk-hint")  # fmt: skip
+                        fs_enact = gr.Checkbox(value=False, label="用角度／表情校正換臉")
+                        fs_enact_status = gr.Markdown(face_enact_status())
+                    with gr.Accordion("✨ 臉部修復（GFPGAN／CodeFormer，修換完偏軟）", open=False):
+                        gr.Markdown(
+                            "換臉模型只做 128 像素，換完的臉偏軟。這裡用 512 像素的臉部修復模型（CPU，約 2–5 秒）把換上的臉變清楚。"
+                            "實測（4 張）臉明顯變銳，但**相似度會掉 0.03–0.12**（強度越高掉越多，側臉最明顯）：強度 0.7 是折衷。"
+                            "GFPGAN 是 Apache-2.0；CodeFormer 只限非商用。模型檔要自己下載，缺檔時會告訴你網址。",
+                            elem_classes="desk-hint")  # fmt: skip
+                        with gr.Row():
+                            fs_restore_model = gr.Dropdown([("不修復", "none"), *face_restore.CHOICES], value="none", label="臉部修復模型", scale=3)
+                            fs_restore_strength = gr.Slider(0.2, 1.0, value=0.7, step=0.1, label="修復強度", scale=3)
                     fs_declared = gr.Checkbox(value=False, label=f"聲明：{face_swap.DECLARATION}（上傳的圖才需要）")
                     fs_btn = gr.Button("🔄 換臉", variant="primary")
                     fs_result = gr.Image(label="結果", interactive=False, height=520)
@@ -3784,14 +3811,16 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     fs_btn.click(
                         face_swap_run,
                         inputs=[fs_target, fs_target_origin, fs_source_mode, fs_character, fs_anchor, fs_upload, fs_which, fs_declared,
-                                fs_refine, fs_refine_denoise, fs_fix_color, fs_fix_mouth, fs_fix_eyes],
+                                fs_refine, fs_refine_denoise, fs_fix_color, fs_fix_mouth, fs_fix_eyes, fs_enact, fs_restore_model, fs_restore_strength],
                         outputs=[fs_result, fs_info, fs_log],
                         concurrency_id="gpu",
+                        show_progress="minimal",  # the full overlay covers the live log box this tab streams into
                     )  # fmt: skip
                     for _fs_source_event in (fs_upload.upload, fs_upload.clear, fs_anchor.change, fs_source_mode.input):
                         _fs_source_event(face_swap_source_check, inputs=[fs_source_mode, fs_character, fs_anchor, fs_upload],
                                          outputs=fs_source_check, show_progress="hidden")  # fmt: skip
                     fs_tab.select(face_swap_status, inputs=None, outputs=fs_status)  # the model may have been downloaded since
+                    fs_tab.select(face_enact_status, inputs=None, outputs=fs_enact_status)
                     gal_swap_btn.click(gallery_to_swap, inputs=[gal_sel, gal_kind], outputs=[fs_target, fs_target_origin])
                 with gr.Tab("🧬 人物產生器"):
                     gr.Markdown(
@@ -5016,6 +5045,7 @@ if __name__ == "__main__":
         server_name="127.0.0.1",
         server_port=7861,
         share=False,
-        allowed_paths=[od.current()],  # the output setting can add more while the GUI runs (_allow_output_dir)
+        # the output setting can add more while the GUI runs (_allow_output_dir); the face-swap tab shows <repo>/outputs/face_swap
+        allowed_paths=[od.current(), face_swap.OUT_DIR],
         css=DIRECTOR_CSS,  # only the director desk's own classes (Gradio 6 takes css at launch)
     )
