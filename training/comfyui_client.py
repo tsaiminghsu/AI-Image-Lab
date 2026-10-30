@@ -1024,19 +1024,29 @@ def build_img2img_plain_workflow(
 
 def build_inpaint_workflow(
     prompt, negative_prompt, seed, image_filename, mask_filename, denoise, grow, filename_prefix,
-    steps=STEPS, cfg=CFG, checkpoint=CHECKPOINT, lora_strength=None, feather=0, soften=0,
+    steps=STEPS, cfg=CFG, checkpoint=CHECKPOINT, lora_strength=None, feather=0, soften=0, reshape=False,
 ):
     """Redraw only the white area of mask_filename (hand-painted, white = repaint). Built on the plain img2img
     graph: the latent gets the mask as a noise mask, and the result is composited back onto the ORIGINAL pixels
     so everything outside the mask stays byte-identical (no VAE round trip). `grow` feathers the mask edge by
     that many pixels. feather blurs the mask used for the final paste (a soft seam instead of a hard cut-out edge);
     soften blurs the repainted pixels a little before the paste, for when a fresh render looks sharper than the
-    rest of the picture. Both are 0 = off (nodes absent, not zeroed)."""
+    rest of the picture. Both are 0 = off (nodes absent, not zeroed).
+
+    reshape=True lets the part change SHAPE or SIZE: the painted pixels are blanked before encoding
+    (VAEEncodeForInpaint) and sampled from scratch (denoise 1.0), so the old outline no longer anchors the new one.
+    The new shape can only appear inside the painted area, so the mask has to cover where it will grow."""
     wf = build_img2img_plain_workflow(prompt, negative_prompt, seed, image_filename, denoise, filename_prefix,
                                       steps=steps, cfg=cfg, checkpoint=checkpoint, lora_strength=lora_strength)
     wf["30"] = {"class_type": "LoadImageMask", "inputs": {"image": mask_filename, "channel": "red"}}
     wf["31"] = {"class_type": "GrowMask", "inputs": {"mask": ["30", 0], "expand": int(grow), "tapered_corners": True}}
-    wf["32"] = {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["21", 0], "mask": ["31", 0]}}
+    if reshape:
+        del wf["21"]
+        wf["32"] = {"class_type": "VAEEncodeForInpaint",
+                    "inputs": {"pixels": ["20", 0], "vae": ["4", 2], "mask": ["31", 0], "grow_mask_by": 6}}
+        wf["3"]["inputs"]["denoise"] = 1.0
+    else:
+        wf["32"] = {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["21", 0], "mask": ["31", 0]}}
     wf["3"]["inputs"]["latent_image"] = ["32", 0]
     paste_mask, paste_source = ["31", 0], ["8", 0]
     if int(feather) > 0:

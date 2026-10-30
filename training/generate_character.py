@@ -1256,13 +1256,16 @@ def gen_reference_img2img(prompt, extra_negative, tier, trigger, init_image_path
 
 def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, out_dir, seed, filename,
                 denoise=0.75, grow=12, checkpoint=None, style_positive=None, style_negative=None,
-                lora_strength=None, steps=None, cfg=None, feather=8, soften=1, adaptive=True, report=None):
+                lora_strength=None, steps=None, cfg=None, feather=8, soften=1, adaptive=True, report=None, reshape=False):
     """Redraw only the painted (white) part of mask_path on image_path (SDXL / Pony); the rest of the picture
     is kept pixel for pixel. Needs no face. prompt should describe what the painted area should become.
 
     adaptive=True (default) ignores feather/soften: the patch is blurred just enough to match the detail level
     of the original around it and the seam width follows the mask size (inpaint_blend); report(text) is told
-    what was chosen. adaptive=False uses the fixed feather/soften values inside the ComfyUI graph."""
+    what was chosen. adaptive=False uses the fixed feather/soften values inside the ComfyUI graph.
+
+    reshape=True is for changing a part's size or shape (denoise is then 1.0; see build_inpaint_workflow): paint
+    the area the part should grow into, not just the part as it is now."""
     checkpoint = checkpoint or DEFAULT_CUSTOM_CHECKPOINT
     if checkpoint not in client.CHECKPOINTS or checkpoint in client.SD15_CHECKPOINTS:
         raise UsageError(f"inpainting only supports SDXL / Pony checkpoints (got {checkpoint!r})")
@@ -1280,7 +1283,7 @@ def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, ou
         full_prompt, negative_prompt, seed, client.upload_reference_image(image_path),
         client.upload_reference_image(mask_path), denoise, grow, stem,
         checkpoint=client.CHECKPOINTS[checkpoint], feather=0 if adaptive else feather,
-        soften=0 if adaptive else soften, **kwargs)
+        soften=0 if adaptive else soften, reshape=reshape, **kwargs)
     img_path = os.path.join(out_dir, f"{stem}.png")
     if adaptive:
         from PIL import Image

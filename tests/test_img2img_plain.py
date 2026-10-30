@@ -66,3 +66,14 @@ def test_inpaint_feather_and_soften_add_nodes_only_when_on():
         for value in node["inputs"].values():
             if isinstance(value, list):
                 assert value[0] in soft
+
+
+def test_inpaint_reshape_blanks_the_painted_pixels_and_samples_from_scratch():
+    wf = client.build_inpaint_workflow("p", "n", 1, "i", "m", 0.5, 12, "o", reshape=True)
+    assert wf["32"]["class_type"] == "VAEEncodeForInpaint"
+    assert "21" not in wf and wf["3"]["inputs"]["denoise"] == 1.0
+    assert wf["3"]["inputs"]["latent_image"] == ["32", 0]
+    for node in wf.values():
+        for value in node["inputs"].values():
+            if isinstance(value, list):
+                assert value[0] in wf
