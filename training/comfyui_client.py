@@ -1024,21 +1024,34 @@ def build_img2img_plain_workflow(
 
 def build_inpaint_workflow(
     prompt, negative_prompt, seed, image_filename, mask_filename, denoise, grow, filename_prefix,
-    steps=STEPS, cfg=CFG, checkpoint=CHECKPOINT, lora_strength=None,
+    steps=STEPS, cfg=CFG, checkpoint=CHECKPOINT, lora_strength=None, feather=0, soften=0,
 ):
     """Redraw only the white area of mask_filename (hand-painted, white = repaint). Built on the plain img2img
     graph: the latent gets the mask as a noise mask, and the result is composited back onto the ORIGINAL pixels
     so everything outside the mask stays byte-identical (no VAE round trip). `grow` feathers the mask edge by
-    that many pixels so the seam blends."""
+    that many pixels. feather blurs the mask used for the final paste (a soft seam instead of a hard cut-out edge);
+    soften blurs the repainted pixels a little before the paste, for when a fresh render looks sharper than the
+    rest of the picture. Both are 0 = off (nodes absent, not zeroed)."""
     wf = build_img2img_plain_workflow(prompt, negative_prompt, seed, image_filename, denoise, filename_prefix,
                                       steps=steps, cfg=cfg, checkpoint=checkpoint, lora_strength=lora_strength)
     wf["30"] = {"class_type": "LoadImageMask", "inputs": {"image": mask_filename, "channel": "red"}}
     wf["31"] = {"class_type": "GrowMask", "inputs": {"mask": ["30", 0], "expand": int(grow), "tapered_corners": True}}
     wf["32"] = {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["21", 0], "mask": ["31", 0]}}
     wf["3"]["inputs"]["latent_image"] = ["32", 0]
+    paste_mask, paste_source = ["31", 0], ["8", 0]
+    if int(feather) > 0:
+        wf["34"] = {"class_type": "MaskToImage", "inputs": {"mask": ["31", 0]}}
+        wf["35"] = {"class_type": "ImageBlur", "inputs": {"image": ["34", 0], "blur_radius": int(feather),
+                                                          "sigma": max(0.5, int(feather) / 2)}}
+        wf["36"] = {"class_type": "ImageToMask", "inputs": {"image": ["35", 0], "channel": "red"}}
+        paste_mask = ["36", 0]
+    if int(soften) > 0:
+        wf["37"] = {"class_type": "ImageBlur", "inputs": {"image": ["8", 0], "blur_radius": int(soften),
+                                                          "sigma": max(0.5, int(soften) / 2)}}
+        paste_source = ["37", 0]
     wf["33"] = {"class_type": "ImageCompositeMasked",
-                "inputs": {"destination": ["20", 0], "source": ["8", 0], "x": 0, "y": 0,
-                           "resize_source": False, "mask": ["31", 0]}}
+                "inputs": {"destination": ["20", 0], "source": paste_source, "x": 0, "y": 0,
+                           "resize_source": False, "mask": paste_mask}}
     wf["9"]["inputs"]["images"] = ["33", 0]
     return wf
 

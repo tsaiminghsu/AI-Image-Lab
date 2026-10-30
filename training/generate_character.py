@@ -1256,7 +1256,7 @@ def gen_reference_img2img(prompt, extra_negative, tier, trigger, init_image_path
 
 def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, out_dir, seed, filename,
                 denoise=0.75, grow=12, checkpoint=None, style_positive=None, style_negative=None,
-                lora_strength=None, steps=None, cfg=None):
+                lora_strength=None, steps=None, cfg=None, feather=8, soften=1):
     """Redraw only the painted (white) part of mask_path on image_path (SDXL / Pony); the rest of the picture
     is kept pixel for pixel. Needs no face. prompt should describe what the painted area should become."""
     checkpoint = checkpoint or DEFAULT_CUSTOM_CHECKPOINT
@@ -1275,7 +1275,7 @@ def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, ou
     raw_path = client.submit_inpaint(
         full_prompt, negative_prompt, seed, client.upload_reference_image(image_path),
         client.upload_reference_image(mask_path), denoise, grow, stem,
-        checkpoint=client.CHECKPOINTS[checkpoint], **kwargs)
+        checkpoint=client.CHECKPOINTS[checkpoint], feather=feather, soften=soften, **kwargs)
     img_path = os.path.join(out_dir, f"{stem}.png")
     shutil.move(raw_path, img_path)
     print(f"saved {img_path}", flush=True)

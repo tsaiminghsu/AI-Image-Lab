@@ -53,3 +53,16 @@ def test_inpaint_refuses_non_sdxl_checkpoints(tmp_path):
     for ckpt in (*client.SD15_CHECKPOINTS, *client.ZIMAGE_MODELS):
         with pytest.raises(gc.UsageError):
             gc.gen_inpaint("p", "", "safe", None, str(img), str(img), str(tmp_path), 1, "s", checkpoint=ckpt)
+
+
+def test_inpaint_feather_and_soften_add_nodes_only_when_on():
+    plain = client.build_inpaint_workflow("p", "n", 1, "i", "m", 0.7, 12, "o")
+    assert not {"34", "35", "36", "37"} & set(plain)
+    assert plain["33"]["inputs"]["mask"] == ["31", 0] and plain["33"]["inputs"]["source"] == ["8", 0]
+    soft = client.build_inpaint_workflow("p", "n", 1, "i", "m", 0.7, 12, "o", feather=8, soften=2)
+    assert soft["33"]["inputs"]["mask"] == ["36", 0] and soft["33"]["inputs"]["source"] == ["37", 0]
+    assert soft["32"]["inputs"]["mask"] == ["31", 0]  # sampling still sees the hard mask
+    for node in soft.values():
+        for value in node["inputs"].values():
+            if isinstance(value, list):
+                assert value[0] in soft
