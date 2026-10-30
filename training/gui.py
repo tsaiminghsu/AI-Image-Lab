@@ -816,7 +816,7 @@ def _editor_to_image_and_mask(editor, out_dir):
 
 
 @_show_usage_errors
-def inpaint_region(editor, region_prompt, tier, negative_prompt, seed, denoise, grow, feather, soften,
+def inpaint_region(editor, region_prompt, tier, negative_prompt, seed, denoise, grow, adaptive, feather, soften,
                    checkpoint_choice, style_positive, style_negative, lora_strength, force_local,
                    progress=gr.Progress()):
     """Redraw only the painted part of a picture (a hand, an arm, a leg...); the rest is kept exactly."""
@@ -835,6 +835,7 @@ def inpaint_region(editor, region_prompt, tier, negative_prompt, seed, denoise, 
         return gc.gen_inpaint(
             region_prompt, negative_prompt, tier, None, image_path, mask_path, out_dir, int(seed), stem,
             denoise=float(denoise), grow=int(grow), feather=int(feather), soften=int(soften),
+            adaptive=bool(adaptive), report=gr.Info,
             checkpoint=checkpoint, style_positive=style_positive,
             style_negative=style_negative, lora_strength=lora_strength or None)
 
@@ -4635,6 +4636,10 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                                                 label="重畫幅度（結構壞掉要高一點 0.7–0.9；只修細節 0.4–0.6）")
                                     inpaint_grow = gr.Slider(0, 48, value=12, step=2,
                                                              label="遮罩邊緣外擴／羽化（像素，讓接縫融入）")
+                                inpaint_adaptive = gr.Checkbox(
+                                    value=True,
+                                    label="依圖片自適應柔化（量周圍的細節程度，把重畫處調到一樣；接縫寬度跟著塗的範圍大小）。"
+                                          "取消勾選才用下面兩個手動滑桿")
                                 with gr.Row():
                                     inpaint_feather = gr.Slider(0, 31, value=8, step=1,
                                                                 label="接縫柔化（像素；邊緣有明顯一圈就加大）")
@@ -4802,7 +4807,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     # Gradio queue it visibly instead. Includes the SadTalker button, which does not go
                     # through ComfyUI but competes for the same VRAM.
                     btn.click(generate, inputs=[character, anchor, custom_anchor, prompt, tier, negative_prompt, seed, ip_weight, pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise, character_lora_strength, use_facedetailer, face_denoise, hand_denoise, facedetailer_backend, style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud, custom_force_local, ref_image, ref_denoise], outputs=output, concurrency_id="gpu")
-                    inpaint_btn.click(inpaint_region, inputs=[inpaint_editor, inpaint_prompt, tier, negative_prompt, seed, inpaint_denoise, inpaint_grow, inpaint_feather, inpaint_soften, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=inpaint_output, concurrency_id="gpu")
+                    inpaint_btn.click(inpaint_region, inputs=[inpaint_editor, inpaint_prompt, tier, negative_prompt, seed, inpaint_denoise, inpaint_grow, inpaint_adaptive, inpaint_feather, inpaint_soften, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=inpaint_output, concurrency_id="gpu")
                     _custom_route_inputs = [checkpoint_choice, use_hq, pose_library, pose_reference, use_cloud,
                                             custom_force_local]
                     for _source in (use_hq, pose_library, pose_reference, use_cloud, custom_force_local):

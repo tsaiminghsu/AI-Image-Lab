@@ -1256,9 +1256,13 @@ def gen_reference_img2img(prompt, extra_negative, tier, trigger, init_image_path
 
 def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, out_dir, seed, filename,
                 denoise=0.75, grow=12, checkpoint=None, style_positive=None, style_negative=None,
-                lora_strength=None, steps=None, cfg=None, feather=8, soften=1):
+                lora_strength=None, steps=None, cfg=None, feather=8, soften=1, adaptive=True, report=None):
     """Redraw only the painted (white) part of mask_path on image_path (SDXL / Pony); the rest of the picture
-    is kept pixel for pixel. Needs no face. prompt should describe what the painted area should become."""
+    is kept pixel for pixel. Needs no face. prompt should describe what the painted area should become.
+
+    adaptive=True (default) ignores feather/soften: the patch is blurred just enough to match the detail level
+    of the original around it and the seam width follows the mask size (inpaint_blend); report(text) is told
+    what was chosen. adaptive=False uses the fixed feather/soften values inside the ComfyUI graph."""
     checkpoint = checkpoint or DEFAULT_CUSTOM_CHECKPOINT
     if checkpoint not in client.CHECKPOINTS or checkpoint in client.SD15_CHECKPOINTS:
         raise UsageError(f"inpainting only supports SDXL / Pony checkpoints (got {checkpoint!r})")
@@ -1275,9 +1279,25 @@ def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, ou
     raw_path = client.submit_inpaint(
         full_prompt, negative_prompt, seed, client.upload_reference_image(image_path),
         client.upload_reference_image(mask_path), denoise, grow, stem,
-        checkpoint=client.CHECKPOINTS[checkpoint], feather=feather, soften=soften, **kwargs)
+        checkpoint=client.CHECKPOINTS[checkpoint], feather=0 if adaptive else feather,
+        soften=0 if adaptive else soften, **kwargs)
     img_path = os.path.join(out_dir, f"{stem}.png")
-    shutil.move(raw_path, img_path)
+    if adaptive:
+        from PIL import Image
+
+        import inpaint_blend
+
+        with Image.open(image_path) as original, Image.open(raw_path) as result, Image.open(mask_path) as mask:
+            blended, info = inpaint_blend.adapt(original, result, mask, grow=grow)
+            blended.save(img_path)
+        os.remove(raw_path)
+        text = (f"自適應：重畫部分柔化 {info['sigma']:g}、接縫 {info['feather']} px"
+                f"（重畫處細節 {info['patch_detail']}，周圍 {info['ring_detail']}）")
+        print(text, flush=True)
+        if report:
+            report(text)
+    else:
+        shutil.move(raw_path, img_path)
     print(f"saved {img_path}", flush=True)
     return img_path
 
