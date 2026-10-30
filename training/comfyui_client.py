@@ -1022,6 +1022,32 @@ def build_img2img_plain_workflow(
     return wf
 
 
+def build_inpaint_workflow(
+    prompt, negative_prompt, seed, image_filename, mask_filename, denoise, grow, filename_prefix,
+    steps=STEPS, cfg=CFG, checkpoint=CHECKPOINT, lora_strength=None,
+):
+    """Redraw only the white area of mask_filename (hand-painted, white = repaint). Built on the plain img2img
+    graph: the latent gets the mask as a noise mask, and the result is composited back onto the ORIGINAL pixels
+    so everything outside the mask stays byte-identical (no VAE round trip). `grow` feathers the mask edge by
+    that many pixels so the seam blends."""
+    wf = build_img2img_plain_workflow(prompt, negative_prompt, seed, image_filename, denoise, filename_prefix,
+                                      steps=steps, cfg=cfg, checkpoint=checkpoint, lora_strength=lora_strength)
+    wf["30"] = {"class_type": "LoadImageMask", "inputs": {"image": mask_filename, "channel": "red"}}
+    wf["31"] = {"class_type": "GrowMask", "inputs": {"mask": ["30", 0], "expand": int(grow), "tapered_corners": True}}
+    wf["32"] = {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["21", 0], "mask": ["31", 0]}}
+    wf["3"]["inputs"]["latent_image"] = ["32", 0]
+    wf["33"] = {"class_type": "ImageCompositeMasked",
+                "inputs": {"destination": ["20", 0], "source": ["8", 0], "x": 0, "y": 0,
+                           "resize_source": False, "mask": ["31", 0]}}
+    wf["9"]["inputs"]["images"] = ["33", 0]
+    return wf
+
+
+def submit_inpaint(*args, **kwargs) -> str:
+    """Run build_inpaint_workflow (same arguments); both files must already be uploaded."""
+    return _submit_and_wait(build_inpaint_workflow(*args, **kwargs))
+
+
 def submit_img2img_plain(*args, **kwargs) -> str:
     """Run build_img2img_plain_workflow (same arguments); init_image_filename must already be uploaded."""
     return _submit_and_wait(build_img2img_plain_workflow(*args, **kwargs))

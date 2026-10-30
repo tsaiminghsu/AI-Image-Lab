@@ -787,6 +787,56 @@ def _generate_from_reference(prompt, tier, negative_prompt, seed, ref_image, ref
     return None if deferred else os.path.join(out_dir, f"{stem}.png")
 
 
+def _editor_to_image_and_mask(editor, out_dir):
+    """gr.ImageEditor value -> (image PNG, mask PNG), both under out_dir with unique names. The mask is white
+    wherever anything was painted on any layer, black elsewhere."""
+    from PIL import Image
+
+    if not editor or not editor.get("background"):
+        raise gr.Error("先上傳要修的圖")
+    layers = [p for p in (editor.get("layers") or []) if p]
+    if not layers:
+        raise gr.Error("先用筆刷把要重畫的部位塗起來")
+    os.makedirs(out_dir, exist_ok=True)
+    base = Image.open(editor["background"]).convert("RGB")
+    mask = Image.new("L", base.size, 0)
+    for path in layers:
+        layer = Image.open(path).convert("RGBA")
+        if layer.size != base.size:
+            layer = layer.resize(base.size)
+        mask.paste(255, mask=layer.getchannel("A").point(lambda a: 255 if a > 8 else 0))
+    if not mask.getbbox():
+        raise gr.Error("還沒有塗到任何地方：用筆刷把要重畫的部位塗起來")
+    stamp = f"{int(time.time() * 1000)}"
+    image_path = os.path.join(out_dir, f"inpaint_src_{stamp}.png")
+    mask_path = os.path.join(out_dir, f"inpaint_mask_{stamp}.png")
+    base.save(image_path)
+    mask.convert("RGB").save(mask_path)
+    return image_path, mask_path
+
+
+@_show_usage_errors
+def inpaint_region(editor, region_prompt, tier, negative_prompt, seed, denoise, grow, checkpoint_choice,
+                   style_positive, style_negative, lora_strength, force_local, progress=gr.Progress()):
+    """Redraw only the painted part of a picture (a hand, an arm, a leg...); the rest is kept exactly."""
+    if not (region_prompt or "").strip():
+        raise gr.Error("請描述塗起來的部位要變成什麼，例如「a hand with five fingers, relaxed pose」")
+    checkpoint = None if checkpoint_choice == CHECKPOINT_DEFAULT else checkpoint_choice
+    if checkpoint in client.ZIMAGE_MODELS or checkpoint in client.SD15_CHECKPOINTS:
+        raise gr.Error("局部重繪目前只支援 SDXL / Pony 的 checkpoint")
+    out_dir = os.path.join(os.path.dirname(__file__), "reference_candidates")
+    image_path, mask_path = _editor_to_image_and_mask(editor, out_dir)
+    _route(rp.image_kind(checkpoint or gc.DEFAULT_CUSTOM_CHECKPOINT, False), force_local,
+           progress=progress, interactive=True)
+    _ensure_comfyui()
+    stem = f"gui_inpaint_seed{int(seed)}_{int(time.time())}"
+    with client.progress_reporter(_step_reporter(progress)):
+        return gc.gen_inpaint(
+            region_prompt, negative_prompt, tier, None, image_path, mask_path, out_dir, int(seed), stem,
+            denoise=float(denoise), grow=int(grow), checkpoint=checkpoint, style_positive=style_positive,
+            style_negative=style_negative, lora_strength=lora_strength or None)
+
+
 def _free_comfyui_models():
     """Ask a running ComfyUI to drop its cached models, so a ~6 GB Ollama model fits next to nothing. Skipped while
     ComfyUI has queued work (it is not ours to free); the GUI's "gpu" concurrency id means that is rare."""
@@ -4567,6 +4617,24 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 )
                                 ref_denoise = gr.Slider(0.2, 0.9, value=0.55, step=0.05,
                                                         label="重畫幅度（低＝接近原圖，高＝更自由；0.4–0.6 最常用）")
+                            with gr.Accordion("局部重繪（手動塗遮罩修身體部位，選填）", open=False):
+                                gr.Markdown("上傳要修的圖，用筆刷把**壞掉的部位**塗起來（手、手臂、腿…），在下方描述它該變成什麼，"
+                                            "按「重畫塗起來的部分」。只有塗到的地方會變，其他像素維持原樣。"
+                                            "用上方的模型版本／seed／風格設定；不鎖臉，只支援 SDXL / Pony。不滿意就換 seed 再按。")
+                                inpaint_editor = gr.ImageEditor(
+                                    type="filepath", label="要修的圖（用筆刷塗要重畫的部位）",
+                                    brush=gr.Brush(colors=["#ffffff"], default_color="#ffffff", color_mode="fixed"),
+                                    sources=["upload", "clipboard"], layers=True, height=520,
+                                )
+                                inpaint_prompt = gr.Textbox(
+                                    label="塗起來的部位要變成什麼（英文，例如 a hand with five fingers, holding a cup）", lines=2)
+                                with gr.Row():
+                                    inpaint_denoise = gr.Slider(0.3, 1.0, value=0.75, step=0.05,
+                                                                label="重畫幅度（結構壞掉要高一點 0.7–0.9；只修細節 0.4–0.6）")
+                                    inpaint_grow = gr.Slider(0, 48, value=12, step=2,
+                                                             label="遮罩邊緣外擴／羽化（像素，讓接縫融入）")
+                                inpaint_btn = gr.Button("重畫塗起來的部分", variant="primary")
+                                inpaint_output = gr.Image(label="局部重繪結果", type="filepath")
                             with gr.Accordion("骨架姿勢控制（ControlNet，選填）", open=False):
                                 pose_library = gr.Dropdown(
                                     [POSE_NONE] + pose_skeletons.list_names(), value=POSE_NONE,
@@ -4727,6 +4795,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     # Gradio queue it visibly instead. Includes the SadTalker button, which does not go
                     # through ComfyUI but competes for the same VRAM.
                     btn.click(generate, inputs=[character, anchor, custom_anchor, prompt, tier, negative_prompt, seed, ip_weight, pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise, character_lora_strength, use_facedetailer, face_denoise, hand_denoise, facedetailer_backend, style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud, custom_force_local, ref_image, ref_denoise], outputs=output, concurrency_id="gpu")
+                    inpaint_btn.click(inpaint_region, inputs=[inpaint_editor, inpaint_prompt, tier, negative_prompt, seed, inpaint_denoise, inpaint_grow, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=inpaint_output, concurrency_id="gpu")
                     _custom_route_inputs = [checkpoint_choice, use_hq, pose_library, pose_reference, use_cloud,
                                             custom_force_local]
                     for _source in (use_hq, pose_library, pose_reference, use_cloud, custom_force_local):

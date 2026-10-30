@@ -29,3 +29,27 @@ def test_sd15_and_zimage_are_refused(tmp_path):
     for ckpt in (*client.SD15_CHECKPOINTS, *client.ZIMAGE_MODELS):
         with pytest.raises(gc.UsageError):
             gc.gen_reference_img2img("p", "", "safe", None, str(ref), str(tmp_path), 1, "s", 0.5, checkpoint=ckpt)
+
+
+def test_inpaint_graph_masks_the_latent_and_composites_onto_the_original():
+    wf = client.build_inpaint_workflow("p", "n", 7, "img.png", "mask.png", 0.75, 12, "out")
+    assert wf["30"]["inputs"]["image"] == "mask.png"
+    assert wf["31"]["inputs"]["expand"] == 12
+    assert wf["3"]["inputs"]["latent_image"] == ["32", 0]
+    assert wf["32"]["inputs"]["mask"] == ["31", 0]
+    # the saved picture is the composite over the untouched original, not the raw VAE decode
+    assert wf["9"]["inputs"]["images"] == ["33", 0]
+    assert wf["33"]["inputs"]["destination"] == ["20", 0]
+    assert not any("IPAdapter" in n["class_type"] for n in wf.values())
+    for node in wf.values():
+        for value in node["inputs"].values():
+            if isinstance(value, list):
+                assert value[0] in wf
+
+
+def test_inpaint_refuses_non_sdxl_checkpoints(tmp_path):
+    img = tmp_path / "a.png"
+    img.write_bytes(b"x")
+    for ckpt in (*client.SD15_CHECKPOINTS, *client.ZIMAGE_MODELS):
+        with pytest.raises(gc.UsageError):
+            gc.gen_inpaint("p", "", "safe", None, str(img), str(img), str(tmp_path), 1, "s", checkpoint=ckpt)

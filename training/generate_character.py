@@ -1254,6 +1254,34 @@ def gen_reference_img2img(prompt, extra_negative, tier, trigger, init_image_path
     return img_path
 
 
+def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, out_dir, seed, filename,
+                denoise=0.75, grow=12, checkpoint=None, style_positive=None, style_negative=None,
+                lora_strength=None, steps=None, cfg=None):
+    """Redraw only the painted (white) part of mask_path on image_path (SDXL / Pony); the rest of the picture
+    is kept pixel for pixel. Needs no face. prompt should describe what the painted area should become."""
+    checkpoint = checkpoint or DEFAULT_CUSTOM_CHECKPOINT
+    if checkpoint not in client.CHECKPOINTS or checkpoint in client.SD15_CHECKPOINTS:
+        raise UsageError(f"inpainting only supports SDXL / Pony checkpoints (got {checkpoint!r})")
+    for label, path in (("image", image_path), ("mask", mask_path)):
+        if not os.path.isfile(path):
+            raise UsageError(f"{label} not found: {path}")
+    os.makedirs(out_dir, exist_ok=True)
+    stem = filename or f"inpaint_seed{seed}"
+    full_prompt, negative_prompt = _build_prompt_and_negative(
+        prompt, extra_negative, tier, trigger, style_positive, style_negative, checkpoint)
+    kwargs = dict(sampling_kwargs(steps, cfg))
+    if lora_strength is not None:
+        kwargs["lora_strength"] = lora_strength
+    raw_path = client.submit_inpaint(
+        full_prompt, negative_prompt, seed, client.upload_reference_image(image_path),
+        client.upload_reference_image(mask_path), denoise, grow, stem,
+        checkpoint=client.CHECKPOINTS[checkpoint], **kwargs)
+    img_path = os.path.join(out_dir, f"{stem}.png")
+    shutil.move(raw_path, img_path)
+    print(f"saved {img_path}", flush=True)
+    return img_path
+
+
 PONY_ZIMAGE_DEFAULT_PONY = "cyberrealistic_pony"
 
 
