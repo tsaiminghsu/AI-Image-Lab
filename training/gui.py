@@ -597,7 +597,7 @@ def generate(character, anchor, custom_anchor, prompt, tier, negative_prompt, se
              pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise,
              character_lora_strength, use_facedetailer, face_denoise, hand_denoise, facedetailer_backend,
              style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud=False,
-             force_local=False, progress=gr.Progress()):
+             force_local=False, ref_image=None, ref_denoise=0.55, progress=gr.Progress()):
     # The scope has to wrap the whole handler, not just gen_custom: upload_reference_image and the
     # has_node / log_gpu_memory calls inside the generation path all consult the backend too.
     with client.backend_scope("runpod" if use_cloud else "local"):
@@ -605,13 +605,14 @@ def generate(character, anchor, custom_anchor, prompt, tier, negative_prompt, se
                          pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise,
                          character_lora_strength, use_facedetailer, face_denoise, hand_denoise,
                          facedetailer_backend, style_positive, style_negative, checkpoint_choice, lora_strength,
-                         use_cloud, force_local, progress)
+                         use_cloud, force_local, ref_image, ref_denoise, progress)
 
 
 def _generate(character, anchor, custom_anchor, prompt, tier, negative_prompt, seed, ip_adapter_weight,
               pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise,
               character_lora_strength, use_facedetailer, face_denoise, hand_denoise, facedetailer_backend,
-              style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud, force_local, progress):
+              style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud, force_local,
+              ref_image=None, ref_denoise=0.55, progress=None):
     if not prompt.strip():
         raise gr.Error("請輸入 prompt")
     decision = None
@@ -629,6 +630,10 @@ def _generate(character, anchor, custom_anchor, prompt, tier, negative_prompt, s
             _ensure_comfyui()
     deferred = decision is not None and decision.route == rp.DEFER
     trigger = None if character == NO_CHARACTER else character
+    if ref_image:
+        return _generate_from_reference(prompt, tier, negative_prompt, seed, ref_image, ref_denoise, checkpoint_choice,
+                                        lora_strength, style_positive, style_negative, trigger, use_cloud, deferred,
+                                        decision, progress)
     is_zimage = checkpoint_choice in client.ZIMAGE_MODELS
     if is_zimage:
         # Z-Image is plain txt2img here (no FaceID/ControlNet/FaceDetailer files exist for it): explicit
@@ -644,8 +649,21 @@ def _generate(character, anchor, custom_anchor, prompt, tier, negative_prompt, s
             gr.Info("Z-Image 沒有 FaceID：角色只會用文字描述，不會套用 anchor 圖")
         gr.Info("Z-Image：ComfyUI 啟動後的第一張要先載入約 11 GB 模型，會等比較久；之後每張約 1-3 分鐘")
         anchor, use_hq, use_facedetailer = None, False, False
+    text_only_identity = is_zimage
+    if checkpoint_choice != CHECKPOINT_DEFAULT and checkpoint_choice in client.SD15_CHECKPOINTS:
+        # SD1.5 is plain txt2img too (IP-Adapter/ControlNet files are SDXL-only): refuse explicit
+        # uploads, but a picked character falls back to its text description like Z-Image does.
+        ignored = [name for name, used in (
+            ("anchor 圖（IP-Adapter）", custom_anchor or (trigger and anchor)),
+            ("骨架姿勢參考圖", pose_reference),
+            ("骨架庫", pose_library and pose_library != POSE_NONE)) if used]
+        if ignored:
+            gr.Info("SD1.5 只支援純文字生圖，已忽略：" + "、".join(ignored) + "（角色改用文字描述）")
+        anchor, custom_anchor, pose_reference, pose_library = None, None, None, POSE_NONE
+        use_facedetailer = False
+        text_only_identity = True
     anchor_path = custom_anchor or anchor
-    if trigger and not anchor_path and not is_zimage:
+    if trigger and not anchor_path and not text_only_identity:
         raise gr.Error("選了角色就要選一張 anchor 圖，或自行上傳一張")
     # An uploaded photo (pose_reference) wins over a library pick; a library
     # skeleton goes through pose_name (fed to ControlNet directly, no preprocessor).
@@ -710,25 +728,63 @@ def _generate(character, anchor, custom_anchor, prompt, tier, negative_prompt, s
                  params=dict(prompt=prompt, seed=int(seed), tier=tier, character=trigger,
                              checkpoint=checkpoint or variant_key, width=width, height=height),
                  output_path=os.path.join(out_dir, f"{stem}.png"), input_keys=("anchor_path", "pose_reference_path"))
-    with client.progress_reporter(_step_reporter(progress)):
-        _run_or_defer(gc.gen_custom, plan,
-                      prompt=prompt, extra_negative=negative_prompt, tier=tier, trigger=trigger,
-                      anchor_path=anchor_path, out_dir=out_dir, seed=int(seed), filename=stem,
-                      ip_adapter_weight=ip_adapter_weight,
-                      pose_reference_path=pose_reference, pose_name=pose_name,
-                      controlnet_strength=controlnet_strength if (pose_reference or pose_name) else None,
-                      width=width, height=height,
-                      use_facedetailer=use_facedetailer,
-                      facedetailer_backend=backend,
-                      style_positive=style_positive, style_negative=style_negative,
-                      checkpoint=checkpoint, lora_strength=lora_strength,
-                      hq=use_hq, character_lora_strength=character_lora_strength,
-                      hires_denoise=hires_denoise if use_hq else None,
-                      facedetailer_face_denoise=face_denoise if use_facedetailer else None,
-                      facedetailer_hand_denoise=hand_denoise if use_facedetailer else None)
+    def run(anchor_for_run):
+        with client.progress_reporter(_step_reporter(progress)):
+            _run_or_defer(gc.gen_custom, plan,
+                          prompt=prompt, extra_negative=negative_prompt, tier=tier, trigger=trigger,
+                          anchor_path=anchor_for_run, out_dir=out_dir, seed=int(seed), filename=stem,
+                          ip_adapter_weight=ip_adapter_weight,
+                          pose_reference_path=pose_reference, pose_name=pose_name,
+                          controlnet_strength=controlnet_strength if (pose_reference or pose_name) else None,
+                          width=width, height=height,
+                          use_facedetailer=use_facedetailer,
+                          facedetailer_backend=backend,
+                          style_positive=style_positive, style_negative=style_negative,
+                          checkpoint=checkpoint, lora_strength=lora_strength,
+                          hq=use_hq, character_lora_strength=character_lora_strength,
+                          hires_denoise=hires_denoise if use_hq else None,
+                          facedetailer_face_denoise=face_denoise if use_facedetailer else None,
+                          facedetailer_hand_denoise=hand_denoise if use_facedetailer else None)
+
+    try:
+        run(anchor_path)
+    except RuntimeError as exc:
+        # FaceID needs a detectable face; a face-less anchor (full body, side view, stylised) must not block
+        # the picture, so retry once without the anchor (the character stays as its text description).
+        if not (use_hq and anchor_path and "No face detected" in str(exc)):
+            raise
+        gr.Info(f"anchor 圖「{os.path.basename(anchor_path)}」偵測不到臉，改成不鎖臉（只用文字描述）重新生成")
+        run(None)
     if deferred:
         return None
     return os.path.join(out_dir, f"{stem}.png")
+
+
+def _generate_from_reference(prompt, tier, negative_prompt, seed, ref_image, ref_denoise, checkpoint_choice,
+                             lora_strength, style_positive, style_negative, trigger, use_cloud, deferred, decision,
+                             progress):
+    """Reference-picture img2img: the whole picture guides the result, no FaceID, so no face is needed. It
+    replaces the anchor / skeleton / hires chain, which is said out loud rather than silently ignored."""
+    if use_cloud:
+        raise gr.Error("參考圖重畫還沒有雲端版，請取消勾選雲端生成")
+    checkpoint = None if checkpoint_choice == CHECKPOINT_DEFAULT else checkpoint_choice
+    if checkpoint in client.ZIMAGE_MODELS or checkpoint in client.SD15_CHECKPOINTS:
+        raise gr.Error("參考圖重畫目前只支援 SDXL / Pony 的 checkpoint（Z-Image、SD1.5 請改用其他功能）")
+    gr.Info("參考圖重畫：以整張圖的構圖／色彩／服裝為底，不鎖臉；anchor、骨架姿勢、Hires 與臉部精修在這個模式不會套用")
+    out_dir = os.path.join(os.path.dirname(__file__), "reference_candidates")
+    stem = f"gui_ref_seed{int(seed)}" + (f"_deferred{int(time.time())}" if deferred else "")
+    plan = _Plan(decision, mode=catalog.MODE_TXT2IMG, media_kind="image",
+                 catalog_id=f"{checkpoint or gc.DEFAULT_CUSTOM_CHECKPOINT}:img2img_reference",
+                 params=dict(prompt=prompt, seed=int(seed), tier=tier, character=trigger,
+                             checkpoint=checkpoint or gc.DEFAULT_CUSTOM_CHECKPOINT, denoise=float(ref_denoise)),
+                 output_path=os.path.join(out_dir, f"{stem}.png"), input_keys=("init_image_path",))
+    with client.progress_reporter(_step_reporter(progress)):
+        _run_or_defer(gc.gen_reference_img2img, plan,
+                      prompt=prompt, extra_negative=negative_prompt, tier=tier, trigger=trigger,
+                      init_image_path=ref_image, out_dir=out_dir, seed=int(seed), filename=stem,
+                      denoise=float(ref_denoise), checkpoint=checkpoint, style_positive=style_positive,
+                      style_negative=style_negative, lora_strength=lora_strength or None)
+    return None if deferred else os.path.join(out_dir, f"{stem}.png")
 
 
 def _free_comfyui_models():
@@ -4503,6 +4559,14 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                                           label="Hires 第二段 denoise（0.4 建議；太高會讓臉飄移，太低補不到細節）")
                                 character_lora_strength = gr.Slider(0.0, 1.2, value=client.CHARACTER_LORA_STRENGTH, step=0.05,
                                                                      label="角色 LoRA 強度（僅在該角色有訓練好的 LoRA 時作用，否則忽略）")
+                            with gr.Accordion("參考圖重畫（不需要臉，選填）", open=False):
+                                ref_image = gr.Image(
+                                    label="上傳一張參考圖：用整張圖的構圖／色彩／服裝當底重畫，不鎖臉（臉偵測不到也能用）。"
+                                          "放了圖就會取代 anchor、骨架、Hires、臉部精修（只支援 SDXL / Pony）",
+                                    type="filepath",
+                                )
+                                ref_denoise = gr.Slider(0.2, 0.9, value=0.55, step=0.05,
+                                                        label="重畫幅度（低＝接近原圖，高＝更自由；0.4–0.6 最常用）")
                             with gr.Accordion("骨架姿勢控制（ControlNet，選填）", open=False):
                                 pose_library = gr.Dropdown(
                                     [POSE_NONE] + pose_skeletons.list_names(), value=POSE_NONE,
@@ -4662,7 +4726,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     # just see their button spin with no explanation; a shared concurrency_id makes
                     # Gradio queue it visibly instead. Includes the SadTalker button, which does not go
                     # through ComfyUI but competes for the same VRAM.
-                    btn.click(generate, inputs=[character, anchor, custom_anchor, prompt, tier, negative_prompt, seed, ip_weight, pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise, character_lora_strength, use_facedetailer, face_denoise, hand_denoise, facedetailer_backend, style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud, custom_force_local], outputs=output, concurrency_id="gpu")
+                    btn.click(generate, inputs=[character, anchor, custom_anchor, prompt, tier, negative_prompt, seed, ip_weight, pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise, character_lora_strength, use_facedetailer, face_denoise, hand_denoise, facedetailer_backend, style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud, custom_force_local, ref_image, ref_denoise], outputs=output, concurrency_id="gpu")
                     _custom_route_inputs = [checkpoint_choice, use_hq, pose_library, pose_reference, use_cloud,
                                             custom_force_local]
                     for _source in (use_hq, pose_library, pose_reference, use_cloud, custom_force_local):

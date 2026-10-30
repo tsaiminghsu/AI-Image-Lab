@@ -994,6 +994,39 @@ def submit_generation(
     return _submit_and_wait(wf)
 
 
+def build_img2img_plain_workflow(
+    prompt, negative_prompt, seed, init_image_filename, denoise, filename_prefix,
+    steps=STEPS, cfg=CFG, checkpoint=CHECKPOINT, lora_strength=None,
+):
+    """img2img on init_image_filename with NO IP-Adapter/FaceID: the picture itself (composition, colours,
+    outfit, pose) is the reference, so it works for images without a detectable face. Same template as
+    submit_img2img_generation with the FaceID nodes removed (not zeroed) and the sampler fed from the LoRA."""
+    wf = copy.deepcopy(_load_template(WORKFLOW_TEMPLATE_IMG2IMG_PATH))
+    for node_id in ("10", "11", "12"):
+        del wf[node_id]
+    wf["3"]["inputs"]["model"] = ["13", 0]
+    wf["4"]["inputs"]["ckpt_name"] = checkpoint
+    if lora_strength is not None:
+        wf["13"]["inputs"]["strength_model"] = lora_strength
+        wf["13"]["inputs"]["strength_clip"] = lora_strength
+    wf["6"]["inputs"]["text"] = prompt
+    wf["7"]["inputs"]["text"] = negative_prompt
+    wf["20"]["inputs"]["image"] = init_image_filename
+    wf["3"]["inputs"]["seed"] = seed
+    wf["3"]["inputs"]["steps"] = steps
+    wf["3"]["inputs"]["cfg"] = cfg
+    wf["3"]["inputs"]["sampler_name"] = SAMPLER
+    wf["3"]["inputs"]["scheduler"] = SCHEDULER
+    wf["3"]["inputs"]["denoise"] = min(max(float(denoise), 0.05), 1.0)
+    wf["9"]["inputs"]["filename_prefix"] = filename_prefix
+    return wf
+
+
+def submit_img2img_plain(*args, **kwargs) -> str:
+    """Run build_img2img_plain_workflow (same arguments); init_image_filename must already be uploaded."""
+    return _submit_and_wait(build_img2img_plain_workflow(*args, **kwargs))
+
+
 def submit_img2img_generation(
     prompt: str,
     negative_prompt: str,

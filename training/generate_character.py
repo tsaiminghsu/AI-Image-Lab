@@ -1227,6 +1227,33 @@ def gen_custom(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed
     print(f"saved {img_path}", flush=True)
 
 
+def gen_reference_img2img(prompt, extra_negative, tier, trigger, init_image_path, out_dir, seed, filename,
+                          denoise, checkpoint=None, style_positive=None, style_negative=None,
+                          lora_strength=None, steps=None, cfg=None):
+    """Redraw init_image_path (SDXL / Pony) guided by the whole picture instead of a FaceID face: no face is
+    needed. denoise is how far it may move away from the reference (low = close copy, high = loose)."""
+    checkpoint = checkpoint or DEFAULT_CUSTOM_CHECKPOINT
+    if checkpoint not in client.CHECKPOINTS or checkpoint in client.SD15_CHECKPOINTS:
+        raise UsageError("reference-image img2img only supports SDXL / Pony checkpoints "
+                         f"(got {checkpoint!r})")
+    if not os.path.isfile(init_image_path):
+        raise UsageError(f"reference image not found: {init_image_path}")
+    os.makedirs(out_dir, exist_ok=True)
+    stem = filename or f"ref_seed{seed}"
+    full_prompt, negative_prompt = _build_prompt_and_negative(
+        prompt, extra_negative, tier, trigger, style_positive, style_negative, checkpoint)
+    kwargs = dict(sampling_kwargs(steps, cfg))
+    if lora_strength is not None:
+        kwargs["lora_strength"] = lora_strength
+    raw_path = client.submit_img2img_plain(
+        full_prompt, negative_prompt, seed, client.upload_reference_image(init_image_path), denoise, stem,
+        checkpoint=client.CHECKPOINTS[checkpoint], **kwargs)
+    img_path = os.path.join(out_dir, f"{stem}.png")
+    shutil.move(raw_path, img_path)
+    print(f"saved {img_path}", flush=True)
+    return img_path
+
+
 PONY_ZIMAGE_DEFAULT_PONY = "cyberrealistic_pony"
 
 
