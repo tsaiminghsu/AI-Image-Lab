@@ -916,12 +916,29 @@ def auto_inpaint_run(image_path, variants, denoise, grow, tier, negative_prompt,
 IMAGE_BATCH_HEADERS = ["檔名", "類型", "臉佔畫面高度", "狀態", "情境／原因", "各模型的 prompt"]
 
 
+def image_batch_roots():
+    """Where the folder list of 📂 looks: this project's outputs and the saved candidates, and the output folder the person
+    chose for the director desk (it may be on an external disk, so it is only read when the list is refreshed)."""
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return [os.path.join(repo, "outputs"), gc.REFERENCE_CANDIDATES_DIR, os.path.join(repo, "projects"), od.current()]
+
+
+def image_batch_refresh(current):
+    """Rescan the folders (a button and the opening of the section): the list keeps the selected folder when it is still there."""
+    choices = image_batch.find_folders(image_batch_roots())
+    keep = current if any(path == current for _, path in choices) else None
+    gr.Info(f"找到 {len(choices)} 個有圖片的資料夾")
+    return gr.update(choices=choices, value=keep)
+
+
 @_show_usage_errors
-def image_batch_run(folder, attested, write_prompts, allow_photoreal, progress=gr.Progress()):
+def image_batch_run(folder, other_folder, attested, write_prompts, allow_photoreal, progress=gr.Progress()):
     """📂 folder batch: every picture is sorted into a type (faces, no Qwen) and, when the local Qwen can see pictures,
     judged fit or not and described, then a prompt is written for each installed model (image_batch.run). Nothing is
     drawn and the folder is only read; the report goes to a run folder. Streams (table rows, status, log)."""
-    folder = (folder or "").strip().strip('"')
+    folder = (other_folder or "").strip().strip('"') or (folder or "").strip()
+    if not folder:
+        raise gr.Error("先從清單選一個資料夾（按「🔄 重新掃描」更新清單）")
     if not attested:
         raise gr.Error("要先勾選聲明：這些圖是你自己生成的虛構成人角色，不是真人照片、截圖或露骨內容")
     image_batch.list_images(folder)  # refuses a missing folder / no pictures / too many before anything starts
@@ -4996,7 +5013,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                                     autoscroll=True)
                                 ai_paths = gr.State([])
                                 ai_kept = gr.State([])
-                            with gr.Accordion("📂 批次分析資料夾（分類圖片類型＋依已安裝的模型寫 prompt，選填）", open=False):
+                            with gr.Accordion("📂 批次分析資料夾（分類圖片類型＋依已安裝的模型寫 prompt，選填）", open=False) as ib_acc:
                                 gr.Markdown(
                                     "指定一個**只放你自己生成的虛構成人角色圖**的資料夾（不含子資料夾，一次最多 "
                                     f"{image_batch.MAX_IMAGES} 張）。每張圖先用臉偵測分成**特寫／半身／全身／多人／沒偵測到臉**；"
@@ -5004,7 +5021,13 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                     "其餘的寫一句中文情境，再依已安裝的模型各寫一份 prompt（Pony 系列與 SD1.5 用標籤、Z-Image 與其他用句子）。"
                                     "**不會生圖、不會改資料夾裡的檔案**，結果存成報告，要重繪再用上面的功能一張一張送。"
                                     "Qwen 沒有視覺能力時只做分類。")
-                                ib_folder = gr.Textbox(label="資料夾路徑", placeholder=r"例如 D:\my_characters")
+                                with gr.Row():
+                                    ib_folder = gr.Dropdown(
+                                        choices=[], value=None, label="選擇資料夾（打開這一區會自動掃描：專案 outputs、候選圖、projects、導演台輸出資料夾）",
+                                        scale=4)
+                                    ib_refresh_btn = gr.Button("🔄 重新掃描", scale=1, min_width=100)
+                                ib_other = gr.Textbox(label="清單裡沒有？貼上其他資料夾路徑（選填，有填就用這個）",
+                                                      placeholder=r"例如 D:\my_characters")
                                 ib_attest = gr.Checkbox(value=False, label=image_batch.ATTEST_LABEL)
                                 ib_prompts = gr.Checkbox(value=True, label="用 Qwen 看圖寫 prompt（要有視覺能力；取消只做分類）")
                                 ib_photoreal = gr.Checkbox(
@@ -5182,9 +5205,11 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     inpaint_btn.click(inpaint_region, inputs=[inpaint_editor, inpaint_prompt, tier, negative_prompt, seed, inpaint_denoise, inpaint_grow, inpaint_adaptive, inpaint_reshape, inpaint_feather, inpaint_soften, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=inpaint_output, concurrency_id="gpu")
                     ai_btn.click(auto_inpaint_run, inputs=[ai_image, ai_variants, ai_denoise, ai_grow, tier, negative_prompt, seed, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=[ai_wall, ai_paths, ai_status, ai_log], concurrency_id="gpu")
                     ai_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ai_status)
-                    ib_btn.click(image_batch_run, inputs=[ib_folder, ib_attest, ib_prompts, ib_photoreal],
+                    ib_btn.click(image_batch_run, inputs=[ib_folder, ib_other, ib_attest, ib_prompts, ib_photoreal],
                                  outputs=[ib_table, ib_status, ib_log], concurrency_id="gpu")
                     ib_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ib_status)
+                    ib_refresh_btn.click(image_batch_refresh, inputs=ib_folder, outputs=ib_folder)
+                    ib_acc.expand(image_batch_refresh, inputs=ib_folder, outputs=ib_folder)
                     ai_use_btn.click(lambda path: path, inputs=output, outputs=ai_image)
                     ai_wall.select(auto_inpaint_toggle, inputs=[ai_paths, ai_kept], outputs=[ai_kept, ai_kept_gallery, ai_kept_text])
                     ai_save_btn.click(auto_inpaint_save, inputs=ai_kept, outputs=ai_kept_text)

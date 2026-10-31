@@ -218,8 +218,9 @@ def test_the_gui_entry_needs_the_declaration_and_only_reads_the_folder():
     body = src.split("def image_batch_run(", 1)[1].split("\ndef auto_inpaint_toggle", 1)[0]
     assert "if not attested" in body and "attested=True" in body
     assert "gen_inpaint" not in body and "submit_" not in body  # analysis only: nothing is drawn
-    assert "ib_btn.click(image_batch_run, inputs=[ib_folder, ib_attest, ib_prompts, ib_photoreal]" in " ".join(
-        src.split()
+    assert (
+        "ib_btn.click(image_batch_run, inputs=[ib_folder, ib_other, ib_attest, ib_prompts, ib_photoreal]"
+        in " ".join(src.split())
     )
 
 
@@ -268,3 +269,59 @@ def test_the_report_records_the_photoreal_setting(tmp_path):
     records, run_dir = _run(_folder(tmp_path, ["a.png"]), tmp_path, allow_photoreal=True)
     assert json.loads((run_dir / "report.json").read_text(encoding="utf-8"))["allow_photoreal"] is True
     assert records[0]["status"] == "ok"
+
+
+def _tree(tmp_path):
+    root = tmp_path / "outputs"
+    (root / "stills").mkdir(parents=True)
+    (root / "stills" / "a.png").write_bytes(b"x")
+    (root / "stills" / "b.jpg").write_bytes(b"x")
+    (root / "empty").mkdir()
+    (root / "deep" / "deeper" / "deepest").mkdir(parents=True)
+    (root / "deep" / "deeper" / "deepest" / "c.png").write_bytes(b"x")  # three levels down: beyond max_depth
+    (root / "top.png").write_bytes(b"x")
+    (root / "top2.png").write_bytes(b"x")
+    return root
+
+
+def test_the_folder_list_holds_folders_with_pictures_and_their_counts(tmp_path):
+    root = _tree(tmp_path)
+    found = ib.find_folders([str(root), str(tmp_path / "missing")])
+    labels = {label.split("｜")[1] for label, _ in found}
+    paths = {os.path.basename(path) for _, path in found}
+    assert paths == {"outputs", "stills"} and labels == {"2 張"}  # empty and too-deep folders are not listed
+    assert all(os.path.isdir(path) for _, path in found)
+
+
+def test_a_folder_with_too_many_pictures_is_listed_with_a_warning(tmp_path):
+    big = tmp_path / "big"
+    big.mkdir()
+    for i in range(ib.MAX_IMAGES + 1):
+        (big / f"{i:03d}.png").write_bytes(b"x")
+    (label, path), = ib.find_folders([str(big)])  # fmt: skip
+    assert path == str(big) and "分批" in label
+
+
+def test_a_folder_whose_name_hits_the_gate_is_not_listed_and_roots_are_deduplicated(tmp_path, monkeypatch):
+    root = _tree(tmp_path)
+    monkeypatch.setattr(ib.content_gate, "found_terms", lambda text: ["x"] if text == "stills" else [])
+    assert {os.path.basename(p) for _, p in ib.find_folders([str(root), str(root)])} == {"outputs"}
+
+
+def test_the_gui_offers_a_list_and_rescans_on_open_and_on_the_button():
+    path = os.path.join(os.path.dirname(__file__), "..", "training", "gui.py")
+    flat = " ".join(open(path, encoding="utf-8").read().split())
+    assert "ib_refresh_btn.click(image_batch_refresh, inputs=ib_folder, outputs=ib_folder)" in flat
+    assert "ib_acc.expand(image_batch_refresh, inputs=ib_folder, outputs=ib_folder)" in flat
+    assert "ib_folder = gr.Dropdown(" in flat  # a choice list, not a path to paste
+    assert "image_batch.find_folders(image_batch_roots())" in flat
+
+
+def test_job_folders_with_one_picture_and_underscore_folders_are_not_listed(tmp_path):
+    root = tmp_path / "outputs"
+    for name, count in (("job_abc", 1), ("_diag", 3), ("set_a", 3)):
+        (root / name).mkdir(parents=True)
+        for i in range(count):
+            (root / name / f"{i}.png").write_bytes(b"x")
+    assert [os.path.basename(p) for _, p in ib.find_folders([str(root)])] == ["set_a"]
+    assert [os.path.basename(p) for _, p in ib.find_folders([str(root)], min_images=1)][0] in {"job_abc", "set_a"}

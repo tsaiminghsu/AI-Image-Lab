@@ -98,6 +98,64 @@ def list_images(folder, limit=MAX_IMAGES):
     return paths, ignored
 
 
+def _count_images(path, cap=MAX_IMAGES + 1):
+    """How many picture files are directly inside `path` (counting stops at `cap`); 0 when it cannot be read."""
+    count = 0
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                if entry.is_file() and entry.name.lower().endswith(IMAGE_EXTS):
+                    count += 1
+                    if count >= cap:
+                        break
+    except OSError:
+        return 0
+    return count
+
+
+def find_folders(roots, *, max_depth=2, limit=80, min_images=2):
+    """[(label, path)] of the folders under `roots` (each root itself and its sub-folders down to `max_depth`) that hold
+    at least `min_images` pictures directly (a one-picture folder is a job folder, not a batch), newest first, so the
+    person picks from a list instead of typing a path. A folder with more than MAX_IMAGES pictures is listed but says so
+    in its label (run() would refuse it). Not listed: a folder whose name hits the content gate or starts with an
+    underscore (the tools' own working folders). A root that does not exist is skipped, never an error."""
+    found, seen = [], set()
+
+    def visit(path, depth, root):
+        real = os.path.normcase(os.path.realpath(path))
+        if real in seen:
+            return
+        seen.add(real)
+        count = _count_images(path)
+        if count >= min_images:
+            rel = os.path.relpath(path, os.path.dirname(root)) if path != root else os.path.basename(root) or root
+            note = f"超過 {MAX_IMAGES} 張，要先分批" if count > MAX_IMAGES else f"{count} 張"
+            try:
+                stamp = os.path.getmtime(path)
+            except OSError:
+                stamp = 0
+            found.append((stamp, f"{rel}｜{note}", path))
+        if depth >= max_depth:
+            return
+        try:
+            with os.scandir(path) as entries:
+                children = sorted(
+                    e.path
+                    for e in entries
+                    if e.is_dir() and not e.name.startswith("_") and not content_gate.found_terms(e.name)
+                )
+        except OSError:
+            return
+        for child in children:
+            visit(child, depth + 1, root)
+
+    for root in roots:
+        if root and os.path.isdir(root):
+            visit(os.path.normpath(root), 0, os.path.normpath(root))
+    found.sort(key=lambda item: -item[0])
+    return [(label, path) for _, label, path in found[:limit]]
+
+
 def classify(face):
     """The picture type key for a detect() result {"faces": n, "ratio": face height / picture height or None}."""
     if not face or face["faces"] == 0:
