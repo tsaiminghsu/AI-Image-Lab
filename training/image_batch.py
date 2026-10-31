@@ -36,6 +36,8 @@ import prompt_tune
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 MAX_IMAGES = 30
 MAX_SCENE_CHARS = 300
+# one context length for every Qwen call, so Ollama never reloads the model
+VISION_NUM_CTX = auto_inpaint.VISION_NUM_CTX
 TYPE_LABELS = {
     "closeup": "特寫（頭肩）",
     "half": "半身（腰以上）",
@@ -224,7 +226,7 @@ def describe_with_qwen(
             "think": False,
             "format": "json",
             "keep_alive": gpu_topology.llm_keep_alive(),
-            "options": {"temperature": 0, "seed": 0, "num_ctx": 8192},
+            "options": {"temperature": 0, "seed": 0, "num_ctx": VISION_NUM_CTX},
             "messages": [
                 {"role": "system", "content": DESCRIBE_SYSTEM_PHOTOREAL if allow_photoreal else DESCRIBE_SYSTEM},
                 {"role": "user", "content": "Judge and describe this picture.", "images": [encode(image_path)]},

@@ -325,3 +325,20 @@ def test_job_folders_with_one_picture_and_underscore_folders_are_not_listed(tmp_
             (root / name / f"{i}.png").write_bytes(b"x")
     assert [os.path.basename(p) for _, p in ib.find_folders([str(root)])] == ["set_a"]
     assert [os.path.basename(p) for _, p in ib.find_folders([str(root)], min_images=1)][0] in {"job_abc", "set_a"}
+
+
+def test_every_qwen_call_asks_ollama_for_the_same_context_length():
+    """Ollama reloads the model when a request asks for another num_ctx: the picture call used 8192 against the chat's
+    4096 and cost the chat about 17 s twice (21 s while the picture was read, 17 s for the first chat after it)."""
+    import re
+
+    training = os.path.join(os.path.dirname(__file__), "..", "training")
+    found = {}
+    for name in ("prompt_chat", "prompt_rewrite", "prompt_tune", "h3_idea", "auto_inpaint", "image_batch"):
+        src = open(os.path.join(training, f"{name}.py"), encoding="utf-8").read()
+        found[name] = re.findall(r'"num_ctx": ([A-Za-z_0-9]+)', src)
+        assert found[name], name  # the call is still there, so this check is still looking at something
+    assert ib.VISION_NUM_CTX == 4096
+    for name, values in found.items():
+        for value in values:
+            assert (4096 if value == "VISION_NUM_CTX" else int(value)) == 4096, (name, value)
