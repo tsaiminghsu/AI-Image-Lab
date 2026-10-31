@@ -191,7 +191,8 @@ def test_the_gui_sends_the_settings_text_only_for_a_settings_request():
 
     src = open(os.path.join(os.path.dirname(__file__), "..", "training", "gui.py"), encoding="utf-8").read()
     flat = re.sub(r"\s+", " ", src)
-    assert 'system_extra=chat_settings.system_extra(current) if chat_settings.wants_settings(text) else ""' in flat
+    assert 'extra = chat_settings.system_extra(current) if chat_settings.wants_settings(text) else ""' in flat
+    assert "if chat_tune.wants_tune(text):" in flat and "system_extra=extra" in flat
 
 
 def test_an_old_settings_block_is_not_repeated_to_the_model_either():

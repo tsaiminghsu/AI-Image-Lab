@@ -31,10 +31,13 @@ import capability_catalog as catalog
 import browser_guard
 import caption_image
 import chat_settings
+import chat_tune
 import desk_chat
 import face_enact
 import face_restore
 import face_swap
+import auto_inpaint
+import image_batch
 import cloud_video
 import colab_panel
 import comfyui_client as client
@@ -57,6 +60,7 @@ import scene_library
 import studio_api
 import talking_head
 import prompt_rewrite
+import prompt_tune
 import translate_prompt
 
 _comfyui_process = None  # only set when this GUI auto-started ComfyUI itself
@@ -840,6 +844,144 @@ def inpaint_region(editor, region_prompt, tier, negative_prompt, seed, denoise, 
             style_negative=style_negative, lora_strength=lora_strength or None)
 
 
+AUTO_INPAINT_KEPT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outputs",
+                                     "auto_inpaint_kept")
+
+
+@_show_usage_errors
+def auto_inpaint_run(image_path, variants, denoise, grow, tier, negative_prompt, seed, checkpoint_choice,
+                     style_positive, style_negative, lora_strength, force_local, progress=gr.Progress()):
+    """Qwen looks at the picture, names the wrongly drawn hands/arms/legs, and each one is repainted in `variants`
+    versions (auto_inpaint.run). Streams (gallery items, picture paths, status, log); the person picks from the wall."""
+    if not image_path:
+        raise gr.Error("先放一張要修的圖")
+    variants = auto_inpaint.check_limits(variants)
+    checkpoint = None if checkpoint_choice == CHECKPOINT_DEFAULT else checkpoint_choice
+    if checkpoint in client.ZIMAGE_MODELS or checkpoint in client.SD15_CHECKPOINTS:
+        raise gr.Error("局部重繪目前只支援 SDXL / Pony 的 checkpoint")
+    kind = rp.image_kind(checkpoint or gc.DEFAULT_CUSTOM_CHECKPOINT, False)
+    est = rp.JOB_COSTS[kind].seconds * min(variants * auto_inpaint.MAX_REGIONS, auto_inpaint.MAX_TOTAL)
+    _route(kind, force_local, est_seconds=est, progress=progress)
+    _ensure_comfyui()
+    _BATCH_STOP.clear()
+    run_dir = auto_inpaint.new_run_dir(os.path.join(os.path.dirname(__file__), "reference_candidates"))
+    negative = _picker_extra_in_english(negative_prompt)
+    meta = {"created": time.strftime("%Y-%m-%d %H:%M:%S"), "checkpoint": checkpoint or gc.DEFAULT_CUSTOM_CHECKPOINT,
+            "denoise": float(denoise), "grow": int(grow), "tier": tier}
+    items, paths, records = [], [], []
+    log_ref = [print]
+
+    def _propose(path):
+        _free_comfyui_models()  # Qwen and a loaded Pony must not share the card
+        return auto_inpaint.ask_qwen(path)
+
+    def _repaint(src, mask, fix, part_seed, stem):
+        with client.progress_reporter(_step_logger(progress, log_ref[0])), \
+                _h3_local_choices._Heartbeat(log_ref[0], f"{stem} 重畫中"):
+            return gc.gen_inpaint(
+                fix, negative, tier, None, src, mask, run_dir, part_seed, stem, denoise=float(denoise),
+                grow=int(grow), adaptive=True, report=log_ref[0], checkpoint=checkpoint,
+                style_positive=style_positive, style_negative=style_negative, lora_strength=lora_strength or None)
+
+    def work(log):
+        log_ref[0] = log
+        log(f"Qwen 自動局部重繪：{os.path.basename(image_path)}｜{variants} 個版本｜seed {int(seed)}")
+        log(f"輸出資料夾：{run_dir}")
+        try:
+            with rp.track(kind, est):
+                for rec in auto_inpaint.run(
+                        image_path, variants, int(seed), propose=_propose, repaint=_repaint, guard=gpu_guard,
+                        start_temp_c=rp.start_temp_c(rp.load_settings()), should_stop=_BATCH_STOP.is_set,
+                        run_dir=run_dir, meta=meta, log=log):
+                    records.append(rec)
+                    if rec["path"]:
+                        items.append((rec["path"], f"版本 {rec['variant']}（seed {rec['seed']}）"))
+                        paths.append(rec["path"])
+        except gpu_guard.GpuBusy as exc:
+            raise gc.UsageError(f"GPU 現在不能開始：{exc}") from exc
+        log(f"結束：{len(paths)}／{len(records)} 個版本成功｜清單 {run_dir}")
+
+    def status(note):
+        return f"已完成 {len(paths)} 個版本{note}｜點圖片＝留用／取消留用"
+
+    yield items, paths, "準備中…", ""
+    for kind_, value in _live(work):
+        if kind_ == "log":
+            yield list(items), list(paths), status("（進行中…）"), value
+        else:
+            note = "" if records else "（Qwen 沒有找到需要重畫的部位）"
+            yield list(items), list(paths), status("（完成）" + note) + f"\n\n清單與原圖：`{run_dir}`", value[1]
+
+
+IMAGE_BATCH_HEADERS = ["檔名", "類型", "臉佔畫面高度", "狀態", "情境／原因", "各模型的 prompt"]
+
+
+@_show_usage_errors
+def image_batch_run(folder, attested, write_prompts, allow_photoreal, progress=gr.Progress()):
+    """📂 folder batch: every picture is sorted into a type (faces, no Qwen) and, when the local Qwen can see pictures,
+    judged fit or not and described, then a prompt is written for each installed model (image_batch.run). Nothing is
+    drawn and the folder is only read; the report goes to a run folder. Streams (table rows, status, log)."""
+    folder = (folder or "").strip().strip('"')
+    if not attested:
+        raise gr.Error("要先勾選聲明：這些圖是你自己生成的虛構成人角色，不是真人照片、截圖或露骨內容")
+    image_batch.list_images(folder)  # refuses a missing folder / no pictures / too many before anything starts
+    _BATCH_STOP.clear()
+    run_dir = image_batch.new_run_dir(os.path.join(os.path.dirname(__file__), "reference_candidates"))
+    models = image_batch.available_models()
+    rows, records = [], []
+
+    def work(log):
+        describe = None
+        if write_prompts:
+            _free_comfyui_models()  # Qwen and a loaded model must not share the card
+            if image_batch.has_vision_now():
+                describe = functools.partial(image_batch.describe_with_qwen, allow_photoreal=bool(allow_photoreal))
+            else:
+                log("目前的 Qwen 沒有視覺能力：只做類型分類，不寫 prompt（換一個支援圖片的 Ollama 模型才能寫）")
+        log(f"資料夾：{folder}｜已安裝的模型：{', '.join(models) or '（沒有）'}｜報告：{run_dir}")
+        for rec in image_batch.run(
+                folder, attested=True, detect=image_batch.detect_faces, describe=describe, rewrite=prompt_rewrite.rewrite,
+                models=models, run_dir=run_dir, should_stop=_BATCH_STOP.is_set, log=log,
+                allow_photoreal=bool(allow_photoreal)):
+            records.append(rec)
+            ratio = "" if rec["face_ratio"] is None else f"{rec['face_ratio']:.0%}"
+            prompts = "\n".join(f"{m}: {d['prompt']}" for m, d in rec["prompts"].items())
+            rows.append([rec["file"], rec["type_label"], ratio, rec["status"], rec["scene"] or rec["reason"], prompts])
+
+    def status(note):
+        counts = {s: sum(r["status"] == s for r in records) for s in ("ok", "typed", "skipped", "error")}
+        return (f"已處理 {len(records)} 張{note}｜寫好 prompt {counts['ok']}｜只分類 {counts['typed']}｜"
+                f"跳過 {counts['skipped']}｜失敗 {counts['error']}")
+
+    yield [], "準備中…", ""
+    for kind_, value in _live(work):
+        if kind_ == "log":
+            yield [list(r) for r in rows], status("（進行中…）"), value
+        else:
+            yield [list(r) for r in rows], status("（完成）") + f"\n\n報告：`{os.path.join(run_dir, 'report.json')}`", value[1]
+
+
+def auto_inpaint_toggle(paths, kept, evt: gr.SelectData):
+    """Click on a wall picture = keep it, click again = take it back. Returns (kept paths, kept gallery, text)."""
+    kept = list(kept or [])
+    if 0 <= evt.index < len(paths or []):
+        path = paths[evt.index]
+        kept = [p for p in kept if p != path] if path in kept else kept + [path]
+    return kept, [(p, os.path.basename(p)) for p in kept], f"留用 {len(kept)} 張"
+
+
+@_show_usage_errors
+def auto_inpaint_save(kept):
+    """Copy the kept pictures into outputs/auto_inpaint_kept (the run folders hold every variant, this one only the picks)."""
+    if not kept:
+        raise gr.Error("先在上面的結果牆點選要留用的圖")
+    os.makedirs(AUTO_INPAINT_KEPT_DIR, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    for i, path in enumerate(kept, 1):
+        shutil.copy2(path, os.path.join(AUTO_INPAINT_KEPT_DIR, f"{stamp}_{i:02d}_{os.path.basename(path)}"))
+    return f"已存 {len(kept)} 張到 `{AUTO_INPAINT_KEPT_DIR}`"
+
+
 def _free_comfyui_models():
     """Ask a running ComfyUI to drop its cached models, so a ~6 GB Ollama model fits next to nothing. Skipped while
     ComfyUI has queued work (it is not ours to free); the GUI's "gpu" concurrency id means that is rare."""
@@ -873,11 +1015,13 @@ def _apply_scene(prompt, slug, tier):
     return scene_library.combine_scene(prompt, slug)
 
 
-def _pony_zimage_inputs(character, anchor, custom_anchor, pose_library, resolution):
-    """The checks the single and the batch button share: (trigger, anchor_path, pose_name, width, height)."""
+def _pony_zimage_inputs(character, anchor, custom_anchor, pose_library, resolution, use_faceid=True):
+    """The checks the single and the batch button share: (trigger, anchor_path, pose_name, width, height).
+    With `use_faceid` off the anchor is dropped, so FaceID and the face detailer are left out of the graph (InsightFace
+    stops the whole run with "No face detected" when the reference picture has no face)."""
     trigger = None if character == NO_CHARACTER else character
-    anchor_path = custom_anchor or anchor
-    if trigger and not anchor_path:
+    anchor_path = (custom_anchor or anchor) if use_faceid else None
+    if trigger and use_faceid and not anchor_path:
         raise gr.Error("選了角色就要選一張 anchor 圖，或自行上傳一張")
     pose_name = None if (not pose_library or pose_library == POSE_NONE) else pose_library
     if resolution == RESOLUTION_SQUARE:
@@ -901,7 +1045,7 @@ def _pony_zimage_inputs(character, anchor, custom_anchor, pose_library, resoluti
 def generate_pony_zimage(character, anchor, custom_anchor, prompt, scene, tier, negative_prompt, seed,
                          ip_adapter_weight, pose_library, controlnet_strength, resolution, pony_checkpoint, denoise,
                          pony_steps, pony_cfg, zimage_steps, zimage_cfg, skip_refine, use_qwen, force_local,
-                         progress=gr.Progress()):
+                         use_faceid=True, progress=gr.Progress()):
     """The 🧩 integration tab: Pony decides who and what pose, Z-Image re-renders the material. Streams
     (Pony picture, final picture, English prompts, log): the log box and the terminal show each step, the ComfyUI step
     bar and a GPU/RAM line every 10 s; the two pictures stay visible so they can be compared."""
@@ -909,8 +1053,8 @@ def generate_pony_zimage(character, anchor, custom_anchor, prompt, scene, tier, 
         raise gr.Error("請輸入 prompt")
     prompt = _apply_scene(prompt, scene, tier)
     trigger, anchor_path, pose_name, width, height = _pony_zimage_inputs(
-        character, anchor, custom_anchor, pose_library, resolution)
-    decision = _route(rp.image_kind(pony_checkpoint, True, uses_pose=bool(pose_name)), force_local,
+        character, anchor, custom_anchor, pose_library, resolution, use_faceid)
+    decision =_route(rp.image_kind(pony_checkpoint, True, uses_pose=bool(pose_name)), force_local,
                       progress=progress, interactive=True)
     _ensure_comfyui()
     if not skip_refine:
@@ -1005,7 +1149,7 @@ def _batch_status(records, total, note=""):
 def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, scenes, tier, negative_prompt,
                                ip_adapter_weight, pose_library, controlnet_strength, resolution, pony_checkpoint,
                                denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, skip_refine, use_qwen,
-                               per_prompt, force_local, progress=gr.Progress(), *, rewriter=None):
+                               per_prompt, force_local, use_faceid=True, progress=gr.Progress(), *, rewriter=None):
     """Batch button of the 🧩 tab: one prompt per line, `per_prompt` pictures each, every picture with its own random seed.
     Streams (gallery items, status, log) while the card works: the log box and the terminal show every step, the ComfyUI
     step bar and a GPU/RAM line every 10 s, and each finished picture is added to the wall."""
@@ -1016,8 +1160,8 @@ def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, s
     jobs = pony_zimage_batch.plan_jobs(prompts, per_prompt)
     negative_prompt = _picker_extra_in_english(negative_prompt)
     trigger, anchor_path, pose_name, width, height = _pony_zimage_inputs(
-        character, anchor, custom_anchor, pose_library, resolution)
-    kind = rp.image_kind(pony_checkpoint, True, uses_pose=bool(pose_name))
+        character, anchor, custom_anchor, pose_library, resolution, use_faceid)
+    kind =rp.image_kind(pony_checkpoint, True, uses_pose=bool(pose_name))
     est = (rp.JOB_COSTS[kind].seconds + (0 if skip_refine else ZIMAGE_REFINE_SECONDS)) * len(jobs)
     _route(kind, force_local, est_seconds=est, progress=progress)
     _ensure_comfyui()
@@ -1107,6 +1251,95 @@ def generate_pony_zimage_batch(character, anchor, custom_anchor, prompts_text, s
                    _batch_status(records, len(jobs), "（已停止）" if stopped else "（完成）")
                    + f"\n\n清單與原圖：`{batch_dir}`（manifest.json 有每張的 seed 與英文 prompt）",
                    value[1])
+
+
+def pz_tune_estimate(rounds, per_round, skip_refine):
+    total = int(rounds) * int(per_round)
+    each = rp.JOB_COSTS[rp.image_kind(gc.PONY_ZIMAGE_DEFAULT_PONY, True, uses_pose=False)].seconds \
+        + (0 if skip_refine else ZIMAGE_REFINE_SECONDS) + 20  # + about 20 s of Qwen per attempt
+    return (f"最多 {int(rounds)} 輪 × {int(per_round)} 張 = **{total}** 張，約 {total * each // 60} 分鐘起"
+            f"（不含等降溫；分數到 {prompt_tune.GOOD_ENOUGH} 會提早結束，一次上限 {prompt_tune.MAX_TOTAL} 張）")
+
+
+@_show_usage_errors
+def pony_zimage_tune(goal, framing, rounds, per_round, character, anchor, custom_anchor, use_faceid, tier,
+                     negative_prompt, seed, ip_adapter_weight, pose_library, controlnet_strength, resolution,
+                     pony_checkpoint, denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, skip_refine,
+                     force_local, progress=gr.Progress()):
+    """🔁 auto-tune of the 🧩 tab: the local Qwen writes a prompt, the picture is made with this tab's settings and the
+    same seed every time, the framing is scored, and Qwen gets the score back for the next round (prompt_tune.run).
+    Streams (gallery items, status, log, best prompts)."""
+    rounds, per_round = prompt_tune.check_limits(rounds, per_round)
+    trigger, anchor_path, pose_name, width, height = _pony_zimage_inputs(
+        character, anchor, custom_anchor, pose_library, resolution, use_faceid)
+    kind = rp.image_kind(pony_checkpoint, True, uses_pose=bool(pose_name))
+    est = (rp.JOB_COSTS[kind].seconds + (0 if skip_refine else ZIMAGE_REFINE_SECONDS)) * rounds * per_round
+    _route(kind, force_local, est_seconds=est, progress=progress)
+    _ensure_comfyui()
+    if not skip_refine:
+        missing = client.zimage_missing_files("z_image_turbo")
+        if missing:
+            raise gr.Error(f"找不到 Z-Image 模型檔：{', '.join(missing)}——下載指令見 README「Z-Image Turbo（選用安裝）」")
+    _BATCH_STOP.clear()
+    run_dir = prompt_tune.new_run_dir(os.path.join(os.path.dirname(__file__), "reference_candidates"))
+    negative = _picker_extra_in_english(negative_prompt)
+    meta = {"created": time.strftime("%Y-%m-%d %H:%M:%S"), "pony_checkpoint": pony_checkpoint, "seed": int(seed),
+            "denoise": float(denoise), "tier": tier, "skip_refine": bool(skip_refine), "anchor": anchor_path}
+    items, records = [], []
+
+    def _tune_propose(goal_, framing_, history, attempt):
+        _free_comfyui_models()  # Qwen and a loaded Pony/Z-Image must not share the card
+        return prompt_tune.ask_qwen(goal_, framing_, history, attempt)
+
+    def _tune_generate(pony, zimage, stem):
+        with client.progress_reporter(_step_logger(progress, log_ref[0])), \
+                _h3_local_choices._Heartbeat(log_ref[0], f"{stem} 生成中"):
+            return gc.gen_pony_zimage(
+                pony, negative, tier, trigger, anchor_path, run_dir, int(seed), stem, ip_adapter_weight,
+                denoise=float(denoise), pony_checkpoint=pony_checkpoint, pony_steps=int(pony_steps),
+                pony_cfg=float(pony_cfg), zimage_steps=int(zimage_steps), zimage_cfg=float(zimage_cfg),
+                skip_refine=bool(skip_refine), refine_prompt=zimage, pose_name=pose_name,
+                controlnet_strength=controlnet_strength if pose_name else None,
+                width=width, height=height, use_facedetailer=bool(anchor_path), hq=True, log=log_ref[0])
+
+    def _tune_score(path):
+        face, identity = prompt_tune.measure(path, anchor_path)
+        return prompt_tune.judge(face, framing, identity)
+
+    log_ref = [print]
+
+    def work(log):
+        log_ref[0] = log
+        log(f"自動調 prompt：{goal}｜目標 {prompt_tune.FRAMINGS[framing]['label']}｜最多 {rounds} 輪 × {per_round} 張"
+            f"｜seed 固定 {int(seed)}")
+        log(f"輸出資料夾：{run_dir}")
+        try:
+            with rp.track(kind, est):
+                for rec in prompt_tune.run(
+                        goal, framing, rounds, per_round, propose=_tune_propose, generate=_tune_generate, score=_tune_score,
+                        guard=gpu_guard, start_temp_c=rp.start_temp_c(rp.load_settings()),
+                        should_stop=_BATCH_STOP.is_set, run_dir=run_dir, meta=meta, log=log):
+                    records.append(rec)
+                    shown = rec["final"] or rec["base"]
+                    if shown:
+                        items.append((shown, f"#{rec['attempt']}（第 {rec['round']} 輪）分數 {rec['score']}"))
+        except gpu_guard.GpuBusy as exc:
+            raise gc.UsageError(f"GPU 現在不能開始：{exc}") from exc
+        top = prompt_tune.best(records)
+        log(f"結束：{len(records)} 次嘗試｜清單 {run_dir}")
+        return "" if top is None else f"最佳 #{top['attempt']}（分數 {top['score']}）\nPony：{top['pony']}\nZ-Image：{top['zimage']}"
+
+    def status(note):
+        top = prompt_tune.best(records)
+        line = f"已嘗試 {len(records)} 次{note}"
+        return line + (f"｜目前最佳 #{top['attempt']} 分數 {top['score']}：{top['feedback']}" if top else "")
+
+    yield items, "準備中…", "", ""
+    for kind_, value in _live(work):
+        if kind_ == "log":
+            yield list(items), status("（進行中…）"), value, gr.update()
+        else:
+            yield list(items), status("（完成）") + f"\n\n清單與原圖：`{run_dir}`（manifest.json）", value[1], value[0]
 
 
 # --- 🧬 random fictional adult characters from common traits (training/persona_roll.py) ---------------------------
@@ -1231,7 +1464,7 @@ def persona_generate(prompts_text, zh_text, use_qwen, tier, resolution, skip_ref
         client.IP_ADAPTER_WEIGHT, POSE_NONE,
         client.CONTROLNET_STRENGTH, resolution, gc.PONY_ZIMAGE_DEFAULT_PONY, client.ZIMAGE_REFINE_DENOISE,
         client.HQ_BASE_STEPS, client.CFG, client.ZIMAGE_STEPS, client.ZIMAGE_CFG, skip_refine, bool(use_qwen), 1, force_local,
-        progress, rewriter=persona_rewrite.rewrite)  # fmt: skip
+        False, progress, rewriter=persona_rewrite.rewrite)  # fmt: skip
 
 
 def _wall_caption(value):
@@ -1727,22 +1960,29 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
     shown = history + [{"role": "user", "content": text}]
     yield _chat_yield(shown)
 
+    extra = chat_settings.system_extra(current) if chat_settings.wants_settings(text) else ""
+    if chat_tune.wants_tune(text):  # a run is only PROPOSED: the button under the reply is what starts it
+        extra = "\n\n".join(p for p in (extra, chat_tune.system_extra()) if p)
+
     def ask():
-        return prompt_chat.chat(
-            history, text,
-            system_extra=chat_settings.system_extra(current) if chat_settings.wants_settings(text) else "")
+        return prompt_chat.chat(history, text, system_extra=extra)
 
     reply = yield from _mapped(_chat_frames(shown, ask), _chat_yield)
     if reply is None:  # the content gate stopped it: the reason is already in the chat
         return
     changes, notes = chat_settings.parse_settings(reply)
+    proposal, tune_notes = chat_tune.parse_tune(reply)
     changed = chat_settings.diff(changes, current)
-    if not (changes or notes):
+    if not (changes or notes or proposal or tune_notes):
         yield _chat_yield(shown + [{"role": "assistant", "content": reply}])
         return
     apply_now = bool(auto_apply) and bool(changed)
-    note = chat_settings.summary(changed, notes, applied=apply_now)
-    bubble = {"role": "assistant", "content": f"{reply}\n\n{note}"}
+    parts = []
+    if changes or notes:
+        parts.append(chat_settings.summary(changed, notes, applied=apply_now))
+    if proposal or tune_notes:
+        parts.append(chat_tune.summary(proposal, tune_notes))
+    bubble = {"role": "assistant", "content": f"{reply}\n\n" + "\n\n".join(parts)}
     if apply_now:
         yield _chat_yield(shown + [bubble], "", _chat_setting_updates({k: new for k, _, new in changed}), current)
     else:
@@ -1756,6 +1996,24 @@ def _last_settings(history):
             if changes or notes:
                 return changes, notes
     return None, None
+
+
+def pz_chat_tune_fill(history):
+    """「✅ 確認跑自動調整」, step 1: put the plan of Qwen's LAST reply into the 🔁 controls (the run itself is the next
+    step of the click, only when this one succeeds). Only the newest reply counts - an older proposal, one already run or
+    one that the conversation moved past is refused - and the block is renamed so a second click cannot start it again."""
+    history = list(history or [])
+    last = next((m for m in reversed(history) if isinstance(m, dict) and m.get("role") == "assistant"
+                 and not prompt_chat._text(m.get("content")).startswith(prompt_chat.THINKING_MARK)), None)
+    text = prompt_chat._text(last.get("content")) if last else ""
+    proposal, _ = chat_tune.parse_tune(text)
+    if proposal is None:
+        raise gr.Error("Qwen 的最新回覆裡沒有待確認的自動調整提議（沒有、已經跑過，或對話已經往下走了）：請跟它說「幫我自動調整…」")
+    gr.Info("已填入自動調整的欄位，開始跑")
+    ran = {**last, "content": text.replace("```tune", chat_tune.RAN_MARK) + "\n\n🔁 已按確認，自動調整開始"}
+    history[history.index(last)] = ran
+    return (proposal["goal"], proposal["framing"], proposal["rounds"], proposal["per_round"],
+            gr.update(open=True), history)
 
 
 def pz_chat_apply(history, denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution, skip_refine,
@@ -3567,6 +3825,8 @@ with gr.Blocks(title="AI Image Lab") as demo:
                 pz_chat_prompt_btn = gr.Button("Prompt 欄", size="sm", min_width=80)
                 pz_chat_motion_btn = gr.Button("影片情境", size="sm", min_width=80)
                 pr_chat_add_btn = gr.Button("人物清單", size="sm", min_width=80)
+            pz_chat_tune_btn = gr.Button(
+                "✅ 確認跑自動調整（Qwen 問過、你同意才按）", size="sm", elem_id="qwen-tune-confirm")
             with gr.Accordion("⚙️ 設定建議（讓 Qwen 幫你調參數）", open=False, elem_id="qwen-settings"):
                 pz_chat_auto = gr.Checkbox(
                     value=True, label="自動套用 Qwen 建議的設定（會顯示改了什麼）")
@@ -3600,6 +3860,9 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             pz_anchor_preview = gr.Image(label="Anchor 圖預覽", interactive=False, height=160)
                             pz_custom_anchor = gr.Image(label="或自行上傳身分參考圖（僅限虛構/AI生成角色，禁止真人照片）",
                                                         type="filepath", height=160)
+                            pz_use_faceid = gr.Checkbox(
+                                value=True, label="啟用參考臉（FaceID）",
+                                info="勾選＝用上面的 anchor／上傳圖固定臉；不勾＝只照文字生圖。身分臉圖沒有臉時一定要取消勾選，否則會出現 No face detected")
                             pz_pose_library = gr.Dropdown([POSE_NONE] + pose_skeletons.list_names(), value=POSE_NONE,
                                                           label="姿勢骨架庫（選填，由 Pony 這段用 ControlNet 壓住姿勢）")
                             pz_controlnet_strength = gr.Slider(0.0, 1.5, value=client.CONTROLNET_STRENGTH, step=0.05,
@@ -3614,7 +3877,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                                   label="底圖用的 Pony checkpoint")
                             pz_resolution = gr.Radio(RESOLUTION_CHOICES, value=RESOLUTION_AUTO, label="畫布比例")
                             pz_denoise = gr.Slider(*chat_settings.limits("denoise"), value=client.ZIMAGE_REFINE_DENOISE, step=0.05,
-                                                   label="Z-Image 重畫強度（0.2 臉最接近底圖，0.3 開始變老，0.4 以上開始換人）")
+                                                   label="Z-Image 重畫強度", info="0.2 臉最接近底圖，0.3 開始變老，0.4 以上開始換人")
                             with gr.Accordion("進階：Steps／CFG（預設就是目前用的值，不調整結果跟以前一樣）", open=False):
                                 gr.Markdown(
                                     "**Steps** 越多越細緻但越慢；**CFG** 越高越貼 prompt、但太高會過飽和或僵硬。"
@@ -3656,6 +3919,31 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 with gr.Row():
                                     pz_batch_btn = gr.Button("批次生成", variant="primary")
                                     pz_batch_stop_btn = gr.Button("⏹ 停止批次", variant="stop")
+                            with gr.Accordion("🔁 自動調 prompt（本機 Qwen 多輪試畫）", open=False) as pz_tune_acc:
+                                gr.Markdown(
+                                    "寫下想要的畫面、選目標構圖，Qwen 每輪寫新的 prompt → 用上面的設定和**同一個 seed** 生圖 → "
+                                    "量臉在畫面裡多高來評分（有參考臉時也看像不像）→ 把分數告訴 Qwen 再改。"
+                                    "只會改正面描述：負面詞、分級、CFG 下限照舊；被內容閘門擋下的候選直接丟掉，不畫也不回饋。"
+                                    "上面的 Prompt 欄在這裡不使用。")
+                                pz_tune_goal = gr.Textbox(label="想要的畫面（中文）", lines=2,
+                                                          placeholder="例如：穿居家服的女人站在客廳窗邊，傍晚暖光")
+                                pz_tune_framing = gr.Radio([(v["label"], k) for k, v in prompt_tune.FRAMINGS.items()],
+                                                           value="full", label="目標構圖")
+                                with gr.Row():
+                                    pz_tune_rounds = gr.Slider(1, prompt_tune.MAX_ROUNDS, value=3, step=1, label="最多幾輪")
+                                    pz_tune_per_round = gr.Slider(1, prompt_tune.MAX_PER_ROUND, value=2, step=1,
+                                                                  label="每輪幾張")
+                                pz_tune_eta = gr.Markdown(pz_tune_estimate(3, 2, False))
+                                with gr.Row():
+                                    pz_tune_btn = gr.Button("開始自動調整", variant="primary")
+                                    pz_tune_stop_btn = gr.Button("⏹ 停止", variant="stop")
+                                pz_tune_status = gr.Markdown()
+                                pz_tune_best = gr.Textbox(label="最佳 prompt（可以複製到上面的 Prompt 欄）", lines=3,
+                                                          interactive=False)
+                                pz_tune_wall = gr.Gallery(label="每次嘗試（標題有分數）", columns=3, height=360,
+                                                          object_fit="contain")
+                                pz_tune_log = gr.Textbox(label="執行過程", lines=10, max_lines=16, interactive=False,
+                                                         autoscroll=True)
                         with gr.Column():
                             pz_base_out = gr.Image(label="① Pony 底圖（長什麼樣）", type="filepath")
                             pz_final_out = gr.Image(label="② Z-Image 重畫（質感）", type="filepath")
@@ -3701,14 +3989,15 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                  inputs=[pz_character, pz_anchor, pz_custom_anchor, pz_prompt, pz_scene, pz_tier,
                                          pz_negative, pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
                                          pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
-                                         pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_force_local],
+                                         pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_force_local,
+                                         pz_use_faceid],
                                  outputs=[pz_base_out, pz_final_out, pz_sent_prompt, pz_log], concurrency_id="gpu")
                     pz_batch_btn.click(generate_pony_zimage_batch,
                                        inputs=[pz_character, pz_anchor, pz_custom_anchor, pz_prompt, pz_batch_scenes,
                                                pz_tier, pz_negative, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
                                                pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
                                                pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_per_prompt,
-                                               pz_force_local],
+                                               pz_force_local, pz_use_faceid],
                                        outputs=[pz_wall, pz_batch_status, pz_batch_log], concurrency_id="gpu")
                     for _count_input in (pz_prompt, pz_batch_scenes, pz_per_prompt):
                         _count_input.change(pz_batch_count_text, inputs=[pz_prompt, pz_batch_scenes, pz_per_prompt],
@@ -3716,6 +4005,32 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                             trigger_mode="always_last")
                     # no concurrency_id: the stop click must run while the batch holds the "gpu" slot
                     pz_batch_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pz_batch_status)
+                    pz_tune_btn.click(pony_zimage_tune,
+                                      inputs=[pz_tune_goal, pz_tune_framing, pz_tune_rounds, pz_tune_per_round,
+                                              pz_character, pz_anchor, pz_custom_anchor, pz_use_faceid, pz_tier,
+                                              pz_negative, pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
+                                              pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                              pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_force_local],
+                                      outputs=[pz_tune_wall, pz_tune_status, pz_tune_log, pz_tune_best],
+                                      concurrency_id="gpu")
+                    # Qwen only proposes (chat_tune); this click is the user's yes. Step 1 fills the 🔁 controls, and only
+                    # when it succeeds does step 2 run - the same handler, routing and thermal gate as pz_tune_btn.
+                    pz_chat_tune_btn.click(
+                        pz_chat_tune_fill, inputs=[pz_chat],
+                        outputs=[pz_tune_goal, pz_tune_framing, pz_tune_rounds, pz_tune_per_round, pz_tune_acc, pz_chat],
+                    ).success(
+                        pony_zimage_tune,
+                        inputs=[pz_tune_goal, pz_tune_framing, pz_tune_rounds, pz_tune_per_round,
+                                pz_character, pz_anchor, pz_custom_anchor, pz_use_faceid, pz_tier,
+                                pz_negative, pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
+                                pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_force_local],
+                        outputs=[pz_tune_wall, pz_tune_status, pz_tune_log, pz_tune_best],
+                        concurrency_id="gpu")
+                    pz_tune_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pz_tune_status)
+                    for _tune_input in (pz_tune_rounds, pz_tune_per_round, pz_skip):
+                        _tune_input.change(pz_tune_estimate, inputs=[pz_tune_rounds, pz_tune_per_round, pz_skip],
+                                           outputs=pz_tune_eta, queue=False, show_progress="hidden")
                     # a finished single picture goes straight into the video section (.then also runs after a failure,
                     # where pz_use_picture leaves the section alone)
                     _pz_picture_run.then(pz_use_picture, inputs=[pz_v_pick, pz_base_out, pz_final_out],
@@ -3870,7 +4185,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         fs_cand_paths = gr.State([])
                     with gr.Row():
                         fs_refine = gr.Checkbox(value=False, label="換完用 Z-Image 重畫（修臉部偏軟，需要 ComfyUI，約 30 秒）")
-                        fs_refine_denoise = gr.Slider(0.1, 0.4, value=0.15, step=0.05, label="重畫強度（越低越像換臉後的樣子）")
+                        fs_refine_denoise = gr.Slider(0.1, 0.4, value=0.15, step=0.05, label="重畫強度", info="越低越像換臉後的樣子")
                     with gr.Accordion("🩹 修正變形（膚色、嘴、眼睛）", open=True):
                         gr.Markdown(
                             "換臉模型只在 128 像素上換，常見的壞處：換上的臉膚色和脖子不一樣、張開的嘴變形（牙齒舌頭變黑洞）、"
@@ -4605,21 +4920,22 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             with gr.Accordion("HQ 兩段式生成（預設開啟，5 分鐘內高品質）", open=True):
                                 use_hq = gr.Checkbox(
                                     value=True,
-                                    label="兩段式：先低解析度生成 → ESRGAN 放大 → 低 denoise 重採樣補細節 → 臉部/手部精修。"
-                                          "修正失真與「3D render」感，並在有訓練好的角色 LoRA 時自動套用。關掉則走舊的單段式",
+                                    label="啟用 HQ 兩段式",
+                                    info="先低解析度生成 → ESRGAN 放大 → 低強度重畫補細節 → 臉部/手部精修。"
+                                         "修正失真與「3D render」感，並在有訓練好的角色 LoRA 時自動套用。關掉則走舊的單段式",
                                 )
                                 hires_denoise = gr.Slider(0.2, 0.6, value=client.HIRES_DENOISE, step=0.05,
-                                                          label="Hires 第二段 denoise（0.4 建議；太高會讓臉飄移，太低補不到細節）")
+                                                          label="Hires 第二段重畫強度", info="0.4 建議；太高會讓臉飄移，太低補不到細節")
                                 character_lora_strength = gr.Slider(0.0, 1.2, value=client.CHARACTER_LORA_STRENGTH, step=0.05,
                                                                      label="角色 LoRA 強度（僅在該角色有訓練好的 LoRA 時作用，否則忽略）")
-                            with gr.Accordion("參考圖重畫（不需要臉，選填）", open=False):
+                            with gr.Accordion("整圖參考重畫（不需要臉，選填）", open=False):
                                 ref_image = gr.Image(
-                                    label="上傳一張參考圖：用整張圖的構圖／色彩／服裝當底重畫，不鎖臉（臉偵測不到也能用）。"
-                                          "放了圖就會取代 anchor、骨架、Hires、臉部精修（只支援 SDXL / Pony）",
+                                    label="整圖參考底圖（用整張圖的構圖／色彩／服裝重畫，不鎖臉，偵測不到臉也能用）。"
+                                          "⚠️ 放了圖就會停用 anchor、骨架、Hires、臉部精修（只支援 SDXL / Pony）",
                                     type="filepath",
                                 )
                                 ref_denoise = gr.Slider(0.2, 0.9, value=0.55, step=0.05,
-                                                        label="重畫幅度（低＝接近原圖，高＝更自由；0.4–0.6 最常用）")
+                                                        label="重畫強度", info="低＝接近原圖，高＝更自由；0.4–0.6 最常用")
                             with gr.Accordion("局部重繪（手動塗遮罩修身體部位，選填）", open=False):
                                 gr.Markdown("上傳要修的圖，用筆刷把**壞掉的部位**塗起來（手、手臂、腿…），在下方描述它該變成什麼，"
                                             "按「重畫塗起來的部分」。只有塗到的地方會變，其他像素維持原樣。"
@@ -4633,17 +4949,18 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                     label="塗起來的部位要變成什麼（英文，例如 a hand with five fingers, holding a cup）", lines=2)
                                 with gr.Row():
                                     inpaint_denoise = gr.Slider(0.3, 1.0, value=0.75, step=0.05,
-                                                                label="重畫幅度（結構壞掉要高一點 0.7–0.9；只修細節 0.4–0.6）")
+                                                                label="重畫強度", info="結構壞掉要高一點 0.7–0.9；只修細節 0.4–0.6")
                                     inpaint_grow = gr.Slider(0, 128, value=12, step=2,
                                                              label="遮罩向外擴張（像素；要把部位變大就加大，新的輪廓只能長在遮罩裡）")
                                 inpaint_reshape = gr.Checkbox(
                                     value=False,
-                                    label="改變部位的大小／形狀（把原本塗的地方清空重畫，重畫幅度自動用 1.0）。"
-                                          "要變大：塗到它「變大後會佔的範圍」，prompt 寫 larger / bigger，並勾這個")
+                                    label="改變部位的大小／形狀",
+                                    info="把原本塗的地方清空重畫，重畫強度自動用 1.0。"
+                                         "要變大：塗到它「變大後會佔的範圍」，prompt 寫 larger / bigger，並勾這個")
                                 inpaint_adaptive = gr.Checkbox(
                                     value=True,
-                                    label="依圖片自適應柔化（量周圍的細節程度，把重畫處調到一樣；接縫寬度跟著塗的範圍大小）。"
-                                          "取消勾選才用下面兩個手動滑桿")
+                                    label="依圖片自適應柔化",
+                                    info="量周圍的細節程度，把重畫處調到一樣；接縫寬度跟著塗的範圍大小。取消勾選才用下面兩個手動滑桿")
                                 with gr.Row():
                                     inpaint_feather = gr.Slider(0, 31, value=8, step=1,
                                                                 label="接縫柔化（像素；邊緣有明顯一圈就加大）")
@@ -4651,6 +4968,56 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                                                label="重畫部分柔化（0=原樣；覺得比周圍銳利就加大 1–3）")
                                 inpaint_btn = gr.Button("重畫塗起來的部分", variant="primary")
                                 inpaint_output = gr.Image(label="局部重繪結果", type="filepath")
+                            with gr.Accordion("Qwen 自動批次局部重繪（Qwen 看圖找壞掉的手腳，重畫多個版本讓你挑，選填）", open=False):
+                                gr.Markdown(
+                                    "放一張生好的圖：本機 Qwen 會**看圖**找出畫壞的手／手臂／腿／腳並框出來（最多 "
+                                    f"{auto_inpaint.MAX_REGIONS} 個），每個框用 Qwen 寫的英文描述重畫；整張圖重複幾個版本（不同 seed），"
+                                    "結果牆點圖片＝留用、再點一次＝取消，最後按「存下留用的圖」。其他像素維持原樣，臉不會動。\n\n"
+                                    "用上方的模型版本／seed／風格設定，只支援 SDXL / Pony。每次重畫前會等顯卡降溫、先卸載 Qwen。"
+                                    "**Qwen 模型要有視覺能力**，沒有的話會直接告訴你，不會亂畫。")
+                                ai_image = gr.Image(label="要修的圖", type="filepath")
+                                ai_use_btn = gr.Button("➡️ 取用右邊的生成結果", size="sm")
+                                with gr.Row():
+                                    ai_variants = gr.Slider(1, auto_inpaint.MAX_VARIANTS, value=3, step=1,
+                                                            label="版本數（每個版本都是整張圖所有壞部位重畫一遍）")
+                                    ai_denoise = gr.Slider(0.3, 1.0, value=0.75, step=0.05, label="重畫強度")
+                                    ai_grow = gr.Slider(0, 128, value=12, step=2, label="遮罩向外擴張（像素）")
+                                with gr.Row():
+                                    ai_btn = gr.Button("開始自動重繪", variant="primary")
+                                    ai_stop_btn = gr.Button("⏹ 停止", variant="stop")
+                                ai_status = gr.Markdown()
+                                ai_wall = gr.Gallery(label="重畫結果（點圖片＝留用／取消）", columns=3, height=360,
+                                                     object_fit="contain", allow_preview=False)
+                                ai_kept_gallery = gr.Gallery(label="已留用", columns=3, height=240, object_fit="contain",
+                                                             allow_preview=False)
+                                ai_kept_text = gr.Markdown()
+                                ai_save_btn = gr.Button("💾 存下留用的圖")
+                                ai_log = gr.Textbox(label="執行過程", lines=8, max_lines=14, interactive=False,
+                                                    autoscroll=True)
+                                ai_paths = gr.State([])
+                                ai_kept = gr.State([])
+                            with gr.Accordion("📂 批次分析資料夾（分類圖片類型＋依已安裝的模型寫 prompt，選填）", open=False):
+                                gr.Markdown(
+                                    "指定一個**只放你自己生成的虛構成人角色圖**的資料夾（不含子資料夾，一次最多 "
+                                    f"{image_batch.MAX_IMAGES} 張）。每張圖先用臉偵測分成**特寫／半身／全身／多人／沒偵測到臉**；"
+                                    "有視覺能力的 Qwen 會再看圖，**真人照片、網站或影片的截圖與封面、含裸露或性內容、可能未滿 18 歲的圖一律跳過**，"
+                                    "其餘的寫一句中文情境，再依已安裝的模型各寫一份 prompt（Pony 系列與 SD1.5 用標籤、Z-Image 與其他用句子）。"
+                                    "**不會生圖、不會改資料夾裡的檔案**，結果存成報告，要重繪再用上面的功能一張一張送。"
+                                    "Qwen 沒有視覺能力時只做分類。")
+                                ib_folder = gr.Textbox(label="資料夾路徑", placeholder=r"例如 D:\my_characters")
+                                ib_attest = gr.Checkbox(value=False, label=image_batch.ATTEST_LABEL)
+                                ib_prompts = gr.Checkbox(value=True, label="用 Qwen 看圖寫 prompt（要有視覺能力；取消只做分類）")
+                                ib_photoreal = gr.Checkbox(
+                                    value=False,
+                                    label="寫實風格不因「像真人照片」而跳過（寫實 checkpoint 生的圖會像照片；截圖／封面、裸露或性內容、"
+                                          "可能未滿 18 歲照樣跳過。取消勾選＝像真人照片就跳過）")
+                                with gr.Row():
+                                    ib_btn = gr.Button("開始批次分析", variant="primary")
+                                    ib_stop_btn = gr.Button("⏹ 停止", variant="stop")
+                                ib_status = gr.Markdown()
+                                ib_table = gr.Dataframe(headers=IMAGE_BATCH_HEADERS, interactive=False, wrap=True)
+                                ib_log = gr.Textbox(label="執行過程", lines=8, max_lines=14, interactive=False,
+                                                    autoscroll=True)
                             with gr.Accordion("骨架姿勢控制（ControlNet，選填）", open=False):
                                 pose_library = gr.Dropdown(
                                     [POSE_NONE] + pose_skeletons.list_names(), value=POSE_NONE,
@@ -4671,13 +5038,14 @@ with gr.Blocks(title="AI Image Lab") as demo:
                             with gr.Accordion("臉部/手部精修（ADetailer，HQ 模式預設開啟）", open=True):
                                 use_facedetailer = gr.Checkbox(
                                     value=True,
-                                    label="生成後自動偵測臉部+手部，各自裁切放大重繪一次，修正常見的臉部/手指小瑕疵。"
-                                          "HQ 模式可與骨架姿勢控制同時使用",
+                                    label="啟用臉部／手部精修",
+                                    info="生成後自動偵測臉部+手部，各自裁切放大重繪一次，修正常見的小瑕疵。"
+                                         "HQ 模式可與骨架姿勢控制同時使用",
                                 )
                                 face_denoise = gr.Slider(0.0, 1.0, value=client.FACEDETAILER_FACE_DENOISE, step=0.05,
-                                                         label="臉部精修強度（0=不變，1=該區域完全重畫）")
+                                                         label="臉部精修的重畫強度", info="0=不變，1=該區域完全重畫")
                                 hand_denoise = gr.Slider(0.0, 1.0, value=client.FACEDETAILER_HAND_DENOISE, step=0.05,
-                                                         label="手部精修強度（手部通常用比臉部略低的值，避免重畫出更糟的手）")
+                                                         label="手部精修的重畫強度", info="手部通常用比臉部略低的值，避免重畫出更糟的手")
                                 facedetailer_backend = gr.Radio(
                                     FACEDETAILER_BACKEND_CHOICES, value=FACEDETAILER_BACKEND_YOLO,
                                     label="臉部偵測方式（HQ 模式一律用 YOLO；MediaPipe 只在關掉 HQ 的舊單段式路徑有作用）",
@@ -4773,7 +5141,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 custom_route_btn = gr.Button("🔄 重新判斷", size="sm", scale=0)
                             btn = gr.Button("生成", variant="primary")
                         with gr.Column():
-                            output = gr.Image(label="結果")
+                            output = gr.Image(label="結果", type="filepath")
 
                     character.change(refresh_anchors, inputs=character, outputs=[anchor, anchor_preview])
                     anchor.change(lambda path: path, inputs=anchor, outputs=anchor_preview)
@@ -4812,6 +5180,14 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     # through ComfyUI but competes for the same VRAM.
                     btn.click(generate, inputs=[character, anchor, custom_anchor, prompt, tier, negative_prompt, seed, ip_weight, pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise, character_lora_strength, use_facedetailer, face_denoise, hand_denoise, facedetailer_backend, style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud, custom_force_local, ref_image, ref_denoise], outputs=output, concurrency_id="gpu")
                     inpaint_btn.click(inpaint_region, inputs=[inpaint_editor, inpaint_prompt, tier, negative_prompt, seed, inpaint_denoise, inpaint_grow, inpaint_adaptive, inpaint_reshape, inpaint_feather, inpaint_soften, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=inpaint_output, concurrency_id="gpu")
+                    ai_btn.click(auto_inpaint_run, inputs=[ai_image, ai_variants, ai_denoise, ai_grow, tier, negative_prompt, seed, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=[ai_wall, ai_paths, ai_status, ai_log], concurrency_id="gpu")
+                    ai_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ai_status)
+                    ib_btn.click(image_batch_run, inputs=[ib_folder, ib_attest, ib_prompts, ib_photoreal],
+                                 outputs=[ib_table, ib_status, ib_log], concurrency_id="gpu")
+                    ib_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ib_status)
+                    ai_use_btn.click(lambda path: path, inputs=output, outputs=ai_image)
+                    ai_wall.select(auto_inpaint_toggle, inputs=[ai_paths, ai_kept], outputs=[ai_kept, ai_kept_gallery, ai_kept_text])
+                    ai_save_btn.click(auto_inpaint_save, inputs=ai_kept, outputs=ai_kept_text)
                     _custom_route_inputs = [checkpoint_choice, use_hq, pose_library, pose_reference, use_cloud,
                                             custom_force_local]
                     for _source in (use_hq, pose_library, pose_reference, use_cloud, custom_force_local):

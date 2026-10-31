@@ -33,6 +33,8 @@ BLOCK_FORMAT = (  # only used when SYSTEM does not already describe the blocks t
     "starts with ```motion and holds a short Chinese description of what moves. Talk normally outside the block."
 )
 SETTINGS_BLOCK = re.compile(r"```settings[ \t]*\r?\n.*?```", re.S)  # what the model once wrote is not worth repeating to it
+TUNE_BLOCK = re.compile(r"```tune(?:-ran)?[ \t]*\r?\n.*?```", re.S)  # same for a proposed auto-tune plan (chat_tune)
+TUNE_NOTE = "\n\n🔁"  # under a reply the GUI adds "🔁 Qwen 想跑自動調整…": a notice of the tool, not the model's words
 
 SYSTEM = (
     "You are the prompt assistant inside a local tool that makes pictures and short videos of fictional adult "
@@ -80,7 +82,8 @@ def clean_history(history):
                 out.pop()
             continue
         if role == "assistant":
-            text = SETTINGS_BLOCK.sub("", text.split(SETTINGS_NOTE, 1)[0]).strip()  # the tool's note and old blocks
+            text = text.split(SETTINGS_NOTE, 1)[0].split(TUNE_NOTE, 1)[0]  # the tool's notes ...
+            text = TUNE_BLOCK.sub("", SETTINGS_BLOCK.sub("", text)).strip()  # ... and old blocks
         if role in ("user", "assistant") and text:
             out.append({"role": role, "content": text[:MAX_MESSAGE_CHARS]})
     return out[-MAX_HISTORY_MESSAGES:]
