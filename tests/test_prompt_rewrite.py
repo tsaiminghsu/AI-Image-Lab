@@ -69,6 +69,9 @@ def test_the_system_prompt_pins_adults_and_leaves_quality_tags_to_the_code():
         "never write realistic texture, high detail" in pr.SYSTEM
     )  # measured 2026-10-21: those words roughen the skin
     assert "score_" in pr.SYSTEM and "Do NOT" in pr.SYSTEM
+    # 2026-10-28: a SYSTEM cut down to half a sentence made Qwen answer {"prompt": ...} and every rewrite failed
+    assert '{"pony": ..., "zimage": ...}' in pr.SYSTEM
+    assert "never write a child, a teenager" in pr.SYSTEM and "no nudity or sexual content" in pr.SYSTEM
 
 
 @pytest.mark.parametrize(

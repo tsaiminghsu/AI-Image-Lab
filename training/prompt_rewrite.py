@@ -112,6 +112,12 @@ def rewrite(
     if len(idea) > MAX_IDEA_CHARS:
         raise RewriteError(f"情境 {len(idea)} 個字，超過 {MAX_IDEA_CHARS}")
     content_gate.check(idea)  # before the model is started: blocked wording is never sent to it
+    return with_ollama(lambda base: _ask(idea, model, base, post), model=model, url=url, get=get, starter=starter)
+
+
+def with_ollama(fn, *, model=h3_idea.DEFAULT_MODEL, url=None, get=requests.get, starter=h3_idea.start_own_ollama):
+    """fn(base_url) with an Ollama that has `model`: the running one when it has it, else one started for this call
+    (and stopped afterwards). prompt_tune uses it for its own requests."""
     own = None
     try:
         base, models = h3_idea.find_ollama(get, url)
@@ -126,7 +132,7 @@ def rewrite(
             except h3_idea.IdeaError as exc:
                 raise RewriteError(str(exc)) from exc
             base = h3_idea.own_url()
-        return _ask(idea, model, base, post)
+        return fn(base)
     finally:
         if own is not None:
             own.terminate()
