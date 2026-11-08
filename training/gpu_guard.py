@@ -36,10 +36,15 @@ class GpuBusy(RuntimeError):
     """The card did not become free in time. The caller fails that step with this message; it never renders anyway."""
 
 
+def _llm_url(url=None):
+    """Where the chat model is held: a build that shares the picture card is on a server of its own."""
+    return url or (f"http://127.0.0.1:{gpu_topology.SHARED_PORT}" if gpu_topology.shared_pin() else OLLAMA_URL)
+
+
 def loaded_models(http=requests, url=None):
     """Names of the models Ollama holds in memory. An Ollama that is not running holds nothing."""
     try:
-        r = http.get(f"{url or OLLAMA_URL}/api/ps", timeout=5)
+        r = http.get(f"{_llm_url(url)}/api/ps", timeout=5)
         r.raise_for_status()
         return [m.get("name") or m.get("model") for m in r.json().get("models", []) if m.get("name") or m.get("model")]
     except (requests.exceptions.RequestException, ValueError):
@@ -49,7 +54,7 @@ def loaded_models(http=requests, url=None):
 def loaded_vram_mib(http=requests, url=None):
     """Video memory (MiB) the models Ollama holds in memory occupy. An Ollama that is not running holds none."""
     try:
-        r = http.get(f"{url or OLLAMA_URL}/api/ps", timeout=5)
+        r = http.get(f"{_llm_url(url)}/api/ps", timeout=5)
         r.raise_for_status()
         return sum(float(m.get("size_vram") or 0) for m in r.json().get("models", [])) / (1024 * 1024)
     except (requests.exceptions.RequestException, ValueError):
@@ -59,7 +64,7 @@ def loaded_vram_mib(http=requests, url=None):
 def unload_models(http=requests, url=None, *, timeout=UNLOAD_TIMEOUT_SECONDS, sleep=time.sleep, clock=time.monotonic):
     """Ask Ollama to drop every loaded model (keep_alive 0) and wait until /api/ps is empty. Returns the names
     that were unloaded; raises GpuBusy when a model is still loaded after `timeout` (someone keeps chatting)."""
-    base = url or OLLAMA_URL
+    base = _llm_url(url)
     names = loaded_models(http, base)
     if not names:
         return []
@@ -209,8 +214,9 @@ def power_limit_w(run=subprocess.run):
     """The card's current power limit in watts, or None. Recorded with every thermal log: it is the one
     setting that changes the peak temperature, and it resets on reboot."""
     try:
-        out = run(["nvidia-smi", "--query-gpu=power.limit", "--format=csv,noheader,nounits"],
-                  capture_output=True, text=True, timeout=15).stdout
+        # the picture card's limit: plain nvidia-smi lists every card and the first one may be the chat card
+        out = run(["nvidia-smi", "--query-gpu=power.limit", "--format=csv,noheader,nounits",
+                   *gpu_topology.smi_command()[1:]], capture_output=True, text=True, timeout=15).stdout
         return float(out.strip().splitlines()[0])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
@@ -232,6 +238,7 @@ class ThermalLog:
     def __init__(self, path, run=subprocess.run, interval=SAMPLE_SECONDS):
         self.path, self.run, self.interval = path, run, interval
         self.samples, self.started = [], None
+        self.peak_used_mib = None  # video memory peak on the picture card, which CLAUDE.md wants beside every timing
         self._lock, self._stop, self._thread = threading.Lock(), threading.Event(), None
 
     def _write(self, state, event=""):
@@ -240,6 +247,8 @@ class ThermalLog:
         used = state["used_mib"] if state else ""
         with self._lock, open(self.path, "a", encoding="utf-8", newline="\n") as f:
             f.write(f"{elapsed:.0f},{temp},{used},{event}\n")
+        if state and state.get("used_mib") is not None:
+            self.peak_used_mib = max(self.peak_used_mib or 0, state["used_mib"])
         if not event:
             self.samples.append((elapsed, state["temp_c"] if state else None))
 
@@ -266,4 +275,4 @@ class ThermalLog:
         if self._thread is not None:
             self._stop.set()
             self._thread.join(timeout=self.interval + 2)
-        return dict(summarize(self.samples, self.interval), log=self.path)
+        return dict(summarize(self.samples, self.interval), peak_used_mib=self.peak_used_mib, log=self.path)

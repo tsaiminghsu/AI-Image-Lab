@@ -19,3 +19,8 @@ requests==2.34.2
 fastapi==0.141.1
 httpx==0.28.1
 pydantic==2.13.4  # pinned explicitly: it does the request validation the tests assert on
+
+# opencv_enhance.py (the Qwen agent's OpenCV finishing tools) imports numpy and cv2 lazily; tests
+# only need them for the real-pixel check. Same versions as the locks; headless because no GUI.
+numpy==2.4.6
+opencv-python-headless==5.0.0.93
