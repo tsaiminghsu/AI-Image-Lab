@@ -35,6 +35,7 @@ import browser_guard
 import caption_image
 import chat_images
 import chat_settings
+import chat_store
 import chat_tune
 import desk_chat
 import error_log
@@ -2225,6 +2226,49 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
         yield _chat_yield(shown + [bubble], "", _chat_setting_updates({k: new for k, _, new in changed}), current)
     else:
         yield _chat_yield(shown + [bubble])
+
+
+def _chat_pick_update(value=None):
+    return gr.update(choices=chat_store.list_chats(), value=value)
+
+
+def pz_chat_save(history, chat_id):
+    """After every change to the Qwen chat: write it to disk (chat_store) so a reload or a restart picks it up again.
+    Saving must never break the chat: a failure is logged and the page goes on."""
+    if not history:
+        return chat_id, gr.update()
+    chat_id = chat_id if chat_store.valid_id(chat_id) else chat_store.new_id()
+    try:
+        chat_store.save(chat_id, history)
+    except Exception as exc:  # noqa: BLE001 - the chat itself is fine, only the copy on disk is missing
+        error_log.record("chat_save", exc)
+        gr.Warning(f"對話沒有存檔：{type(exc).__name__}：{exc}")
+        return chat_id, gr.update()
+    return chat_id, _chat_pick_update(chat_id)
+
+
+def pz_chat_reopen():
+    """When the page opens: the chat that was going on before the reload / restart."""
+    chat_id = chat_store.current()
+    history = chat_store.load(chat_id) if chat_id else []
+    return history, chat_id if history else None, _chat_pick_update(chat_id if history else None)
+
+
+def pz_chat_open(chat_id):
+    """「打開」: an earlier chat from the list; it becomes the one the page continues and reopens with."""
+    if not chat_store.valid_id(chat_id):
+        raise gr.Error("請先從清單選一段對話")
+    history = chat_store.load(chat_id)
+    if not history:
+        raise gr.Error("這段對話讀不到了")
+    chat_store.set_current(chat_id)
+    return history, chat_id, EMPTY_CHAT_BOX
+
+
+def pz_chat_new():
+    """「開新對話」: an empty chat; the old one stays on disk and in the list."""
+    chat_store.set_current(None)
+    return [], EMPTY_CHAT_BOX, None, _chat_pick_update()
 
 
 def _last_settings(history):
@@ -4581,7 +4625,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
         with gr.Column(elem_id="qwen-panel"):
             with gr.Row(elem_id="qwen-head", equal_height=True):
                 gr.Markdown("**💬 Qwen 助手**　本機 qwen3.5:9b", elem_id="qwen-title")
-                pz_chat_clear_btn = gr.Button("清除對話", size="sm", min_width=84, elem_id="qwen-clear")
+                pz_chat_clear_btn = gr.Button("開新對話", size="sm", min_width=84, elem_id="qwen-clear")
                 gr.Button("✕", size="sm", min_width=40, elem_id="qwen-close")
             pz_chat = gr.Chatbot(
                 height="40vh", elem_id="qwen-chat", show_label=False, placeholder=(
@@ -4632,7 +4676,13 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     "內容分級、seed、角色、負面詞和安全設定它改不了。\n\n"
                     "每則回覆要載入模型約 7～12 秒，答完就卸載、不佔顯卡；聊天和生圖不會同時跑；內容過濾與成人規則照樣適用。",
                     elem_classes="desk-hint")
+            with gr.Accordion("🗂 之前的對話", open=False, elem_id="qwen-history"):
+                with gr.Row(equal_height=True):
+                    pz_chat_pick = gr.Dropdown([], value=None, show_label=False, scale=4,
+                                               info="每回合自動存檔；重新整理或重開 GUI 會接回最後那段。「開新對話」不會刪掉舊的。")
+                    pz_chat_open_btn = gr.Button("打開", size="sm", min_width=64, scale=1)
             pz_chat_prev = gr.State(None)
+            pz_chat_id = gr.State(None)  # the saved chat this page writes to (chat_store); None until the first save
 
 
     with gr.Tabs():
@@ -4809,10 +4859,10 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                       concurrency_id="gpu")
                     # Qwen only proposes (chat_tune); this click is the user's yes. Step 1 fills the 🔁 controls, and only
                     # when it succeeds does step 2 run - the same handler, routing and thermal gate as pz_tune_btn.
-                    pz_chat_tune_btn.click(
+                    (_tune_fill := pz_chat_tune_btn.click(
                         pz_chat_tune_fill, inputs=[pz_chat],
                         outputs=[pz_tune_goal, pz_tune_framing, pz_tune_rounds, pz_tune_per_round, pz_tune_acc, pz_chat],
-                    ).success(
+                    )).success(
                         pony_zimage_tune,
                         inputs=[pz_tune_goal, pz_tune_framing, pz_tune_rounds, pz_tune_per_round,
                                 pz_character, pz_anchor, pz_custom_anchor, pz_use_faceid, pz_tier,
@@ -4821,6 +4871,9 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_force_local],
                         outputs=[pz_tune_wall, pz_tune_status, pz_tune_log, pz_tune_best],
                         concurrency_id="gpu")
+                    # the proposal was renamed so it cannot run twice: save that, or a reload would offer it again
+                    _tune_fill.success(pz_chat_save, inputs=[pz_chat, pz_chat_id], outputs=[pz_chat_id, pz_chat_pick],
+                                       queue=False)
                     pz_tune_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pz_tune_status)
                     for _tune_input in (pz_tune_rounds, pz_tune_per_round, pz_skip):
                         _tune_input.change(pz_tune_estimate, inputs=[pz_tune_rounds, pz_tune_per_round, pz_skip],
@@ -4838,10 +4891,15 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     _chat_outputs = [pz_chat, pz_chat_msg, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
                                      pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev,
                                      pz_prompt, pz_agent_wall]
+                    # every turn is saved when it ends (.then also runs after a failure, so the user's message is kept)
                     pz_chat_send_btn.click(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
-                                           concurrency_id=CHAT_QUEUE)
+                                           concurrency_id=CHAT_QUEUE
+                                          ).then(pz_chat_save, inputs=[pz_chat, pz_chat_id],
+                                                 outputs=[pz_chat_id, pz_chat_pick], queue=False)
                     pz_chat_msg.submit(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
-                                       concurrency_id=CHAT_QUEUE)
+                                       concurrency_id=CHAT_QUEUE
+                                      ).then(pz_chat_save, inputs=[pz_chat, pz_chat_id],
+                                             outputs=[pz_chat_id, pz_chat_pick], queue=False)
                     # no concurrency_id on the stop and apply buttons: they must work while a task holds the chat queue
                     pz_qwen_build.input(qwen_build_change, inputs=pz_qwen_build, outputs=[pz_qwen_build, pz_qwen_where, page_header], queue=False)
                     pz_agent_stop_btn.click(agent_stop, inputs=None, outputs=None)
@@ -4849,7 +4907,9 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     pz_agent_fix_btn.click(lambda: ({"text": AGENT_FIX_TASK, "files": []}, True), inputs=None,
                                            outputs=[pz_chat_msg, pz_agent_on]
                                            ).then(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
-                                                  concurrency_id=CHAT_QUEUE)
+                                                  concurrency_id=CHAT_QUEUE
+                                                 ).then(pz_chat_save, inputs=[pz_chat, pz_chat_id],
+                                                        outputs=[pz_chat_id, pz_chat_pick], queue=False)
                     pz_chat_apply_btn.click(
                         pz_chat_apply, inputs=[pz_chat, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
                                                pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen],
@@ -4861,7 +4921,9 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                  pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev, pz_prompt])
                     pz_chat_prompt_btn.click(pz_chat_use_prompt, inputs=[pz_chat], outputs=[pz_prompt])
                     pz_chat_motion_btn.click(pz_chat_use_motion, inputs=[pz_chat], outputs=[pz_v_idea])
-                    pz_chat_clear_btn.click(lambda: ([], EMPTY_CHAT_BOX), inputs=None, outputs=[pz_chat, pz_chat_msg])
+                    pz_chat_clear_btn.click(pz_chat_new, inputs=None, outputs=[pz_chat, pz_chat_msg, pz_chat_id, pz_chat_pick])
+                    pz_chat_open_btn.click(pz_chat_open, inputs=[pz_chat_pick], outputs=[pz_chat, pz_chat_id, pz_chat_msg])
+                    demo.load(pz_chat_reopen, inputs=None, outputs=[pz_chat, pz_chat_id, pz_chat_pick])  # F5 / restart
                     pz_v_load_btn.click(pz_use_picture, inputs=[pz_v_pick, pz_base_out, pz_final_out],
                                         outputs=[pz_v_image, pz_v_attest])
                     pz_v_write_btn.click(
@@ -6444,6 +6506,7 @@ if __name__ == "__main__":
         server_port=7861,
         share=False,
         # the output setting can add more while the GUI runs (_allow_output_dir); the face-swap tab shows <repo>/outputs/face_swap
-        allowed_paths=[od.current(), face_swap.OUT_DIR, os.path.abspath(os.path.join(AGENT_ROOT, "runs"))],  # runs: the agent's previews
+        allowed_paths=[od.current(), face_swap.OUT_DIR, os.path.abspath(os.path.join(AGENT_ROOT, "runs")),  # runs: the agent's previews
+                       os.path.abspath(chat_store.files_dir())],  # the saved chats' pictures
         css=DIRECTOR_CSS,  # only the director desk's own classes (Gradio 6 takes css at launch)
     )
