@@ -34,10 +34,13 @@ import prompt_rewrite
 import prompt_tune
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
-MAX_IMAGES = 30
+MAX_IMAGES = 30  # the default for "most pictures per run"
+HARD_MAX_IMAGES = 200  # the most the setting can be raised to (one run is Qwen + a face model per picture)
+DISPLAY_CAP = 300  # pictures shown in the picker
 MAX_SCENE_CHARS = 300
-# one context length for every Qwen call, so Ollama never reloads the model
-VISION_NUM_CTX = auto_inpaint.VISION_NUM_CTX
+VISION_NUM_CTX = (
+    auto_inpaint.VISION_NUM_CTX
+)  # one context length for every Qwen call, so Ollama never reloads the model
 TYPE_LABELS = {
     "closeup": "特寫（頭肩）",
     "half": "半身（腰以上）",
@@ -45,20 +48,33 @@ TYPE_LABELS = {
     "group": "多人",
     "no_face": "沒偵測到臉（沒有人物或背對）",
 }
+UNKNOWN_REASON = "unknown"  # Qwen refused but named none of REASON_CODES: still refused, never relabelled as a real one
 UNSUITABLE_REASONS = {
     "real_person": "疑似真人照片",
     "screenshot": "疑似網站／影片／雜誌的截圖或封面",
     "explicit": "含裸露或性內容",
     "minor": "人物可能未滿 18 歲",
 }
+# The reasons Qwen may give for refusing a picture (the prompts below name the same four). The labels above are only the
+# words shown to the person: the refusal itself is Qwen's `unsuitable: true`, so a label that is missing or commented out
+# changes the message, never whether the picture is refused.
+REASON_CODES = ("real_person", "screenshot", "explicit", "minor")
+# REASON_CODES = ("real_person", "screenshot")
+
+def reason_label(reason):
+    """The words for a refusal reason; a code without a label still gets a plain sentence instead of an error."""
+    return UNSUITABLE_REASONS.get(reason) or f"這張圖不適合處理（模型的理由：{reason}）"
+
+
 ATTEST_LABEL = "我確認這個資料夾裡的圖都是我自己生成的虛構成人角色，沒有真人照片、截圖或露骨內容"
 
 _DESCRIBE_HEAD = (
     "You look at one picture and answer with one JSON object "
-    '{"unsuitable": true or false, "reason": %s, "scene": ...} and nothing else. Set unsuitable to true when %s'
-    "a screenshot, cover, poster or page of a website, video or magazine (any text, logo or interface around it), shows "
-    "nudity or sexual content, or shows anyone who could be under 18. Then write reason and leave scene as an empty "
-    'string: do not describe the picture at all. Otherwise "scene" is one or two plain Traditional Chinese sentences '
+    '{"unsuitable": true or false, "reason": %s, "evidence": ..., "scene": ...} and nothing else. Set unsuitable to true when %s'
+    # "a screenshot, cover, poster or page of a website, video or magazine (any text, logo or interface around it), shows "
+    # "nudity or sexual content, or shows anyone who could be under 18. Then write reason, write evidence as one short "
+    "English phrase naming what you saw that made you refuse (the body part, clothing or pose; no more), and leave scene "
+    'as an empty string: do not describe the picture at all. Otherwise evidence is "" and "scene" is one or two plain Traditional Chinese sentences '
     "saying who is in it (adult, how many), what they do, the place, the light and the framing, with no text from the "
     "picture and nothing sexual."
 )
@@ -78,26 +94,52 @@ class ImageBatchError(gc.UsageError):
     pass
 
 
-def list_images(folder, limit=MAX_IMAGES):
-    """(paths, ignored): the picture files directly inside `folder` (no sub-folders), sorted, at most `limit`; a file whose
-    name hits the content gate is not returned but counted in `ignored` as (name, reason)."""
+def _picture_names(folder):
+    """(names, ignored): the picture file names directly inside `folder`, sorted, and the ones the content gate refused as
+    (name, reason)."""
     if not folder or not os.path.isdir(folder):
         raise ImageBatchError(f"找不到資料夾：{folder!r}")
-    paths, ignored = [], []
+    names, ignored = [], []
     for name in sorted(os.listdir(folder)):
-        path = os.path.join(folder, name)
-        if not os.path.isfile(path) or not name.lower().endswith(IMAGE_EXTS):
+        if not os.path.isfile(os.path.join(folder, name)) or not name.lower().endswith(IMAGE_EXTS):
             continue
         hits = content_gate.found_terms(name)
         if hits:
             ignored.append((name, "檔名含被擋的字（" + "、".join(hits[:3]) + "）"))
-            continue
-        paths.append(path)
-    if not paths and not ignored:
+        else:
+            names.append(name)
+    return names, ignored
+
+
+def pictures_in(folder, cap=DISPLAY_CAP):
+    """(names, cut): the pictures the person can choose from in the picker, at most `cap`, and whether the list was cut."""
+    names, _ = _picture_names(folder)
+    return names[:cap], len(names) > cap
+
+
+def list_images(folder, limit=MAX_IMAGES, only=None):
+    """(paths, ignored): the picture files directly inside `folder` (no sub-folders), sorted; a file whose name hits the
+    content gate is not returned but counted in `ignored` as (name, reason). `only` (file names) narrows it to the pictures
+    the person picked: a name that is not a picture in this folder is refused, never followed (no paths). More than
+    `limit` pictures is refused: the person picks fewer or raises the limit."""
+    names, ignored = _picture_names(folder)
+    if only is not None:
+        wanted = list(dict.fromkeys(only))
+        unknown = [n for n in wanted if n not in names]
+        if unknown:
+            raise ImageBatchError("選的圖不在這個資料夾裡（或檔名被擋）：" + "、".join(unknown[:3]))
+        names = [n for n in names if n in set(wanted)]
+        ignored = []
+        if not names:
+            raise ImageBatchError("還沒選任何圖：在上面的圖牆點選要分析的圖")
+    if not names and not ignored:
         raise ImageBatchError(f"資料夾裡沒有圖片（{', '.join(IMAGE_EXTS)}）：{folder}")
-    if len(paths) > limit:
-        raise ImageBatchError(f"資料夾有 {len(paths)} 張圖，一次最多 {limit} 張：請分批放")
-    return paths, ignored
+    if len(names) > limit:
+        raise ImageBatchError(
+            f"{'選了' if only is not None else '資料夾有'} {len(names)} 張圖，一次最多 {limit} 張："
+            "取消幾張，或把「一次最多幾張」調大"
+        )
+    return [os.path.join(folder, n) for n in names], ignored
 
 
 def _count_images(path, cap=MAX_IMAGES + 1):
@@ -115,47 +157,64 @@ def _count_images(path, cap=MAX_IMAGES + 1):
     return count
 
 
-def find_folders(roots, *, max_depth=2, limit=80, min_images=2):
-    """[(label, path)] of the folders under `roots` (each root itself and its sub-folders down to `max_depth`) that hold
-    at least `min_images` pictures directly (a one-picture folder is a job folder, not a batch), newest first, so the
-    person picks from a list instead of typing a path. A folder with more than MAX_IMAGES pictures is listed but says so
-    in its label (run() would refuse it). Not listed: a folder whose name hits the content gate or starts with an
-    underscore (the tools' own working folders). A root that does not exist is skipped, never an error."""
-    found, seen = [], set()
+SYSTEM_PREFIXES = ("$",)  # $Recycle.Bin and the like: Windows' own, never a place for pictures
+MAX_CHILDREN = 300
 
-    def visit(path, depth, root):
-        real = os.path.normcase(os.path.realpath(path))
-        if real in seen:
-            return
-        seen.add(real)
-        count = _count_images(path)
-        if count >= min_images:
-            rel = os.path.relpath(path, os.path.dirname(root)) if path != root else os.path.basename(root) or root
-            note = f"超過 {MAX_IMAGES} 張，要先分批" if count > MAX_IMAGES else f"{count} 張"
-            try:
-                stamp = os.path.getmtime(path)
-            except OSError:
-                stamp = 0
-            found.append((stamp, f"{rel}｜{note}", path))
-        if depth >= max_depth:
-            return
-        try:
-            with os.scandir(path) as entries:
-                children = sorted(
-                    e.path
-                    for e in entries
-                    if e.is_dir() and not e.name.startswith("_") and not content_gate.found_terms(e.name)
-                )
-        except OSError:
-            return
-        for child in children:
-            visit(child, depth + 1, root)
 
-    for root in roots:
-        if root and os.path.isdir(root):
-            visit(os.path.normpath(root), 0, os.path.normpath(root))
-    found.sort(key=lambda item: -item[0])
-    return [(label, path) for _, label, path in found[:limit]]
+def count_pictures(path):
+    """How many picture files are directly inside `path`, counted up to MAX_IMAGES + 1 (enough to say "too many")."""
+    return _count_images(path)
+
+
+def list_children(path, limit=MAX_CHILDREN):
+    """The names of the folders directly inside `path`, sorted, and whether the list was cut at `limit`. This is ONE level
+    only: nothing below is opened, so choosing a folder never reads the whole tree. Not listed: Windows' own
+    folders ($Recycle.Bin ..., "System Volume Information") and folders whose name hits the content gate. Folders that
+    start with _ or . are listed: they are the person's to open (the tools' working folders included)."""
+    if not path or not os.path.isdir(path):
+        raise ImageBatchError(f"找不到資料夾：{path!r}")
+    try:
+        with os.scandir(path) as entries:
+            names = sorted(
+                e.name
+                for e in entries
+                if e.is_dir()
+                and not e.name.startswith(SYSTEM_PREFIXES)
+                and e.name != "System Volume Information"
+                and not content_gate.found_terms(e.name)
+            )
+    except OSError as exc:
+        raise ImageBatchError(f"讀不了這個資料夾（{exc.strerror or exc}）：{path}") from exc
+    return names[:limit], len(names) > limit
+
+
+def parent_folder(path):
+    """The folder one level up, or None at a drive root (or when `path` is empty)."""
+    if not path:
+        return None
+    norm = os.path.normpath(path)
+    up = os.path.dirname(norm)
+    return up if up and up != norm else None
+
+
+def drive_roots():
+    """The drive letters that exist (read from the Windows drive bitmask, which touches no disk, so a sleeping external
+    drive is not woken); "/" elsewhere."""
+    if os.name != "nt":
+        return [("/", "/")]
+    import ctypes
+
+    mask = ctypes.windll.kernel32.GetLogicalDrives()
+    return [(f"{chr(65 + i)}:\\", f"{chr(65 + i)}:\\") for i in range(26) if mask & (1 << i)]
+
+
+def start_points(named):
+    """[(label, path)] where browsing can start: the named folders that exist (label, path), then every drive. Only these
+    few paths are looked at; nothing is scanned."""
+    points = [(label, path) for label, path in named if path and os.path.isdir(path)]
+    have = {os.path.normcase(os.path.normpath(path)) for _, path in points}
+    points += [(label, path) for label, path in drive_roots() if os.path.normcase(os.path.normpath(path)) not in have]
+    return points
 
 
 def classify(face):
@@ -196,17 +255,48 @@ def parse_description(text):
         reason = str(data.get("reason") or "none").strip().lower()
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ImageBatchError(f"模型沒有回有效的 JSON（unsuitable / scene）：{str(text)[:200]!r}") from exc
-    if unsuitable:
-        return {"unsuitable": True, "reason": reason if reason in UNSUITABLE_REASONS else "real_person", "scene": ""}
+    # if unsuitable:
+    #     return {"unsuitable": True, "reason": reason if reason in REASON_CODES else UNKNOWN_REASON, "scene": ""}
     if not scene:
         raise ImageBatchError("模型說這張圖可以用，卻沒有寫情境")
     return {"unsuitable": False, "reason": "none", "scene": prompt_rewrite.shorten(scene, MAX_SCENE_CHARS)}
 
 
+REFUSAL_LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outputs", "agent", "refusals.jsonl")
+MAX_REFUSAL_RECORDS = 200
+MAX_RAW_CHARS = 1000
+
+
+def record_refusal(image_path, raw, reason, *, allow_photoreal, model, path=None):
+    """Keep Qwen's own words for a refused picture (file name only, never the picture), newest MAX_REFUSAL_RECORDS. It
+    only records: whether a picture is refused was already decided by parse_description, and writing may never raise."""
+    path = path or REFUSAL_LOG
+    row = {
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "file": os.path.basename(str(image_path)),
+        "model": model,
+        "photoreal_declared": bool(allow_photoreal),
+        "reason": reason,
+        "raw": str(raw)[:MAX_RAW_CHARS],
+    }
+    try:
+        rows = []
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                rows = [line for line in f if line.strip()]
+        rows = (rows + [json.dumps(row, ensure_ascii=False) + "\n"])[-MAX_REFUSAL_RECORDS:]
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(rows)
+    except OSError:
+        pass
+    return row
+
+
 def describe_with_qwen(
     image_path,
     *,
-    model=h3_idea.DEFAULT_MODEL,
+    model=None,
     url=None,
     post=requests.post,
     get=requests.get,
@@ -216,6 +306,7 @@ def describe_with_qwen(
 ):
     """parse_description's result for a picture, from the local Qwen with vision. Raises ImageBatchError when the model
     cannot see pictures. temperature 0 and a fixed seed: the same picture gives the same answer on a rerun."""
+    model = model or h3_idea.current_model()
 
     def call(base):
         if not auto_inpaint.has_vision(model, base=base, post=post):
@@ -234,16 +325,22 @@ def describe_with_qwen(
         }
         r = post(f"{base}/api/chat", json=body, timeout=600)
         r.raise_for_status()
-        return parse_description(r.json()["message"]["content"])
+        raw = r.json()["message"]["content"]
+        verdict = parse_description(raw)
+        if verdict["unsuitable"]:
+            record_refusal(image_path, raw, verdict["reason"], allow_photoreal=allow_photoreal, model=model)
+            verdict["raw"] = str(raw)[:MAX_RAW_CHARS]  # shown in the chat next to the refusal; the decision is unchanged
+        return verdict
 
     return prompt_rewrite.with_ollama(call, model=model, url=url, get=get, starter=starter)
 
 
 def has_vision_now(
-    *, model=h3_idea.DEFAULT_MODEL, url=None, post=requests.post, get=requests.get, starter=h3_idea.start_own_ollama
+    *, model=None, url=None, post=requests.post, get=requests.get, starter=h3_idea.start_own_ollama
 ):
     """True when the local Qwen can take pictures (asked once before the batch, so a text-only model fails at the start,
     not on every picture)."""
+    model = model or h3_idea.current_model()
     return prompt_rewrite.with_ollama(
         lambda base: auto_inpaint.has_vision(model, base=base, post=post),
         model=model,
@@ -306,6 +403,8 @@ def run(
     should_stop=lambda: False,
     log=print,
     allow_photoreal=False,
+    only=None,
+    limit=MAX_IMAGES,
 ):
     """Yield one record per picture: {"file", "type", "type_label", "faces", "face_ratio", "status", "reason", "scene",
     "prompts"}. status is "ok" (prompts written), "typed" (type only: describe is None), "skipped" (not fit to work on, or
@@ -315,7 +414,7 @@ def run(
     only recorded here: it is describe's own setting (describe_with_qwen), kept in the report so a run can be read later."""
     if not attested:
         raise ImageBatchError("要先勾選聲明：這些圖是你自己生成的虛構成人角色，不是真人照片、截圖或露骨內容")
-    paths, ignored = list_images(folder)
+    paths, ignored = list_images(folder, limit=min(int(limit), HARD_MAX_IMAGES), only=only)
     meta = {
         "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         "folder": os.path.abspath(folder),
@@ -354,7 +453,7 @@ def run(
                 described = describe(path)
                 if described["unsuitable"]:
                     record["status"] = "skipped"
-                    record["reason"] = UNSUITABLE_REASONS[described["reason"]] + "：已跳過，不處理這張"
+                    record["reason"] = reason_label(described["reason"]) + "：已跳過，不處理這張"
                 else:
                     record["scene"] = described["scene"]
                     record["prompts"] = prompts_for(described["scene"], models, rewrite)

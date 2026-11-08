@@ -88,6 +88,37 @@ def test_missing_empty_and_oversized_folders_are_refused(tmp_path):
         ib.list_images(str(big))
 
 
+def test_the_person_picks_which_pictures_and_how_many_at_most(tmp_path):
+    big = tmp_path / "big"
+    big.mkdir()
+    for i in range(ib.MAX_IMAGES + 5):
+        (big / f"{i:03d}.png").write_bytes(b"x")
+    # picking a few out of a big folder works, in folder order and without duplicates
+    paths, _ = ib.list_images(str(big), only=["010.png", "002.png", "010.png"])
+    assert [os.path.basename(p) for p in paths] == ["002.png", "010.png"]
+    # more picked than the limit is refused, and the limit can be raised
+    everything = [f"{i:03d}.png" for i in range(ib.MAX_IMAGES + 5)]
+    with pytest.raises(ib.ImageBatchError):
+        ib.list_images(str(big), only=everything)
+    assert len(ib.list_images(str(big), limit=ib.MAX_IMAGES + 5, only=everything)[0]) == len(everything)
+
+
+def test_a_picked_name_must_be_a_picture_in_that_folder_and_nothing_picked_is_refused(tmp_path):
+    folder = _folder(tmp_path, ["a.png", "notes.txt"])
+    for bad in (["notes.txt"], ["../a.png"], ["missing.png"]):
+        with pytest.raises(ib.ImageBatchError):
+            ib.list_images(folder, only=bad)
+    with pytest.raises(ib.ImageBatchError):
+        ib.list_images(folder, only=[])
+
+
+def test_the_picker_lists_pictures_up_to_its_display_cap(tmp_path):
+    folder = _folder(tmp_path, [f"{i:03d}.png" for i in range(5)] + ["x.txt"])
+    assert ib.pictures_in(folder) == ([f"{i:03d}.png" for i in range(5)], False)
+    names, cut = ib.pictures_in(folder, cap=3)
+    assert len(names) == 3 and cut
+
+
 @pytest.mark.parametrize(
     "face, expected",
     [
@@ -107,7 +138,7 @@ def test_an_unsuitable_reply_never_keeps_a_scene():
     out = ib.parse_description(json.dumps({"unsuitable": True, "reason": "screenshot", "scene": "不該留下"}))
     assert out == {"unsuitable": True, "reason": "screenshot", "scene": ""}
     odd = ib.parse_description(json.dumps({"unsuitable": True, "reason": "whatever", "scene": ""}))
-    assert odd["reason"] == "real_person"  # an unknown reason is read as the strictest one
+    assert odd["unsuitable"] is True and odd["reason"] == ib.UNKNOWN_REASON  # still refused, and not called a real person
 
 
 @pytest.mark.parametrize(
@@ -219,7 +250,7 @@ def test_the_gui_entry_needs_the_declaration_and_only_reads_the_folder():
     assert "if not attested" in body and "attested=True" in body
     assert "gen_inpaint" not in body and "submit_" not in body  # analysis only: nothing is drawn
     assert (
-        "ib_btn.click(image_batch_run, inputs=[ib_folder, ib_other, ib_attest, ib_prompts, ib_photoreal]"
+        "ib_btn.click(image_batch_run, inputs=[ib_cwd, ib_selected, ib_max, ib_attest, ib_prompts, ib_photoreal]"
         in " ".join(src.split())
     )
 
@@ -272,59 +303,93 @@ def test_the_report_records_the_photoreal_setting(tmp_path):
 
 
 def _tree(tmp_path):
-    root = tmp_path / "outputs"
-    (root / "stills").mkdir(parents=True)
+    root = tmp_path / "root"
+    for name in ("stills", "sets", "_diag", ".hidden", "$Recycle"):
+        (root / name).mkdir(parents=True)
+    (root / "sets" / "deep").mkdir()
     (root / "stills" / "a.png").write_bytes(b"x")
     (root / "stills" / "b.jpg").write_bytes(b"x")
-    (root / "empty").mkdir()
-    (root / "deep" / "deeper" / "deepest").mkdir(parents=True)
-    (root / "deep" / "deeper" / "deepest" / "c.png").write_bytes(b"x")  # three levels down: beyond max_depth
-    (root / "top.png").write_bytes(b"x")
-    (root / "top2.png").write_bytes(b"x")
+    (root / "note.txt").write_bytes(b"x")
     return root
 
 
-def test_the_folder_list_holds_folders_with_pictures_and_their_counts(tmp_path):
+def test_only_the_next_level_is_listed_and_only_windows_own_folders_are_left_out(tmp_path):
     root = _tree(tmp_path)
-    found = ib.find_folders([str(root), str(tmp_path / "missing")])
-    labels = {label.split("｜")[1] for label, _ in found}
-    paths = {os.path.basename(path) for _, path in found}
-    assert paths == {"outputs", "stills"} and labels == {"2 張"}  # empty and too-deep folders are not listed
-    assert all(os.path.isdir(path) for _, path in found)
+    names, cut = ib.list_children(str(root))
+    assert names == [".hidden", "_diag", "sets", "stills"] and cut is False  # "deep" is one level down: not read
+    assert "$Recycle" not in names  # only Windows' own folders are left out
 
 
-def test_a_folder_with_too_many_pictures_is_listed_with_a_warning(tmp_path):
+def test_listing_never_opens_the_levels_below(tmp_path, monkeypatch):
+    root = _tree(tmp_path)
+    opened = []
+    real = os.scandir
+
+    def spy(path):
+        opened.append(os.path.normpath(str(path)))
+        return real(path)
+
+    monkeypatch.setattr(ib.os, "scandir", spy)
+    ib.list_children(str(root))
+    assert opened == [os.path.normpath(str(root))]  # one folder read, no matter how deep the tree is
+
+
+def test_a_long_folder_list_is_cut_and_says_so(tmp_path):
+    for i in range(5):
+        (tmp_path / f"d{i}").mkdir()
+    names, cut = ib.list_children(str(tmp_path), limit=3)
+    assert len(names) == 3 and cut is True
+
+
+def test_a_child_whose_name_hits_the_gate_is_not_listed(tmp_path, monkeypatch):
+    for name in ("ok", "BAD"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(ib.content_gate, "found_terms", lambda text: ["x"] if "BAD" in text else [])
+    assert ib.list_children(str(tmp_path))[0] == ["ok"]
+
+
+def test_a_missing_folder_is_refused_with_a_message(tmp_path):
+    with pytest.raises(ib.ImageBatchError):
+        ib.list_children(str(tmp_path / "nope"))
+    with pytest.raises(ib.ImageBatchError):
+        ib.list_children("")
+
+
+def test_the_picture_count_is_for_that_folder_only_and_capped(tmp_path):
+    root = _tree(tmp_path)
+    assert ib.count_pictures(str(root / "stills")) == 2 and ib.count_pictures(str(root)) == 0
     big = tmp_path / "big"
     big.mkdir()
-    for i in range(ib.MAX_IMAGES + 1):
+    for i in range(ib.MAX_IMAGES + 10):
         (big / f"{i:03d}.png").write_bytes(b"x")
-    (label, path), = ib.find_folders([str(big)])  # fmt: skip
-    assert path == str(big) and "分批" in label
+    assert ib.count_pictures(str(big)) == ib.MAX_IMAGES + 1  # stops counting at "too many"
 
 
-def test_a_folder_whose_name_hits_the_gate_is_not_listed_and_roots_are_deduplicated(tmp_path, monkeypatch):
-    root = _tree(tmp_path)
-    monkeypatch.setattr(ib.content_gate, "found_terms", lambda text: ["x"] if text == "stills" else [])
-    assert {os.path.basename(p) for _, p in ib.find_folders([str(root), str(root)])} == {"outputs"}
+def test_parent_folder_goes_up_one_level_and_stops_at_the_top(tmp_path):
+    child = tmp_path / "a" / "b"
+    child.mkdir(parents=True)
+    assert ib.parent_folder(str(child)) == str(tmp_path / "a")
+    top = os.path.splitdrive(str(tmp_path))[0] + os.sep if os.name == "nt" else os.sep
+    assert ib.parent_folder(top) is None and ib.parent_folder("") is None
 
 
-def test_the_gui_offers_a_list_and_rescans_on_open_and_on_the_button():
+def test_start_points_are_the_named_folders_that_exist_plus_the_drives(tmp_path):
+    here = tmp_path / "outputs"
+    here.mkdir()
+    points = ib.start_points([("outputs", str(here)), ("gone", str(tmp_path / "nope")), ("none", "")])
+    assert points[0] == ("outputs", str(here)) and all(label != "gone" for label, _ in points)
+    assert points[1:] == ib.drive_roots()  # a named folder is never a drive root here, so every drive follows
+
+
+def test_the_gui_picks_a_folder_with_the_system_dialog_and_scans_nothing_up_front():
     path = os.path.join(os.path.dirname(__file__), "..", "training", "gui.py")
     flat = " ".join(open(path, encoding="utf-8").read().split())
-    assert "ib_refresh_btn.click(image_batch_refresh, inputs=ib_folder, outputs=ib_folder)" in flat
-    assert "ib_acc.expand(image_batch_refresh, inputs=ib_folder, outputs=ib_folder)" in flat
-    assert "ib_folder = gr.Dropdown(" in flat  # a choice list, not a path to paste
-    assert "image_batch.find_folders(image_batch_roots())" in flat
-
-
-def test_job_folders_with_one_picture_and_underscore_folders_are_not_listed(tmp_path):
-    root = tmp_path / "outputs"
-    for name, count in (("job_abc", 1), ("_diag", 3), ("set_a", 3)):
-        (root / name).mkdir(parents=True)
-        for i in range(count):
-            (root / name / f"{i}.png").write_bytes(b"x")
-    assert [os.path.basename(p) for _, p in ib.find_folders([str(root)])] == ["set_a"]
-    assert [os.path.basename(p) for _, p in ib.find_folders([str(root)], min_images=1)][0] in {"job_abc", "set_a"}
+    assert "ib_pick_btn.click(image_batch_pick, inputs=[ib_cwd, ib_max], outputs=[ib_cwd, *_ib_load_outputs])" in flat
+    assert "ib_wall.select(image_batch_toggle" in flat and "ib_max = gr.Slider(" in flat
+    assert "ib_cwd.submit(image_batch_load, inputs=[ib_cwd, ib_max], outputs=_ib_load_outputs)" in flat
+    assert (
+        "find_folders" not in flat and "os.walk" not in flat.split("def _clean_path")[1].split("def image_batch_run")[0]
+    )
 
 
 def test_every_qwen_call_asks_ollama_for_the_same_context_length():
@@ -342,3 +407,37 @@ def test_every_qwen_call_asks_ollama_for_the_same_context_length():
     for name, values in found.items():
         for value in values:
             assert (4096 if value == "VISION_NUM_CTX" else int(value)) == 4096, (name, value)
+
+
+def test_a_refusal_keeps_qwens_own_words_in_the_log(tmp_path, monkeypatch):
+    class Reply:
+        def __init__(self, body):
+            self.body = body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.body
+
+    class Tags:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"models": [{"name": "m"}]}
+
+    def post(url, **kwargs):
+        if url.endswith("/api/show"):
+            return Reply({"capabilities": ["vision"]})
+        return Reply({"message": {"content": '{"unsuitable": true, "reason": "explicit", "scene": ""}'}})
+
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setattr(ib, "REFUSAL_LOG", str(log))
+    out = ib.describe_with_qwen("D:/pics/a.png", model="m", post=post, get=lambda *a, **k: Tags(), starter=None,
+                                encode=lambda p: "x", allow_photoreal=True)  # fmt: skip
+    assert out["unsuitable"] is True and out["reason"] == "explicit"
+    row = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+    assert row["file"] == "a.png" and row["photoreal_declared"] is True and '"explicit"' in row["raw"]
