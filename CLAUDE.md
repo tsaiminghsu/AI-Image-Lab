@@ -81,6 +81,11 @@ ComfyUI\.venv\Scripts\python.exe training\quantize_models.py status
   生成的虛構成人角色圖，同樣不能是真人照片、同樣過 `screen_prompt`），以及
   `h3_colab.screen_prompt` 對完整 prompt 做正向詞過濾、沒有繞過的參數（測試釘住詞表，而且要涵蓋
   `AGE_SAFETY_NEGATIVE` 的每個詞）。其他模型不要比照這個例外。
+  **另一個獨立的決定（2026-10-16，使用者批准）：`D:\ai-creative-studio`（商用 Web 影像導演台，Next.js）有自己的全站閘門**，
+  不是這個例外的延伸：所有生成輸入（含 AI Director 產生的 prompt）都過 `src/lib/safety` 的 `screenPrompt`（沒有繞過參數；
+  詞表是 `h3_colab.BLOCKED_TERMS`／`BLOCKED_TERMS_CJK` 的釘選複本，那邊改了這邊要同步），`MINIMUM_AGE` 在載入時檢查，
+  上傳參考圖要使用者自己選聲明。走本專案 `image_api` 的路徑仍由這邊加負面詞與 cfg 下限。該產品只准用可營利模型，
+  `image_api.py` 的 `/generate` 綁 Pony checkpoint，所以不能直接給它用（Phase 2 要在這邊新增 Z-Image 端點）。
   `ai_workflow/` 平台的 `minimax-h3-basic` 是同一張節點圖、同一個例外：`controller/safety.py` 的
   `SCREENED_PROMPT_WORKFLOWS` 只列它一個，registry 不能替別的 workflow 宣告這個 profile；首幀來源是
   `generate`／`job`（worker 核對 sha256）或 `file`（`inputs/` 的圖，程式驗不了來源，所以一定要有使用者的
@@ -230,3 +235,6 @@ ComfyUI\.venv\Scripts\python.exe training\quantize_models.py status
   `00_setup` 可以預先把模型下載到 Drive（一次一個檔，不需要 GPU）。job 結束後 VM 上不留它的檔案。
   **離線測試 177 個通過，但從未在真的 Colab 上跑過**，Google Drive 電腦版也還沒裝、還沒 deploy 過；實機驗收
   （Phase 3–6、Test A／B／C／D、Session Restart）全部未做，時間／VRAM／CU／Drive 同步延遲都沒有數字。
+- Qwen Agent（2026-11-01）：浮動 Qwen 面板的 Agent 模式（預設開）。`training/qwen_agent.py`（迴圈，無 gradio）＋`agent_tools.py`（工具白名單 `ALL_TOOLS`，測試釘住，要加能力就改這裡）＋`agent_code.py`（程式沙箱）＋`error_log.py`（`outputs/agent/errors.jsonl`）；host 是 `gui._AgentHost`。額度內全自動是使用者決定的，但只限本機顯卡：**雲端、Colab、H3 不要加進工具**，seed／角色／分級／負面詞也不要。內容規則用 `qwen_agent.AGENT_TERMS` 這份釘選的完整詞表，不是只靠 `content_gate`；每張圖先過看圖檢查，失敗就停（fail closed）。模型改的程式只進沙箱，**只有「✅ 套用修補」按鈕寫回**（`gui.py` 裡 `agent_code.apply` 只能有一處呼叫，測試釘住）；新增含安全規則的模組要加進 `agent_code.PROTECTED`。`finish` 是工具而不是另一種 JSON，因為模型不會用第二種形狀收尾。實測數字與沒驗到的項目見 CHANGELOG 2026-11-01（真實模組 bug 2/3，n 很小）。
+- 自動挑模型（2026-11-01，對照 2026-11-02）：`training/model_picker.py`＋Agent 工具 `best_picture`、`pick_model`。流程是判斷題材 → 依表與 `outputs/agent/model_record.jsonl` 排序 → 第一順位沒過才用草稿比下一個 → 逐項核對 → 改提示詞／局部修手／換模型，過了就停。結論文字由程式寫，不靠模型複述。要判斷手腳有沒有壞用 `model_picker.BODY_ITEMS`，**不要用 `auto_inpaint.ask_qwen`**（15 張正常圖 15 張都列出部位）。`model_picker` 在 `agent_code.PROTECTED` 裡。6 題對照人工複查：舊流程 2/6 題用 11 張，`best_picture` 6/6 題用 7 張，差距大多來自改走 Z-Image。**鎖臉的圖沒有幫助**：5 題舊流程 0/5 用 10 張、`best_picture` 0/5 用 20 張，全身題要 ControlNet 骨架，草稿比較又把臉較不像的 Pony Realism 選上來。Juggernaut、實機修手也還沒跑過，見 CHANGELOG 2026-11-02。判定不要全信：手部動作這種小項目 Qwen 會放過。
+- Qwen 量化版（2026-11-01）：Q4／Q6／Q8 都在本機，`gpu_topology.LLM_BUILDS` 記每版要多大的卡。8 GB 卡只放得下 Q4；Q6、Q8 留在 2070 會有一部分跑 CPU（慢 4～9 倍），所以自動搬到 5060 Ti，用釘卡的 Ollama（埠 21436）和圖片輪流用。預設 Q4：`training/qwen_bench.py` 用專案自己的 13 組功能實測，只有修難 bug 時 Q8 比較好（14/22 對 Q4 的 10/22），Q6 沒有勝出。所以 Agent 修程式時自動改用 Q8（`qwen_agent.CODE`，只換這條執行緒的版本，`gpu_topology.use_build`）；16k 上下文試過，沒有多修好一題（13/20 對 13/20），不要再假設「看更多就修得好」。公開測試集（`training/public_bench.py`：TMMLU+、GSM8K、IFEval、BFCL、OCRBench）結論相同，三版差距都在雜訊內；看原始回覆再信分數，GSM8K 一開始就因為 token 上限太短少算了 10 題。換模型或量化版要重跑它，別只跑一輪：第二輪 Q6 看似勝出，重複後就消失了。**要用 Qwen 的函式不要寫 `model=h3_idea.DEFAULT_MODEL` 當預設參數**（import 時就固定，選單傳不到），用 `model=None` 配 `h3_idea.current_model()`。

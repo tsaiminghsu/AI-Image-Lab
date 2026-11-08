@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "caption-editor",
+      "runtimeExecutable": "caption_editor/backend/.venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "caption_editor/backend/run.py"
+      ],
+      "port": 7865,
+      "url": "http://127.0.0.1:7865"
+    },
+    {
+      "name": "ai-image-lab-gui",
+      "runtimeExecutable": "ComfyUI/.venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "training/gui.py"
+      ],
+      "port": 7861,
+      "url": "http://127.0.0.1:7861"
+    }
+  ]
+}

@@ -112,3 +112,6 @@ secrets/
 /projects/ad_keyvisuals/index.json
 /projects/ad_keyvisuals/colab/
 /projects/ad_keyvisuals/qwen_internal/
+# companion_scenes.py: the specs, CATALOG.md and review records are tracked, the pictures and the sheet are regenerable.
+/projects/companion_scenes/images/
+/projects/companion_scenes/index.html
