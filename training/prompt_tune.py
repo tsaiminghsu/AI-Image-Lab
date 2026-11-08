@@ -133,10 +133,11 @@ def user_message(goal, framing, history):
     return "\n".join(lines)
 
 
-def ask_qwen(goal, framing, history, attempt, *, model=h3_idea.DEFAULT_MODEL, url=None, post=requests.post,
+def ask_qwen(goal, framing, history, attempt, *, model=None, url=None, post=requests.post,
              get=requests.get, starter=h3_idea.start_own_ollama):
     """One (pony, zimage) pair from the local Qwen, not yet gated. temperature 0.7 with the attempt number as the seed:
     the rounds must differ, but a rerun of the same loop asks the same questions."""
+    model = model or h3_idea.current_model()
 
     def call(base):
         body = {

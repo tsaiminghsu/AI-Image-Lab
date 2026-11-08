@@ -33,6 +33,18 @@ TEMPLATE_GLOB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workfl
 INJECTED_CLASSES = frozenset({
     "ADE_AnimateDiffLoRALoader",
     "ADE_MultivalDynamic",
+    # hand-painted inpaint graph (comfyui_client.build_inpaint_workflow)
+    "GrowMask",
+    "ImageBlur",
+    "ImageCompositeMasked",
+    "ImageToMask",
+    "LoadImageMask",
+    "MaskToImage",
+    "SetLatentNoiseMask",
+    "VAEEncodeForInpaint",
+    "INPAINT_ApplyFooocusInpaint",   # Fooocus inpaint patch (comfyui_client.build_inpaint_workflow, fooocus=True)
+    "INPAINT_LoadFooocusInpaint",
+    "INPAINT_VAEEncodeInpaintConditioning",
     "LoraLoaderModelOnly",
     "RIFE VFI",
     "TextEncodeQwenImage21",   # Qwen-Image 2.1 (comfyui_client.build_qwen_image21_txt2img_workflow)

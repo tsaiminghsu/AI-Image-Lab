@@ -43,6 +43,7 @@ GENERATION_HANDLERS = {
     "generate_from_picker",
     "generate_pony_zimage",
     "generate_pony_zimage_batch",
+    "pony_zimage_tune",
     "generate_cloud_video",
     "send_animatediff_to_cloud",
 }

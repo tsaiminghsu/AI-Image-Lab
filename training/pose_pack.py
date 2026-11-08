@@ -72,14 +72,26 @@ NEUTRAL_ANGLE_FOR_POSES = "full body shot"
 NEUTRAL_POSE_FOR_ANGLES = "standing straight"
 
 
-def out_dir_for(facedetailer, controlnet=False, strength=None):
+def out_dir_for(facedetailer, controlnet=False, strength=None, nseeds=1):
     if controlnet:
         name = "pose_pack_controlnet"
         # keep strength sweeps in separate dirs so they coexist for comparison
         if strength is not None and abs(strength - client.CONTROLNET_STRENGTH) > 1e-6:
             name += f"_s{strength:g}"
-        return os.path.join(REF_DIR, name)
-    return os.path.join(REF_DIR, "pose_pack_facedetailer" if facedetailer else "pose_pack")
+    else:
+        name = "pose_pack_facedetailer" if facedetailer else "pose_pack"
+    # Multi-seed runs get their own directory: the filenames carry a _seedN suffix
+    # that the single-seed packs don't have, so mixing them in one directory would
+    # make --contact-sheet-only see two different naming schemes.
+    if nseeds > 1:
+        name += f"_{nseeds}seeds"
+    return os.path.join(REF_DIR, name)
+
+
+def out_name(tag, seed=None):
+    """Per-image filename. Seed is only in the name for multi-seed runs, so the
+    existing single-seed packs (already committed) keep their exact paths."""
+    return f"{slugify(tag)}_seed{seed}.png" if seed is not None else f"{slugify(tag)}.png"
 
 
 # Kept as a module-level alias so callers/tests using pose_pack.slugify keep
@@ -150,14 +162,23 @@ def generate(args, out_dir):
         path_label = "HQ facedetailer (hires off)"
     else:
         path_label = "plain txt2img"
-    print(f"{len(todo)} tags | character={args.character} checkpoint={args.checkpoint} "
-          f"seed={args.seed} | {path_label}\n", flush=True)
 
-    for i, (category, tag) in enumerate(todo, 1):
+    # Seeds vary innermost so a tag's whole row finishes before moving to the next
+    # one - an interrupted run then leaves complete rows to compare rather than a
+    # first seed for every tag and nothing to compare it against.
+    seeds = [args.seed + k for k in range(args.seeds)]
+    multi = len(seeds) > 1
+    jobs = [(cat, tag, s) for (cat, tag) in todo for s in seeds]
+    seed_label = f"seeds {seeds[0]}-{seeds[-1]}" if multi else f"seed {args.seed}"
+    print(f"{len(todo)} tags x {len(seeds)} seeds = {len(jobs)} images | "
+          f"character={args.character} checkpoint={args.checkpoint} "
+          f"{seed_label} | {path_label}\n", flush=True)
+
+    for i, (category, tag, seed) in enumerate(jobs, 1):
         width, height = CATEGORIES[category][1]
         cat_dir = os.path.join(out_dir, category)
         os.makedirs(cat_dir, exist_ok=True)
-        out_path = os.path.join(cat_dir, f"{slugify(tag)}.png")
+        out_path = os.path.join(cat_dir, out_name(tag, seed if multi else None))
 
         # ControlNet mode: use the library skeleton if this tag has one; tags
         # without a skeleton (gaze/expression) fall back to the plain HQ path
@@ -167,13 +188,13 @@ def generate(args, out_dir):
             # Can't happen for the poses category (FULL_BODY_RESOLUTION matches the
             # skeletons), but a cropped hint is silently destructive, so never ship
             # one - drop to text-only and say so.
-            print(f"[{i}/{len(todo)}] {category}/{tag}: skeleton dropped, "
+            print(f"[{i}/{len(jobs)}] {category}/{tag}: skeleton dropped, "
                   f"{width}x{height} would crop it", flush=True)
             skel_path = None
 
         if os.path.exists(out_path) and not args.force:
-            print(f"[{i}/{len(todo)}] skip (exists) {category}/{tag}", flush=True)
-            results.append({"category": category, "tag": tag, "path": out_path,
+            print(f"[{i}/{len(jobs)}] skip (exists) {category}/{tag}", flush=True)
+            results.append({"category": category, "tag": tag, "seed": seed, "path": out_path,
                             "size": image_size(out_path), "elapsed": None, "skeleton": skel_path})
             continue
 
@@ -187,8 +208,8 @@ def generate(args, out_dir):
             if args.controlnet and skel_path:
                 pose_name = client.upload_reference_image(skel_path)
                 raw = client.submit_generation_hq(
-                    prompt=prompt, negative_prompt=negative, seed=args.seed,
-                    filename_prefix=f"posepack_{category}_{slugify(tag)}",
+                    prompt=prompt, negative_prompt=negative, seed=seed,
+                    filename_prefix=f"posepack_{category}_{slugify(tag)}_{seed}",
                     width=width, height=height, checkpoint=checkpoint_file,
                     lora_strength=lora_strength,
                     pose_image_filename=pose_name, pose_is_skeleton=True,
@@ -197,16 +218,16 @@ def generate(args, out_dir):
                 )
             elif args.facedetailer or args.controlnet:
                 raw = client.submit_generation_hq(
-                    prompt=prompt, negative_prompt=negative, seed=args.seed,
-                    filename_prefix=f"posepack_{category}_{slugify(tag)}",
+                    prompt=prompt, negative_prompt=negative, seed=seed,
+                    filename_prefix=f"posepack_{category}_{slugify(tag)}_{seed}",
                     width=width, height=height, checkpoint=checkpoint_file,
                     lora_strength=lora_strength,
                     hires=False, use_facedetailer=True,
                 )
             else:
                 raw = client.submit_txt2img_generation(
-                    prompt=prompt, negative_prompt=negative, seed=args.seed,
-                    filename_prefix=f"posepack_{category}_{slugify(tag)}",
+                    prompt=prompt, negative_prompt=negative, seed=seed,
+                    filename_prefix=f"posepack_{category}_{slugify(tag)}_{seed}",
                     width=width, height=height, checkpoint=checkpoint_file,
                     lora_strength=lora_strength,
                 )
@@ -214,13 +235,13 @@ def generate(args, out_dir):
             os.replace(raw, out_path)
             size = image_size(out_path)
             marker = " [skel]" if (args.controlnet and skel_path) else (" [text-only]" if args.controlnet else "")
-            print(f"[{i}/{len(todo)}] OK {elapsed:5.1f}s {size[0]}x{size[1]} {category}/{tag}{marker}", flush=True)
-            results.append({"category": category, "tag": tag, "path": out_path,
+            print(f"[{i}/{len(jobs)}] OK {elapsed:5.1f}s {size[0]}x{size[1]} {category}/{tag}{marker}", flush=True)
+            results.append({"category": category, "tag": tag, "seed": seed, "path": out_path,
                             "size": size, "elapsed": elapsed, "skeleton": skel_path})
         except Exception as exc:
             elapsed = time.time() - t0
-            print(f"[{i}/{len(todo)}] FAIL {elapsed:5.1f}s {category}/{tag}: {exc}", flush=True)
-            results.append({"category": category, "tag": tag, "path": None,
+            print(f"[{i}/{len(jobs)}] FAIL {elapsed:5.1f}s {category}/{tag}: {exc}", flush=True)
+            results.append({"category": category, "tag": tag, "seed": seed, "path": None,
                             "size": None, "elapsed": elapsed, "skeleton": skel_path})
     return results
 
@@ -293,6 +314,84 @@ def build_contact_sheets(categories, out_dir, skeleton_lookup=None, tags_by_cate
     return made
 
 
+def build_seed_sheets(categories, out_dir, seeds, tags_by_category=None):
+    """Multi-seed layout: one ROW per tag, one COLUMN per seed.
+
+    Different question than the single-seed sheet, so a different shape. There the
+    grid compares tags against each other; here you read along a row to see whether
+    a tag holds up across seeds - one good render out of four is a lucky draw, not a
+    tag you can put in the dataset pool."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    THUMB_W, GUTTER_W, HEAD_H, PAD = 300, 190, 22, 8
+    try:
+        font = ImageFont.truetype("arial.ttf", 14)
+    except OSError:
+        font = ImageFont.load_default()
+
+    def wrap(text, width_px, draw):
+        lines, line = [], ""
+        for word in text.split():
+            probe = f"{line} {word}".strip()
+            if draw.textlength(probe, font=font) <= width_px:
+                line = probe
+            else:
+                if line:
+                    lines.append(line)
+                line = word
+        if line:
+            lines.append(line)
+        return lines[:5]
+
+    made = []
+    for category in categories:
+        cat_dir = os.path.join(out_dir, category)
+        if not os.path.isdir(cat_dir):
+            continue
+        pool = (tags_by_category or {}).get(category) or CATEGORIES[category][0]
+        # Only rows with at least one rendered seed; an interrupted run still plots.
+        tags, seen = [], set()
+        for t in pool:
+            if t in seen:
+                continue
+            seen.add(t)
+            if any(os.path.exists(os.path.join(cat_dir, out_name(t, s))) for s in seeds):
+                tags.append(t)
+        if not tags:
+            continue
+
+        probe = next((image_size(os.path.join(cat_dir, out_name(t, s)))
+                      for t in tags for s in seeds
+                      if os.path.exists(os.path.join(cat_dir, out_name(t, s)))), None)
+        thumb_h = round(THUMB_W * probe[1] / probe[0]) if probe else THUMB_W
+
+        sheet = Image.new("RGB",
+                          (GUTTER_W + len(seeds) * (THUMB_W + PAD) + PAD,
+                           HEAD_H + len(tags) * (thumb_h + PAD) + PAD),
+                          "white")
+        draw = ImageDraw.Draw(sheet)
+        for c, s in enumerate(seeds):
+            draw.text((GUTTER_W + c * (THUMB_W + PAD) + 2, 4), f"seed {s}", fill="black", font=font)
+
+        for r, tag in enumerate(tags):
+            y = HEAD_H + r * (thumb_h + PAD)
+            for i, ln in enumerate(wrap(tag, GUTTER_W - 12, draw)):
+                draw.text((4, y + 4 + i * 16), ln, fill="black", font=font)
+            for c, s in enumerate(seeds):
+                fp = os.path.join(cat_dir, out_name(tag, s))
+                x = GUTTER_W + c * (THUMB_W + PAD)
+                if not os.path.exists(fp):
+                    continue
+                with Image.open(fp) as im:
+                    sheet.paste(im.convert("RGB").resize((THUMB_W, thumb_h), Image.LANCZOS), (x, y))
+
+        path = os.path.join(out_dir, f"seed_sheet_{category}.png")
+        sheet.save(path)
+        made.append((category, path, len(tags)))
+        print(f"seed sheet: {path} ({len(tags)} tags x {len(seeds)} seeds)", flush=True)
+    return made
+
+
 def write_index(results, args, sheets, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "INDEX.md")
@@ -305,11 +404,19 @@ def write_index(results, args, sheets, out_dir):
     else:
         path_label = "plain txt2img (no FaceID / hires / FaceDetailer)"
     regen_flag = " --controlnet" if args.controlnet else (" --facedetailer" if args.facedetailer else "")
+    if getattr(args, "seeds", 1) > 1:
+        regen_flag += f" --seeds {args.seeds}"
     with open(path, "w", encoding="utf-8") as f:
         f.write("# Pose / angle tag reference pack\n\n")
         loaded = client.effective_checkpoint(client.CHECKPOINTS[args.checkpoint], uses_pose=bool(args.controlnet))
+        seeds = sorted({r["seed"] for r in results if r.get("seed") is not None}) or [args.seed]
+        seed_cell = (f"Seeds: `{seeds[0]}`-`{seeds[-1]}` ({len(seeds)} per tag)"
+                     if len(seeds) > 1 else f"Seed: `{args.seed}` (fixed across every tag)")
         f.write(f"- Character: `{args.character}` | Checkpoint: `{args.checkpoint}` (file `{loaded}`) | "
-                f"Seed: `{args.seed}` (fixed across every tag)\n")
+                f"{seed_cell}\n")
+        if len(seeds) > 1:
+            f.write("- Multi-seed run: read ALONG a row in `seed_sheet_<category>.png` to judge whether a "
+                    "tag is reliable. One good render out of N is a lucky draw, not a usable tag.\n")
         f.write(f"- Path: {path_label}\n")
         f.write(f"- Same for every tag: `{FIXED_OUTFIT}` / `{FIXED_LIGHTING}` / `{FIXED_BACKGROUND}`; "
                 f"pose tags use angle `{NEUTRAL_ANGLE_FOR_POSES}`, angle tags use pose "
@@ -340,18 +447,24 @@ def write_index(results, args, sheets, out_dir):
         for category, sheet_path, n in sheets:
             f.write(f"\n## {category} ({n})\n\n")
             f.write(f"![{category}]({os.path.basename(sheet_path)})\n\n")
+            multi = len(seeds) > 1
             if args.controlnet:
                 f.write("| Tag | File | Skeleton | Resolution | Time |\n|---|---|---|---|---|\n")
+            elif multi:
+                f.write("| Tag | Seed | File | Resolution | Time |\n|---|---|---|---|---|\n")
             else:
                 f.write("| Tag | File | Resolution | Time |\n|---|---|---|---|\n")
             for r in [x for x in results if x["category"] == category]:
                 t = f"{r['elapsed']:.1f}s" if r["elapsed"] is not None else "cached"
-                status = f"`{category}/{slugify(r['tag'])}.png`" if r["path"] else "**FAILED**"
+                fname = out_name(r["tag"], r.get("seed") if multi else None)
+                status = f"`{category}/{fname}`" if r["path"] else "**FAILED**"
                 res = f"{r['size'][0]}x{r['size'][1]}" if r["size"] else "-"
                 if args.controlnet:
                     skel = r.get("skeleton")
                     skel_cell = f"`../../poses/{slugify(r['tag'])}.png`" if skel else "none (text only)"
                     f.write(f"| {r['tag']} | {status} | {skel_cell} | {res} | {t} |\n")
+                elif multi:
+                    f.write(f"| {r['tag']} | {r.get('seed')} | {status} | {res} | {t} |\n")
                 else:
                     f.write(f"| {r['tag']} | {status} | {res} | {t} |\n")
     print(f"index: {path}", flush=True)
@@ -373,6 +486,10 @@ def main():
                         "Defaults --categories to just 'poses'.")
     p.add_argument("--controlnet-strength", type=float, default=client.CONTROLNET_STRENGTH,
                    help="ControlNet conditioning strength (0=ignored, 1=rigid); sweep to pick a default")
+    p.add_argument("--seeds", type=int, default=1, metavar="N",
+                   help="render each tag with N consecutive seeds starting at --seed, so you can tell "
+                        "an unreliable tag from an unlucky draw. Writes to its own directory and adds "
+                        "a _seedN suffix to every filename; N=1 keeps the original single-seed layout.")
     p.add_argument("--only", nargs="+", help="restrict to tags containing any of these substrings")
     p.add_argument("--force", action="store_true", help="regenerate images that already exist")
     p.add_argument("--contact-sheet-only", action="store_true", help="rebuild sheets/index from existing PNGs")
@@ -385,19 +502,23 @@ def main():
     if args.controlnet and not _categories_explicit(sys.argv):
         args.categories = ["poses"]
 
-    out_dir = out_dir_for(args.facedetailer, args.controlnet, args.controlnet_strength)
+    if args.seeds < 1:
+        raise SystemExit("--seeds must be at least 1")
+    out_dir = out_dir_for(args.facedetailer, args.controlnet, args.controlnet_strength, args.seeds)
     if args.contact_sheet_only:
         pairs = [(c, t) for c in args.categories for t in CATEGORIES[c][0]]
         pairs += library_only_tags(args.categories, args.controlnet)
         results = []
+        sweep = [args.seed + k for k in range(args.seeds)]
         for c, t in pairs:
             if args.only and not any(s.lower() in t.lower() for s in args.only):
                 continue
-            fp = os.path.join(out_dir, c, f"{slugify(t)}.png")
-            results.append({"category": c, "tag": t,
-                            "path": fp if os.path.exists(fp) else None,
-                            "size": image_size(fp), "elapsed": None,
-                            "skeleton": pose_skeletons.resolve(t) if args.controlnet else None})
+            for s in sweep:
+                fp = os.path.join(out_dir, c, out_name(t, s if args.seeds > 1 else None))
+                results.append({"category": c, "tag": t, "seed": s,
+                                "path": fp if os.path.exists(fp) else None,
+                                "size": image_size(fp), "elapsed": None,
+                                "skeleton": pose_skeletons.resolve(t) if args.controlnet else None})
     else:
         results = generate(args, out_dir)
 
@@ -405,10 +526,15 @@ def main():
     tags_by_category = {}
     for r in results:
         tags_by_category.setdefault(r["category"], []).append(r["tag"])
-    sheets = build_contact_sheets(args.categories, out_dir, skeleton_lookup, tags_by_category)
+    if args.seeds > 1:
+        sheets = build_seed_sheets(args.categories, out_dir,
+                                   [args.seed + k for k in range(args.seeds)], tags_by_category)
+    else:
+        sheets = build_contact_sheets(args.categories, out_dir, skeleton_lookup, tags_by_category)
     write_index(results, args, sheets, out_dir)
     ok = sum(1 for r in results if r["path"] and os.path.exists(r["path"]))
-    print(f"\n{ok}/{len(results)} tags rendered -> {out_dir}")
+    unit = "images" if args.seeds > 1 else "tags"
+    print(f"\n{ok}/{len(results)} {unit} rendered -> {out_dir}")
 
 
 def _categories_explicit(argv):

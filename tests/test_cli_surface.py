@@ -63,6 +63,8 @@ FROZEN_CLI = {
         "--no-facedetailer",
         "--character-lora-strength",
         "--hires-denoise",
+        "--zimage-lora",
+        "--zimage-lora-strength",
     },
     "gif": {
         "--prompt",

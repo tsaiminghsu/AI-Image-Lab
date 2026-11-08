@@ -98,7 +98,7 @@ def _ask(idea, model, base, post):
 def rewrite(
     idea,
     *,
-    model=h3_idea.DEFAULT_MODEL,
+    model=None,
     url=None,
     post=requests.post,
     get=requests.get,
@@ -106,6 +106,7 @@ def rewrite(
 ):
     """(pony_prompt, zimage_prompt) for a Chinese idea. Raises RewriteError / gc.UsageError, never returns a prompt
     that failed the content gate."""
+    model = model or h3_idea.current_model()
     idea = (idea or "").strip()
     if not idea:
         raise RewriteError("情境不能是空的")
@@ -115,9 +116,10 @@ def rewrite(
     return with_ollama(lambda base: _ask(idea, model, base, post), model=model, url=url, get=get, starter=starter)
 
 
-def with_ollama(fn, *, model=h3_idea.DEFAULT_MODEL, url=None, get=requests.get, starter=h3_idea.start_own_ollama):
+def with_ollama(fn, *, model=None, url=None, get=requests.get, starter=h3_idea.start_own_ollama):
     """fn(base_url) with an Ollama that has `model`: the running one when it has it, else one started for this call
     (and stopped afterwards). prompt_tune uses it for its own requests."""
+    model = model or h3_idea.current_model()
     own = None
     try:
         base, models = h3_idea.find_ollama(get, url)
@@ -141,7 +143,7 @@ def with_ollama(fn, *, model=h3_idea.DEFAULT_MODEL, url=None, get=requests.get, 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Chinese idea -> Pony tags + Z-Image sentences (local qwen3.5)")
     p.add_argument("--idea", required=True)
-    p.add_argument("--model", default=h3_idea.DEFAULT_MODEL)
+    p.add_argument("--model", default=None)
     a = p.parse_args(argv)
     pony, zimage = rewrite(a.idea, model=a.model)
     print("PONY:", pony)

@@ -1409,3 +1409,50 @@ def test_the_estimate_includes_the_cooldown_wait(web, env):
         (api.LOCAL_BATCH_STARTUP_SECONDS + 7 * (api.SECONDS_PER_IMAGE + api.COOLDOWN_SECONDS_PER_IMAGE)) / 60
     )
     assert "60°C" in r["estimate"]["gpu"]
+
+
+def _metrics(**kw):
+    m = {
+        "width": 720,
+        "height": 1280,
+        "sharpness": 120.0,
+        "luma": 120.0,
+        "clipped": 0.0,
+        "faces": 0,
+        "det_score": 0.0,
+        "face_height_frac": 0.0,
+        "yaw": 0.0,
+        "embedding": None,
+    }
+    m.update(kw)
+    return m
+
+
+def test_a_blurry_master_stops_the_h3_quote_before_any_cu(web, env, monkeypatch):
+    import frame_check
+
+    approve_all(web, env)
+    monkeypatch.setattr(
+        frame_check,
+        "run_measure_subprocess",
+        lambda paths: [_metrics(sharpness=2.0) if "scene_02" in p else _metrics() for p in paths],
+    )
+    r = web.post("/stories/1/videos", json={"scenes": [1, 2], "confirm": True})
+    assert r.status_code == 409 and "Scene 2" in r.json()["detail"] and "Scene 1" not in r.json()["detail"]
+    assert all(j["kind"] != "videos" for j in api.store.all()) if hasattr(api, "store") else True
+
+
+def test_a_master_that_looks_like_someone_else_only_warns_in_the_quote(web, env, monkeypatch):
+    import frame_check
+
+    approve_all(web, env)
+    face = {"faces": 1, "det_score": 0.9, "face_height_frac": 0.2}
+    embeddings = {"scene_01": [1.0, 0.0], "scene_02": [0.95, 0.31], "scene_03": [0.0, 1.0]}
+    monkeypatch.setattr(
+        frame_check,
+        "run_measure_subprocess",
+        lambda paths: [_metrics(embedding=next(v for k, v in embeddings.items() if k in p), **face) for p in paths],
+    )
+    quote = web.post("/stories/1/videos", json={"scenes": [1, 2, 3]}).json()
+    assert quote["queued"] is False
+    assert any("Scene 3" in w for w in quote["estimate"]["frame_check_warnings"])

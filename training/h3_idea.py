@@ -25,8 +25,11 @@ import content_gate
 import generate_character as gc
 import gpu_topology
 
-# the Qwen3.5 9B that is pulled on this machine (HauhauCS GGUF, Q4_K_M = 6.1 GB, ~65 tok/s measured 2026-10-17)
-DEFAULT_MODEL = "hf.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive:Q4_K_M"
+# the Qwen3.5 9B that is pulled on this machine (HauhauCS GGUF, Q4_K_M = 6.1 GB, ~65 tok/s measured 2026-10-17). Q6_K and Q8_0
+# are pulled too: gpu_topology.LLM_BUILDS says which card holds which, and current_model() is the one a call should use. A
+# default argument would be fixed at import, so a build chosen in the GUI would never reach it.
+QWEN_REPO = "hf.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive"
+DEFAULT_MODEL = f"{QWEN_REPO}:{gpu_topology.DEFAULT_BUILD}"
 URL_CANDIDATES = (
     "http://127.0.0.1:21434",
     "http://127.0.0.1:11434",
@@ -66,15 +69,20 @@ class IdeaError(gc.UsageError):
     pass
 
 
+def current_model():
+    """The Qwen build to use right now."""
+    return f"{QWEN_REPO}:{gpu_topology.llm_build()}"
+
+
 def pinned_wanted(get=requests.get):
-    """True when Qwen should run on its own card: a second card is planned for it and it is either already serving or has
-    room to start (gpu_topology.effective_split). Then the Ollama server of that card is used, not a shared one that may
-    have put the model on the picture card."""
-    return gpu_topology.effective_split(get)
+    """True when Qwen should run on a server pinned to one card: a second card is planned for it and it is either already
+    serving or has room to start (gpu_topology.effective_split), or the build is too big for that card and goes on the
+    picture card (gpu_topology.shared_pin). An unpinned server could spread the model over both cards."""
+    return gpu_topology.effective_split(get) or gpu_topology.shared_pin()
 
 
 def pinned_url():
-    return f"http://127.0.0.1:{gpu_topology.PINNED_PORT}"
+    return f"http://127.0.0.1:{gpu_topology.llm_port()}"
 
 
 def own_url():
@@ -135,14 +143,13 @@ class _Persistent:
             self.proc.terminate()
 
 
-_PINNED = {"handle": None}
+_PINNED = {}  # port -> _Persistent: changing the build can move Qwen to the other card's server
 
 
 def stop_pinned():
-    handle = _PINNED["handle"]
-    if handle is not None:
+    for handle in _PINNED.values():
         handle.stop()
-        _PINNED["handle"] = None
+    _PINNED.clear()
 
 
 atexit.register(stop_pinned)
@@ -153,8 +160,9 @@ def start_own_ollama(model, *, popen=subprocess.Popen, get=requests.get, folders
     card for Qwen it is pinned to that card on its own port and kept running (see _Persistent); otherwise it is on OWN_PORT
     and the caller stops it. Raises IdeaError when the model is in no known folder or the server does not come up."""
     pinned = pinned_wanted(get)
+    port = gpu_topology.llm_port() if pinned else OWN_PORT
     if pinned:
-        handle = _PINNED["handle"]
+        handle = _PINNED.get(port)
         if handle is not None and handle.proc.poll() is None and pinned_server_up_now(get):
             return handle
     folder = model_folder(model, folders)
@@ -163,7 +171,6 @@ def start_own_ollama(model, *, popen=subprocess.Popen, get=requests.get, folders
         raise IdeaError(
             f"找不到 {model}（檢查過的資料夾：{', '.join(f for f in folders if f)}）或 ollama 指令。先 ollama pull {model}"
         )
-    port = gpu_topology.PINNED_PORT if pinned else OWN_PORT
     env = dict(os.environ, OLLAMA_HOST=f"127.0.0.1:{port}", OLLAMA_MODELS=folder, OLLAMA_CONTEXT_LENGTH="4096")
     if pinned:
         env.update(gpu_topology.llm_env())  # only the Qwen card is visible to this server
@@ -173,8 +180,8 @@ def start_own_ollama(model, *, popen=subprocess.Popen, get=requests.get, folders
         try:
             if get(f"http://127.0.0.1:{port}/api/tags", timeout=3).status_code == 200:
                 if pinned:
-                    _PINNED["handle"] = _Persistent(proc)
-                    return _PINNED["handle"]
+                    _PINNED[port] = _Persistent(proc)
+                    return _PINNED[port]
                 return proc
         except requests.RequestException:
             pass
@@ -233,12 +240,13 @@ def write_description(
     *,
     line2=None,
     people="single",
-    model=DEFAULT_MODEL,
+    model=None,
     url=None,
     post=requests.post,
     get=requests.get,
     starter=start_own_ollama,
 ):
+    model = model or current_model()
     if gender not in WHO:
         raise IdeaError(f"gender 要是 {', '.join(WHO)}")
     if people not in PEOPLE:
@@ -313,7 +321,7 @@ def main(argv=None):
     p.add_argument("--line", required=True)
     p.add_argument("--line2", help="the man's answer (only with --gender couple)")
     p.add_argument("--gender", choices=tuple(WHO), default="woman")
-    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--model", default=None)
     a = p.parse_args(argv)
     print(write_description(a.idea, a.line, a.gender, line2=a.line2, model=a.model))
 

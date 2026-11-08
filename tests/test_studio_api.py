@@ -37,6 +37,16 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "store", store)
     monkeypatch.setattr(st, "runner", runner)
     monkeypatch.setattr(st.translate_prompt, "translate_to_english", lambda t: "translated: " + t)
+    # The fake wall pictures aren't real images; frame_check has its own tests (test_frame_check.py).
+    monkeypatch.setattr(
+        st,
+        "preflight_frames",
+        lambda paths: {
+            "ok": True,
+            "anchor": None,
+            "images": [{"path": p, "verdict": "pass", "issues": []} for p in paths],
+        },
+    )
     return runner
 
 
@@ -157,3 +167,74 @@ def test_a_public_bind_needs_a_token():
 def test_the_page_is_served(web):
     r = web.get("/")
     assert r.status_code == 200 and "圖片轉影片工作室" in r.text
+
+
+def test_an_end_frame_is_another_wall_picture_checked_like_the_first(web, env):
+    first, last = make_wall_image(web, env), make_wall_image(web, env)
+    clip = {"image_id": first, "description": "she turns toward the window"}
+    assert web.post("/api/videos", json={"clips": [dict(clip, end_image_id=first)]}).status_code == 422
+    assert web.post("/api/videos", json={"clips": [dict(clip, end_image_id="img-nope")]}).status_code == 404
+    assert web.post("/api/videos", json={"clips": [dict(clip, end_image_id="../../etc/passwd")]}).status_code == 422
+    with open(os.path.join(st.images_dir(), last + ".png"), "ab") as f:
+        f.write(b"swapped in by hand")
+    assert web.post("/api/videos", json={"clips": [dict(clip, end_image_id=last)]}).status_code == 409
+
+
+def test_confirmed_end_frame_reaches_h3_and_both_pictures_are_approved(web, env):
+    first, last = make_wall_image(web, env), make_wall_image(web, env)
+    clip = {"image_id": first, "end_image_id": last, "description": "she turns toward the window"}
+    r = web.post("/api/videos", json={"clips": [clip], "confirm": True}).json()
+    video_id = r["video_ids"][0]
+    seen = {}
+
+    def fake_session(job_id, manifest, e):
+        seen["job"] = json.load(open(manifest, encoding="utf-8"))["jobs"][0]
+        open(seen["job"]["output"], "wb").write(b"mp4")
+        return {
+            "cu_used_settled": 1.0,
+            "records": [
+                {"scene_id": video_id, "status": "COMPLETED", "output": seen["job"]["output"], "job_id": "h3-1"}
+            ],
+        }
+
+    env._h3_session = fake_session
+    env.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")
+    assert env.run_next()["status"] == ca.COMPLETED
+    assert seen["job"]["input"]["image"].endswith(first + ".png")
+    assert seen["job"]["input"]["end_image"].endswith(last + ".png")
+    for picture in (first, last):
+        assert json.load(open(os.path.join(st.images_dir(), picture + ".json"), encoding="utf-8"))["approved_at"]
+    assert json.load(open(os.path.join(st.videos_dir(), video_id + ".json"), encoding="utf-8"))["end_image_id"] == last
+
+
+def test_a_failed_frame_check_stops_the_clip_before_any_cost_is_quoted(web, env, monkeypatch):
+    image_id = make_wall_image(web, env)
+    bad = {
+        "ok": False,
+        "anchor": None,
+        "images": [
+            {
+                "path": "x/blurry.png",
+                "verdict": "fail",
+                "issues": [{"level": "fail", "code": "blurry", "text": "幾乎沒有細節或嚴重模糊"}],
+            }
+        ],
+    }
+    monkeypatch.setattr(st, "preflight_frames", lambda paths: bad)
+    clip = {"image_id": image_id, "description": "she smiles"}
+    for confirm in (False, True):
+        r = web.post("/api/videos", json={"clips": [clip], "confirm": confirm})
+        assert r.status_code == 422 and "blurry.png" in r.json()["detail"]
+    assert [j["kind"] for j in st.store.all()] == ["simg"]  # no svid job was queued
+
+
+def test_the_frame_check_reports_warnings_in_the_quote(web, env, monkeypatch):
+    image_id = make_wall_image(web, env)
+    warn = {
+        "ok": True,
+        "anchor": None,
+        "images": [{"path": "x.png", "verdict": "warn", "issues": [{"level": "warn", "code": "soft", "text": "偏糊"}]}],
+    }
+    monkeypatch.setattr(st, "preflight_frames", lambda paths: warn)
+    r = web.post("/api/videos", json={"clips": [{"image_id": image_id, "description": "she smiles"}]}).json()
+    assert r["needs_confirmation"] and r["preflight"][0]["warnings"] == ["偏糊"]

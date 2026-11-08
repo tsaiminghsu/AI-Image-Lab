@@ -107,3 +107,14 @@ def test_the_tab_hands_this_rewriter_to_the_batch_and_the_batch_defaults_to_the_
     batch = ast.unparse(fns["generate_pony_zimage_batch"])
     assert "rewriter or prompt_rewrite.rewrite" in batch  # every other caller keeps prompt_rewrite.rewrite
     assert json.dumps(1)  # keep the json import used
+
+
+@pytest.mark.parametrize("age", ["20s", "in her 30s", "1woman, 50s"])
+def test_an_age_written_as_tags_counts_as_adult_wording(age):
+    prw.check_words(f"1woman, {age}, white shirt", "A woman wearing a white shirt.")
+
+
+@pytest.mark.parametrize("age", ["10s", "2000s", "1920s"])
+def test_those_that_are_no_adult_age_do_not(age):
+    with pytest.raises(prw.RewriteError):
+        prw.check_words(f"1woman, {age}, white shirt", "A woman wearing a white shirt.")

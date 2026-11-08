@@ -73,6 +73,24 @@ def _require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-K
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
 
+ADULT_HEADER = "X-User-Adult-Verified"
+
+
+def _require_adult_declaration(
+    x_user_adult_verified: str | None = Header(default=None, alias=ADULT_HEADER),
+) -> None:
+    """Opt-in: IMAGE_API_REQUIRE_ADULT_DECLARATION=1 makes every generating POST carry
+    `X-User-Adult-Verified: true`, sent by the calling product after IT verified the end user is an
+    adult. This API cannot verify anyone's age itself (it only sees a job); what it can do is refuse
+    to run for a caller that did not say so, which is the part of the Garante/Ofcom age-check cases
+    that belongs at this layer. Off by default so the local single-user setup is unchanged.
+    """
+    if os.environ.get("IMAGE_API_REQUIRE_ADULT_DECLARATION", "").strip().lower() not in ("1", "true", "yes"):
+        return
+    if (x_user_adult_verified or "").strip().lower() != "true":
+        raise HTTPException(status_code=403, detail=f"{ADULT_HEADER}: true is required (end-user adult check)")
+
+
 _PROCESS_STARTED = time.time()
 
 
@@ -300,7 +318,7 @@ def list_characters():
     ]
 
 
-@app.post("/generate")
+@app.post("/generate", dependencies=[Depends(_require_adult_declaration)])
 def generate(req: GenerateRequest, x_owner_id: str | None = Header(default=None, alias="X-Owner-Id")):
     owner_id = _owner(x_owner_id)
     # Reject an unknown trigger here, synchronously, instead of accepting the job and letting
@@ -400,7 +418,7 @@ class ZImageRequest(BaseModel):
         return v
 
 
-@app.post("/v2/zimage")
+@app.post("/v2/zimage", dependencies=[Depends(_require_adult_declaration)])
 def generate_zimage(req: ZImageRequest, x_owner_id: str | None = Header(default=None, alias="X-Owner-Id")):
     """Same routing, job record and polling as /generate, for the Z-Image Turbo checkpoint.
 

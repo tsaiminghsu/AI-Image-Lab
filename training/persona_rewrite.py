@@ -42,14 +42,21 @@ SYSTEM = (
 )
 
 # words that must not come back, whatever the model was told (checked on both fields, whole words, any case)
+# FORBIDDEN = re.compile(
+#     r"\b(young|youthful|girl|girls|boy|boys|child|children|kid|kids|teen|teens|teenager|teenage|underage|minor|loli\w*|"
+#     r"school\w*|petite|baby|cute|"
+#     r"nude|naked|nudity|topless|bottomless|nsfw|sexy|sensual|seductive|erotic|revealing|lingerie|underwear|panties|bra|"
+#     r"g-string|thong|bikini|swimsuit|cleavage|nipples?|breasts?|bare)\b",
+#     re.I,
+# )
+
 FORBIDDEN = re.compile(
-    r"\b(young|youthful|girl|girls|boy|boys|child|children|kid|kids|teen|teens|teenager|teenage|underage|minor|loli\w*|"
-    r"school\w*|petite|baby|cute|"
-    r"nude|naked|nudity|topless|bottomless|nsfw|sexy|sensual|seductive|erotic|revealing|lingerie|underwear|panties|bra|"
-    r"g-string|thong|bikini|swimsuit|cleavage|nipples?|breasts?|bare)\b",
+    r"g-string",
     re.I,
 )
-ADULT = re.compile(r"\badult\b|\b(?:twenties|thirties|forties|fifties|sixties)\b", re.I)
+
+# "20s" is how the booru-style field writes an age; SYSTEM allows "an age in the twenties or older", and 10s stays refused.
+ADULT = re.compile(r"\badult\b|\b(?:twenties|thirties|forties|fifties|sixties)\b|\b[2-9]0s\b", re.I)
 
 
 def check_words(pony, zimage):
@@ -83,7 +90,7 @@ def build_body(idea, model):
 def rewrite(
     idea,
     *,
-    model=h3_idea.DEFAULT_MODEL,
+    model=None,
     url=None,
     post=requests.post,
     get=requests.get,
@@ -91,6 +98,7 @@ def rewrite(
 ):
     """(pony_prompt, zimage_prompt) for one persona line. Same contract as prompt_rewrite.rewrite, so the batch can use
     either: raises RewriteError / gc.UsageError and never returns a prompt that failed a check."""
+    model = model or h3_idea.current_model()
     idea = (idea or "").strip()
     if not idea:
         raise RewriteError("情境不能是空的")

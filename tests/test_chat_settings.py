@@ -219,3 +219,9 @@ def test_the_chat_box_sends_on_enter_and_breaks_the_line_on_ctrl_enter():
     assert "e.isComposing || e.keyCode === 229" in js  # confirming a Chinese input-method candidate must not send
     assert "e.ctrlKey || e.shiftKey" in js and "setRangeText('\\n'" in js and "#pz-chat-send" in js
     assert 'elem_id="pz-chat-msg"' in src and 'elem_id="pz-chat-send"' in src and "Ctrl+Enter 換行" in src
+
+
+def test_the_direction_of_the_strength_is_said_in_words():
+    """Told only that 0.2 keeps the face closest, every build raised it for 臉想要更像底圖."""
+    assert cs.DENOISE_DIRECTION in cs.MEANING["denoise"]
+    assert "LOWER" in cs.DENOISE_DIRECTION and "底圖" in cs.DENOISE_DIRECTION

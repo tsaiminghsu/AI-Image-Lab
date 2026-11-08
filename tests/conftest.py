@@ -31,9 +31,44 @@ def _no_gpu_split(monkeypatch):
     import gpu_topology
 
     monkeypatch.setenv("GPU_SPLIT", "off")
+    monkeypatch.setenv("QWEN_BUILD", "Q4_K_M")  # a choice made in the GUI must not reach the tests
     gpu_topology.reset()
     yield
     gpu_topology.reset()
+
+
+@pytest.fixture(autouse=True)
+def _refusal_log_in_tmp(monkeypatch, tmp_path):
+    """A test that makes describe_with_qwen refuse a picture must not write into the real outputs/agent log."""
+    import image_batch
+
+    monkeypatch.setattr(image_batch, "REFUSAL_LOG", str(tmp_path / "refusals.jsonl"))
+
+
+@pytest.fixture(autouse=True)
+def _no_frame_measure(monkeypatch):
+    """frame_check measures pictures in ComfyUI's venv; offline every picture looks fine (its own tests pass metrics in)."""
+    import frame_check
+
+    monkeypatch.setattr(
+        frame_check,
+        "run_measure_subprocess",
+        lambda paths: [
+            {
+                "width": 720,
+                "height": 1280,
+                "sharpness": 120.0,
+                "luma": 120.0,
+                "clipped": 0.0,
+                "faces": 0,
+                "det_score": 0.0,
+                "face_height_frac": 0.0,
+                "yaw": 0.0,
+                "embedding": None,
+            }
+            for _ in paths
+        ],
+    )
 
 
 @pytest.fixture

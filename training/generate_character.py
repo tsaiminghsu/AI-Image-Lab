@@ -26,6 +26,7 @@ import shutil
 import sys
 from types import SimpleNamespace
 
+import ai_label
 import capability_catalog as catalog
 import comfyui_client as client
 import pose_skeletons
@@ -1026,7 +1027,8 @@ def gen_custom(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed
                 style_positive=None, style_negative=None, checkpoint=None, lora_strength=None,
                 hq=True, character_lora_strength=None, hires_denoise=None,
                 facedetailer_face_denoise=None, facedetailer_hand_denoise=None, pose_name=None,
-                character_overrides=None, steps=None, cfg=None):
+                character_overrides=None, zimage_lora=None, zimage_lora_strength=1.0, steps=None, cfg=None,
+                solo=True, allow_text=False):
     """Free-form prompt generation for one-off tests. The descriptive part of
     the prompt is fully up to the caller, but the safety negatives are not a
     dial that gets turned off here: AGE_SAFETY_NEGATIVE is always included,
@@ -1123,13 +1125,15 @@ def gen_custom(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed
     if sampling and (is_zimage or is_sd15):
         raise UsageError("steps / cfg can only be set here for SDXL / Pony checkpoints")
     ckpt_kwargs = {**ckpt_kwargs, **sampling}
+    if zimage_lora and not is_zimage:
+        raise UsageError("--zimage-lora only works with --checkpoint z_image_turbo (the LoRA is a Z-Image LoRA)")
 
     os.makedirs(out_dir, exist_ok=True)
     stem = filename or f"custom_seed{seed}"
 
     full_prompt, negative_prompt = _build_prompt_and_negative(
         prompt, extra_negative, tier, trigger, style_positive, style_negative, effective_checkpoint,
-        character_overrides=character_overrides,
+        character_overrides=character_overrides, solo=solo, allow_text=allow_text,
     )
 
     if use_hq:
@@ -1200,6 +1204,8 @@ def gen_custom(prompt, extra_negative, tier, trigger, anchor_path, out_dir, seed
             model=checkpoint,
             width=width,
             height=height,
+            lora=zimage_lora,
+            lora_strength=zimage_lora_strength,
         )
     elif is_sd15:
         raw_path = client.submit_txt2img_generation_sd15(
@@ -1256,7 +1262,8 @@ def gen_reference_img2img(prompt, extra_negative, tier, trigger, init_image_path
 
 def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, out_dir, seed, filename,
                 denoise=0.75, grow=12, checkpoint=None, style_positive=None, style_negative=None,
-                lora_strength=None, steps=None, cfg=None, feather=8, soften=1, adaptive=True, report=None, reshape=False):
+                lora_strength=None, steps=None, cfg=None, feather=8, soften=1, adaptive=True, report=None, reshape=False,
+                fooocus=False):
     """Redraw only the painted (white) part of mask_path on image_path (SDXL / Pony); the rest of the picture
     is kept pixel for pixel. Needs no face. prompt should describe what the painted area should become.
 
@@ -1265,10 +1272,18 @@ def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, ou
     what was chosen. adaptive=False uses the fixed feather/soften values inside the ComfyUI graph.
 
     reshape=True is for changing a part's size or shape (denoise is then 1.0; see build_inpaint_workflow): paint
-    the area the part should grow into, not just the part as it is now."""
+    the area the part should grow into, not just the part as it is now.
+
+    fooocus=True samples with the Fooocus inpaint patch so the repainted area follows the surrounding light, skin
+    tone and texture (comfyui_client.build_inpaint_workflow); it needs ComfyUI-Inpaint-Nodes and two files in
+    ComfyUI/models/inpaint, and refuses with the list of what is missing."""
     checkpoint = checkpoint or DEFAULT_CUSTOM_CHECKPOINT
     if checkpoint not in client.CHECKPOINTS or checkpoint in client.SD15_CHECKPOINTS:
         raise UsageError(f"inpainting only supports SDXL / Pony checkpoints (got {checkpoint!r})")
+    if fooocus:
+        missing = client.fooocus_inpaint_missing()
+        if missing:
+            raise UsageError("Fooocus 修補還缺：" + "；".join(missing))
     for label, path in (("image", image_path), ("mask", mask_path)):
         if not os.path.isfile(path):
             raise UsageError(f"{label} not found: {path}")
@@ -1283,7 +1298,7 @@ def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, ou
         full_prompt, negative_prompt, seed, client.upload_reference_image(image_path),
         client.upload_reference_image(mask_path), denoise, grow, stem,
         checkpoint=client.CHECKPOINTS[checkpoint], feather=0 if adaptive else feather,
-        soften=0 if adaptive else soften, reshape=reshape, **kwargs)
+        soften=0 if adaptive else soften, reshape=reshape, fooocus=fooocus, **kwargs)
     img_path = os.path.join(out_dir, f"{stem}.png")
     if adaptive:
         from PIL import Image
@@ -1293,8 +1308,11 @@ def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, ou
         with Image.open(image_path) as original, Image.open(raw_path) as result, Image.open(mask_path) as mask:
             blended, info = inpaint_blend.adapt(original, result, mask, grow=grow)
             blended.save(img_path)
+        ai_label.stamp_file(img_path)  # the PIL re-save dropped the label the download added
         os.remove(raw_path)
-        text = (f"自適應：重畫部分柔化 {info['sigma']:g}、接縫 {info['feather']} px"
+        tone = ("、梯度融合（顏色從邊緣自然過渡）" if info.get("tone") == "seamless"
+                else f"、膚色校正 {info['tone']}" if info.get("tone") else "")
+        text = (f"自適應：重畫部分柔化 {info['sigma']:g}、接縫 {info['feather']} px{tone}"
                 f"（重畫處細節 {info['patch_detail']}，周圍 {info['ring_detail']}）")
         print(text, flush=True)
         if report:
@@ -1345,6 +1363,7 @@ def gen_pony_zimage(prompt, extra_negative, tier, trigger, anchor_path, out_dir,
     refine_prompt, refine_negative = _build_prompt_and_negative(
         refine_prompt or prompt, extra_negative, tier, trigger, custom_kwargs.get("style_positive"),
         custom_kwargs.get("style_negative"), "z_image_turbo", character_overrides=custom_kwargs.get("character_overrides"),
+        solo=custom_kwargs.get("solo", True), allow_text=custom_kwargs.get("allow_text", False),
     )
     log(f"② Z-Image 重畫：denoise {refine_denoise}，換載 Z-Image 模型後重畫質感…")
     raw_path = client.submit_img2img_refine_zimage(
@@ -1800,6 +1819,8 @@ def build_parser():
     p_custom.add_argument("--style-negative", default=None, help="overrides REALISTIC_NEGATIVE for this call only; omit to use the default. Never touches the age-safety/explicit-content negative terms, those aren't overridable")
     p_custom.add_argument("--checkpoint", default=None, choices=sorted(client.CHECKPOINTS) + sorted(client.ZIMAGE_MODELS), help="swap the checkpoint for this call only; omit for the pipeline default. z_image_turbo = Z-Image Turbo, plain txt2img only (no --anchor/--pose/--pose-reference/--use-facedetailer), needs the files from README 'Z-Image Turbo'")
     p_custom.add_argument("--lora-strength", type=float, default=None, help="overrides the sdxl_photorealistic_slider LoRA strength (baked into every template at 2.5); pass 0.0 when using --checkpoint pony, since that LoRA was tuned for juggernaut's photoreal style")
+    p_custom.add_argument("--zimage-lora", default=None, help="file name of a Z-Image LoRA in ComfyUI/models/loras, applied to the model only; needs --checkpoint z_image_turbo. Community LoRAs have their own licences - check before using the result commercially")
+    p_custom.add_argument("--zimage-lora-strength", type=float, default=1.0, help="strength of --zimage-lora (default 1.0; 0 leaves the LoRA out)")
     p_custom.add_argument("--no-hq", action="store_true", help="disable the default HQ two-pass path (base -> ESRGAN hires -> face/hand FaceDetailer) and use the legacy single-pass workflow instead")
     p_custom.add_argument("--no-facedetailer", action="store_true", help="turn OFF the HQ path's face/hand FaceDetailer passes (on by default in HQ mode)")
     p_custom.add_argument("--character-lora-strength", type=float, default=None, help="strength for the per-character LoRA (HQ path); defaults to the CHARACTERS profile's value or 0.8. Only used when the character has a trained LoRA")
@@ -1944,7 +1965,8 @@ def main(argv=None):
                    style_positive=args.style_positive, style_negative=args.style_negative,
                    checkpoint=args.checkpoint, lora_strength=args.lora_strength,
                    hq=not args.no_hq, character_lora_strength=args.character_lora_strength,
-                   hires_denoise=args.hires_denoise, pose_name=args.pose)
+                   hires_denoise=args.hires_denoise, pose_name=args.pose,
+                   zimage_lora=args.zimage_lora, zimage_lora_strength=args.zimage_lora_strength)
     elif args.mode == "gif":
         gen_gif(args.prompt, args.negative_prompt, args.tier, args.character, args.anchor, args.out, args.seed, args.frames,
                 args.ip_adapter_weight, duration_ms=args.duration_ms, denoise=args.denoise,

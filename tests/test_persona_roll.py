@@ -114,7 +114,7 @@ def test_the_tab_is_wired_to_the_batch_with_fixed_safe_settings():
     calls = [
         n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "generate_pony_zimage_batch"
     ]
-    assert len(calls) == 1 and len(calls[0].args) == 22  # the batch's 21 parameters plus progress
+    assert len(calls) == 1 and len(calls[0].args) == 23  # the batch's 22 parameters plus progress
 
 
 def test_the_chinese_lines_are_adult_descriptions_one_per_person():

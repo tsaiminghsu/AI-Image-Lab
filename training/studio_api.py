@@ -37,6 +37,7 @@ from pydantic import BaseModel, Field
 import comfyui_client as client
 import concept_api as ca
 import concept_colab
+import frame_check
 import generate_character as gc
 import translate_prompt
 
@@ -194,6 +195,14 @@ def image_estimate(backend, count):
                 "where": "本機 RTX 2070；每張開始前會等顯示卡降到 60°C 以下，所以比連續跑慢"}
     return {"images": count, "minutes": round(ca.SESSION_OVERHEAD_MINUTES + count * 0.3), "compute_units": None,
             "where": f"Colab L4，{COLAB_IMAGE_CU}；每台新 VM 要在瀏覽器按一次 Google Drive 同意"}
+
+
+def preflight_frames(paths):
+    """frame_check report for a clip's frames; the first one is the anchor the last frame is compared with."""
+    try:
+        return frame_check.check_set(paths, anchor=paths[0])
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=f"首尾幀檢查跑不起來（不會在沒檢查的情況下花算力）：{exc}") from None
 
 
 def video_estimate(clips):
@@ -365,7 +374,8 @@ class StudioRunner(ca.Runner):
                 ok = rec.get("status") == "COMPLETED" and rec.get("output") and os.path.isfile(rec["output"])
                 if clip and ok:
                     _write_json(os.path.join(videos_dir(), clip["video_id"] + ".json"), {
-                        "video_id": clip["video_id"], "image_id": clip["image_id"], "description": clip["description"],
+                        "video_id": clip["video_id"], "image_id": clip["image_id"],
+                        "end_image_id": clip.get("end_image_id"), "description": clip["description"],
                         "soundscape": clip["soundscape"], "duration": clip["duration"],
                         "constraints": clip["constraints"], "h3_job_id": rec.get("job_id"), "created_at": _now()})
                 results.append({"video_id": str(rec.get("scene_id")), "status": rec.get("status"),
@@ -378,7 +388,7 @@ class StudioRunner(ca.Runner):
     @staticmethod
     def _h3_job(c):
         return {"job_id": c["video_id"], "scene_id": c["video_id"],
-                "input": {"image": c["image_path"]},
+                "input": {"image": c["image_path"], "end_image": c.get("end_image_path")},
                 "prompt": {"description": c["description"], "soundscape": c["soundscape"],
                            "constraints": c["constraints"]},
                 "settings": {"duration": c["duration"]},
@@ -476,6 +486,7 @@ def make_images(body: ImagesBody):
 
 class ClipBody(BaseModel):
     image_id: str
+    end_image_id: str | None = Field(default=None, description="Optional last frame: another wall picture.")
     description: str = Field(description="English: what is in the first frame, the one action, then the camera.")
     soundscape: str = ""
     duration: int = 5
@@ -490,7 +501,7 @@ class VideosBody(BaseModel):
 
 @app.post("/api/videos", dependencies=AUTH)
 def make_videos(body: VideosBody):
-    clips = []
+    clips, preflight = [], []
     for c in body.clips:
         if c.duration not in DURATIONS:
             raise HTTPException(status_code=422, detail=f"秒數要是 {', '.join(map(str, DURATIONS))}")
@@ -498,21 +509,36 @@ def make_videos(body: VideosBody):
         soundscape = english_prompt(c.soundscape) if c.soundscape.strip() else ""
         screen(description, soundscape)
         png, _meta = find_image(c.image_id)
+        end_png = None
+        if c.end_image_id:   # same rule as the first frame: a wall picture, hash still matching
+            if c.end_image_id == c.image_id:
+                raise HTTPException(status_code=422, detail="首幀和尾幀不能是同一張圖")
+            end_png, _end_meta = find_image(c.end_image_id)
+        # Cheap CPU check before any compute is quoted or spent: a blurry / dark first frame, or a last frame of a
+        # different person, wastes the whole Colab session.
+        report = preflight_frames([png] + ([end_png] if end_png else []))
+        if not report["ok"]:
+            raise HTTPException(status_code=422, detail="首尾幀檢查沒過，還沒花任何算力：\n" + frame_check.failures_text(report))
+        preflight.append({"image_id": c.image_id, "end_image_id": c.end_image_id, "verdict": [i["verdict"] for i in report["images"]],
+                          "warnings": [x["text"] for i in report["images"] for x in i["issues"] if x["level"] == "warn"]})
         constraints = [x for x, on in (("locked-camera", c.locked_camera), ("static-subject", c.static_subject)) if on]
         clips.append({"video_id": _new_id("vid") + f"-{len(clips) + 1}", "image_id": c.image_id, "image_path": png,
-                      "description": description, "soundscape": soundscape, "duration": c.duration,
+                      "end_image_id": c.end_image_id, "end_image_path": end_png, "description": description, "soundscape": soundscape, "duration": c.duration,
                       "constraints": constraints})
     estimate = video_estimate(clips)
     if not body.confirm:
-        return {"queued": False, "needs_confirmation": True, "estimate": estimate,
+        return {"queued": False, "needs_confirmation": True, "estimate": estimate, "preflight": preflight,
                 "message": "還沒開始，也沒有花 CU。確認預估後用 confirm=true 再送一次"}
     _refuse_if_busy()
     now = _now()
-    for c in clips:   # the user picked this picture as the first frame by pressing the button on it
-        meta_path = os.path.join(images_dir(), c["image_id"] + ".json")
-        _write_json(meta_path, dict(_read_json(meta_path), approved_at=now))
+    for c in clips:   # the user picked these pictures as the first / last frame by pressing the button on them
+        for picture in (c["image_id"], c.get("end_image_id")):
+            if picture:
+                meta_path = os.path.join(images_dir(), picture + ".json")
+                _write_json(meta_path, dict(_read_json(meta_path), approved_at=now))
     job = runner.enqueue("svid", {"clips": clips}, len(clips))
-    return {"queued": True, "job_id": job["job_id"], "estimate": estimate, "video_ids": [c["video_id"] for c in clips]}
+    return {"queued": True, "job_id": job["job_id"], "estimate": estimate, "preflight": preflight,
+            "video_ids": [c["video_id"] for c in clips]}
 
 
 @app.get("/api/jobs", dependencies=AUTH)

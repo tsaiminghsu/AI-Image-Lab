@@ -97,6 +97,10 @@ main{padding:20px 20px 110px;min-width:0}
 .x{border:0;background:var(--raise);width:30px;height:30px;border-radius:50%;font-size:17px;line-height:1;color:var(--mute)}
 .frame{position:relative;border-radius:12px;overflow:hidden;background:#000;max-height:38vh;display:grid;place-items:center}
 .frame img{max-width:100%;max-height:38vh;display:block}
+.endpick{display:flex;gap:6px;overflow-x:auto;padding:2px 0 6px}
+.endpick button{flex:none;width:44px;height:62px;border:2px solid transparent;border-radius:8px;padding:0;background:var(--raise);color:var(--mute);font-size:11px;overflow:hidden}
+.endpick button img{width:100%;height:100%;object-fit:cover;display:block}
+.endpick button.on{border-color:var(--acc)}
 .frame span{position:absolute;left:10px;bottom:10px;background:rgba(0,0,0,.6);color:#fff;font-size:11px;padding:2px 9px;border-radius:999px}
 .note{background:var(--acc-soft);border-radius:10px;padding:10px 12px;font-size:12px;margin-top:14px;color:var(--ink)}
 
@@ -178,6 +182,8 @@ dialog p{color:var(--mute);font-size:12px;margin:0 0 6px}
 <div id="drawer" role="dialog" aria-label="影片設定">
   <div class="dhead"><h2>用這張圖生成影片</h2><button class="x" id="dClose" aria-label="關閉">×</button></div>
   <div class="frame"><img id="dImg" alt="首幀"><span>首幀</span></div>
+  <label class="f">尾幀（選填）</label>
+  <div class="endpick" id="dEnd" role="radiogroup" aria-label="尾幀"></div>
   <label class="f">動作與鏡頭</label>
   <textarea id="dDesc" placeholder="她轉頭看向鏡頭微笑，頭髮被微風吹動。鏡頭緩慢推近。"></textarea>
   <label class="f">聲音（選填）</label>
@@ -186,7 +192,7 @@ dialog p{color:var(--mute);font-size:12px;margin:0 0 6px}
   <div class="seg" id="dDur"><button data-v="5" class="on">5 秒</button><button data-v="8">8 秒</button><button data-v="10">10 秒</button></div>
   <label class="check"><input type="checkbox" id="dLock">鎖定鏡頭</label>
   <label class="check"><input type="checkbox" id="dStatic">主體不動（只有細微動作）</label>
-  <div class="note">首幀只能用這面牆上生成的圖，描述會先過內容篩選。</div>
+  <div class="note">首幀與尾幀都只能用這面牆上生成的圖，描述會先過內容篩選。選了尾幀，影片會在最後一格停在那張圖；兩張圖的比例不同時，尾幀會被置中裁切。</div>
   <button class="go" id="dAdd">加入待送清單</button>
 </div>
 
@@ -254,13 +260,26 @@ $('#goImages').onclick = async () => {
 };
 
 function closeDrawer(){ $('#drawer').classList.remove('open'); $('#veil').classList.remove('open'); }
-function openDrawer(item){ state.drawerImage = item; $('#dImg').src = item.url; $('#drawer').classList.add('open'); $('#veil').classList.add('open'); setTimeout(() => $('#dDesc').focus(), 250); }
+async function renderEndPicker(item){
+  const box = $('#dEnd'); box.textContent = ''; state.drawerEnd = null;
+  const none = el('button','on','不用'); none.setAttribute('role','radio');
+  const pick = (btn, id) => { state.drawerEnd = id; box.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn)); };
+  none.onclick = () => pick(none, null); box.append(none);
+  try{
+    const {items} = await api('/api/library?kind=image');
+    items.filter(i => i.image_id !== item.image_id).forEach(i => {
+      const b = el('button'), im = el('img'); im.src = i.url; im.alt = '尾幀候選'; im.loading = 'lazy';
+      b.setAttribute('role','radio'); b.append(im); b.onclick = () => pick(b, i.image_id); box.append(b);
+    });
+  }catch(err){ /* no candidates: the clip simply has no last frame */ }
+}
+function openDrawer(item){ state.drawerImage = item; renderEndPicker(item); $('#dImg').src = item.url; $('#drawer').classList.add('open'); $('#veil').classList.add('open'); setTimeout(() => $('#dDesc').focus(), 250); }
 $('#dClose').onclick = closeDrawer; $('#veil').onclick = closeDrawer;
 document.addEventListener('keydown', e => { if(e.key === 'Escape'){ closeDrawer(); $('#light').classList.remove('open'); } });
 $('#dAdd').onclick = () => {
   const desc = $('#dDesc').value.trim();
   if(!desc){ toast('請描述要發生的動作'); return; }
-  state.queue.push({image_id:state.drawerImage.image_id, url:state.drawerImage.url, description:desc, soundscape:$('#dSound').value,
+  state.queue.push({image_id:state.drawerImage.image_id, url:state.drawerImage.url, end_image_id:state.drawerEnd || null, description:desc, soundscape:$('#dSound').value,
     duration:+$('#dDur .on').dataset.v, locked_camera:$('#dLock').checked, static_subject:$('#dStatic').checked});
   closeDrawer(); $('#dDesc').value = ''; $('#dSound').value = ''; renderQueue(); toast('已加入待送清單', true);
 };
@@ -271,7 +290,7 @@ function renderQueue(){
   if(!state.queue.length) q.append(el('p','hint','把滑鼠移到圖片上，按「生成影片」把它加進來。'));
   state.queue.forEach((c, i) => {
     const row = el('div','qi'), img = el('img'), t = el('div','t'), x = el('button','', '×');
-    img.src = c.url; img.alt = ''; t.append(el('b','',`${c.duration} 秒`), document.createTextNode(c.description));
+    img.src = c.url; img.alt = ''; t.append(el('b','',`${c.duration} 秒` + (c.end_image_id ? '・首尾幀' : '')), document.createTextNode(c.description));
     x.setAttribute('aria-label','移除'); x.onclick = () => { state.queue.splice(i,1); renderQueue(); };
     row.append(img, t, x); q.append(row);
   });

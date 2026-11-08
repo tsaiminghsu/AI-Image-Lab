@@ -4,9 +4,14 @@
 # generate_candidates). The Open WebUI registration of the tool server lives in the container's volume, so it
 # only has to be done once; this script only brings the pieces up.
 #
-#   powershell -ExecutionPolicy Bypass -File training\start_concept_webui.ps1 [-NoBrowser]
+#   powershell -ExecutionPolicy Bypass -File training\start_concept_webui.ps1 [-NoBrowser] [-NoWarm]
+#
+# After Ollama is up it also loads the chat model (Ollama itself loads nothing until the first message, so the first
+# reply would wait 10-20 s). -NoWarm skips that. It is skipped on its own when the card has less than 9 GB free, so it
+# never competes with a running image job. Model: $env:CONCEPT_CHAT_MODEL (default: the Q4_K_M HauhauCS Qwen3.5 9B that
+# Open WebUI is configured for), kept for $env:CONCEPT_WARM_KEEP_ALIVE (default 5m).
 
-param([switch]$NoBrowser)
+param([switch]$NoBrowser, [switch]$NoWarm)
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
@@ -15,7 +20,7 @@ $apiUrl = "http://127.0.0.1:$port"
 $webUrl = "http://localhost:3000"
 $container = "open-webui"
 $python = Join-Path $repo "ComfyUI\.venv\Scripts\python.exe"
-$dockerExe = "C:\Program Files\Docker\Docker\Docker Desktop.exe"
+$dockerExe = @("$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe", "C:\Program Files\Docker\Docker\Docker Desktop.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 $logDir = Join-Path $repo "outputs\logs"
 
 # Port 8188 is reserved by Windows on this machine, so the tool server's own ComfyUI uses 9188.
@@ -51,7 +56,7 @@ if (-not (Test-Path $python)) { Stop-Here "找不到 $python" }
 Write-Host "[1/5] Docker Desktop"
 docker info *> $null
 if ($LASTEXITCODE -ne 0) {
-    if (-not (Test-Path $dockerExe)) { Stop-Here "Docker 沒有在跑，也找不到 Docker Desktop，請自己開啟後再執行。" }
+    if (-not $dockerExe) { Stop-Here "Docker 沒有在跑，也找不到 Docker Desktop，請自己開啟後再執行。" }
     Write-Host "  Docker 沒開，正在啟動（最多等 3 分鐘）..."
     Start-Process $dockerExe
     $ready = Wait-Until "Docker 就緒" { docker info *> $null; $LASTEXITCODE -eq 0 } 180
@@ -115,6 +120,31 @@ if (-not (Test-Url "$ollamaUrl/api/tags")) {
 }
 $models = (Invoke-RestMethod "$ollamaUrl/api/tags").models.name -join ", "
 Write-Host "  Ollama 在跑，模型：$models"
+
+if (-not $NoWarm) {
+    $chat = if ($env:CONCEPT_CHAT_MODEL) { $env:CONCEPT_CHAT_MODEL } else { "hf.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive:Q4_K_M" }
+    $keep = if ($env:CONCEPT_WARM_KEEP_ALIVE) { $env:CONCEPT_WARM_KEEP_ALIVE } else { "5m" }
+    $have = @((Invoke-RestMethod "$ollamaUrl/api/tags").models.name)
+    $loadedNow = @((Invoke-RestMethod "$ollamaUrl/api/ps").models.name)
+    $freeMib = [int](nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
+    if ($have -notcontains $chat) {
+        Write-Host "  預先載入略過：Ollama 裡沒有 $chat" -ForegroundColor Yellow
+    } elseif ($loadedNow -contains $chat) {
+        Write-Host "  聊天模型已經載入"
+    } elseif ($freeMib -gt 0 -and $freeMib -lt 9000) {
+        Write-Host "  預先載入略過：顯示卡只剩 $freeMib MiB（有生圖或別的程式在用），第一則訊息時才會載入" -ForegroundColor Yellow
+    } else {
+        Write-Host "  載入聊天模型（約 10-20 秒）..."
+        # num_ctx must equal what Open WebUI sends, or Ollama reloads the model on the first message
+        $body = @{ model = $chat; prompt = ""; keep_alive = $keep; options = @{ num_ctx = $(if ($env:OLLAMA_CONTEXT_LENGTH) { [int]$env:OLLAMA_CONTEXT_LENGTH } else { 32768 }) } } | ConvertTo-Json -Depth 4
+        try {
+            Invoke-RestMethod "$ollamaUrl/api/generate" -Method Post -Body $body -ContentType "application/json" -TimeoutSec 180 | Out-Null
+            Write-Host "  聊天模型已載入（閒置 $keep 後自動卸載）"
+        } catch {
+            Write-Host "  聊天模型載入失敗，第一則訊息時會再試：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+}
 
 # 4. Tool server, detached so it survives this window and the Claude session
 Write-Host "[4/5] 工具伺服器（concept_api）"

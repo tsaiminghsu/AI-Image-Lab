@@ -145,3 +145,15 @@ def test_the_animated_thinking_bubble_is_never_sent_to_the_model():
         {"role": "assistant", "content": "好的"},
     ]
     assert [m["content"] for m in pc.clean_history(history)] == ["你好", "好的"]
+
+
+def test_the_assistant_is_told_to_give_the_block_instead_of_asking_about_details():
+    """Told to ask when something was unclear, all three Qwen builds asked back even after 直接給我提示詞 (live, 2026-11-01)."""
+    assert "choose the missing details" in pc.SYSTEM
+    assert "do not ask about them" in " ".join(pc.SYSTEM.split())
+    assert "only when you cannot tell what the picture is about" in pc.SYSTEM
+
+
+def test_a_plain_question_gets_no_block():
+    """Told only to give the block at once, the assistant added an unasked prompt to 逆光是什麼意思？ (live, 2026-11-01)."""
+    assert "no suggested prompt" in " ".join(pc.SYSTEM.split())

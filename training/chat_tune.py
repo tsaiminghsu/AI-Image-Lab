@@ -45,6 +45,11 @@ def parse_tune(text):
         return None, ["自動調整的區塊不是正確的 JSON，沒有提議"]
     if not isinstance(raw, dict):
         return None, ["自動調整的區塊要是一個 JSON 物件，沒有提議"]
+    return validate(raw)
+
+
+def validate(raw):
+    """(plan or None, notes) for a {goal, framing, rounds, per_round} dict, the same for a tune block and the agent."""
     goal = raw.get("goal")
     if not isinstance(goal, str) or not goal.strip():
         return None, ["自動調整的區塊缺少「想要的畫面」（goal），沒有提議"]

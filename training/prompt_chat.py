@@ -22,6 +22,7 @@ import h3_idea
 
 MAX_HISTORY_MESSAGES = 12
 MAX_MESSAGE_CHARS = 1500
+IMAGE_HISTORY_MESSAGES = 4  # a picture takes about 1300 of the 4096 tokens, so a turn with one carries less history
 BLOCK_KINDS = ("prompt", "motion")
 THINKING_MARK = "💭"  # the animated "Qwen is thinking" bubble the GUI shows while waiting; never sent to the model
 BLOCKED_MARK = "⛔"  # a chat bubble that starts with this is a notice from the tool, never sent back to the model
@@ -34,19 +35,24 @@ BLOCK_FORMAT = (  # only used when SYSTEM does not already describe the blocks t
 )
 SETTINGS_BLOCK = re.compile(r"```settings[ \t]*\r?\n.*?```", re.S)  # what the model once wrote is not worth repeating to it
 TUNE_BLOCK = re.compile(r"```tune(?:-ran)?[ \t]*\r?\n.*?```", re.S)  # same for a proposed auto-tune plan (chat_tune)
+ATTACH_MARK = "🖼️（附圖）"  # the GUI puts this in front of a user bubble that carried a picture; never sent to the model
 TUNE_NOTE = "\n\n🔁"  # under a reply the GUI adds "🔁 Qwen 想跑自動調整…": a notice of the tool, not the model's words
+AGENT_NOTE = "\n\n🤖"  # under an agent's answer the GUI lists its steps: a notice of the tool, not the model's words
 
 SYSTEM = (
     "You are the prompt assistant inside a local tool that makes pictures and short videos of fictional adult "
-    "characters. Talk with the user in Traditional Chinese. Help them make an idea precise: ask one or two short "
-    "questions when something important is unclear (who, what they do, where, the light, the framing, the mood), "
-    "and suggest concrete improvements. Rules: every person is an adult, early twenties or older, never a child or "
+    "characters. Talk with the user in Traditional Chinese. Help them make an idea precise and suggest concrete "
+    "improvements. When the user asks for a prompt or a description, or says who or what is in the picture, give the "
+    "block in this same reply and choose the missing details (light, mood, clothes, framing) yourself; do not ask about "
+    "them. Ask one or two short questions only when you cannot tell what the picture is about at all. Rules: every person "
+    "is an adult, early twenties or older, never a child or "
     "a teenager and no school uniforms; no nudity or sexual content; no real people. When the idea is clear, give the "
     "final wording in ONE fenced block. For a picture: a block that starts with ```prompt and holds one to three "
     "Chinese sentences (who, what they do, where, light, framing; no English tags, the tool translates it). For a "
     "video: a block that starts with ```motion and holds a short Chinese description of what moves, the person's "
     "gesture and look before and after a spoken line, with the camera holding steady. Keep everything outside the "
-    "block under 120 words, and only write a block when the user wants one or the idea is ready."
+    "block under 120 words. Write a block only when the user wants a prompt or a description; a question about a word, a "
+    "technique or a setting is answered in plain text with no block and no suggested prompt."
 )
 
 
@@ -81,8 +87,10 @@ def clean_history(history):
             if out and out[-1]["role"] == "user":
                 out.pop()
             continue
+        if role == "user" and text.startswith(ATTACH_MARK):
+            text = text[len(ATTACH_MARK) :].strip()  # the picture is only sent with its own turn, not repeated from history
         if role == "assistant":
-            text = text.split(SETTINGS_NOTE, 1)[0].split(TUNE_NOTE, 1)[0]  # the tool's notes ...
+            text = text.split(SETTINGS_NOTE, 1)[0].split(TUNE_NOTE, 1)[0].split(AGENT_NOTE, 1)[0]  # the tool's notes ...
             text = TUNE_BLOCK.sub("", SETTINGS_BLOCK.sub("", text)).strip()  # ... and old blocks
         if role in ("user", "assistant") and text:
             out.append({"role": role, "content": text[:MAX_MESSAGE_CHARS]})
@@ -101,18 +109,21 @@ def chat(
     history,
     message,
     *,
-    model=h3_idea.DEFAULT_MODEL,
+    model=None,
     url=None,
     post=requests.post,
     get=requests.get,
     starter=h3_idea.start_own_ollama,
     system_extra="",
     format_text=None,
+    images=None,
 ):
     """The assistant's reply to `message` after `history` (a list of {role, content}). Raises ChatError for an empty
     or when Ollama or the model cannot be reached; ChatBlocked (a ChatError) when the content gate stopped the message or the reply.
     system_extra is appended to the system prompt (the GUI uses it to tell the model which settings it may change).
-    format_text replaces BLOCK_FORMAT (the director desk's chat has its own blocks)."""
+    format_text replaces BLOCK_FORMAT (the director desk's chat has its own blocks). images are base64 JPEGs for THIS
+    message only (chat_images makes them): the history never carries a picture, so a later turn does not see it."""
+    model = model or h3_idea.current_model()
     message = (message or "").strip()
     if not message:
         raise ChatError("請先輸入要問的內容")
@@ -145,8 +156,8 @@ def chat(
             "options": {"temperature": 0.6, "num_ctx": 4096},
             "messages": [
                 {"role": "system", "content": "\n\n".join(p for p in (SYSTEM, fmt, system_extra) if p)},
-                *clean_history(history),
-                {"role": "user", "content": message},
+                *(clean_history(history)[-IMAGE_HISTORY_MESSAGES:] if images else clean_history(history)),
+                {"role": "user", "content": message, **({"images": list(images)} if images else {})},
             ],
         }
         try:

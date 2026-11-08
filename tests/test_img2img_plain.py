@@ -77,3 +77,38 @@ def test_inpaint_reshape_blanks_the_painted_pixels_and_samples_from_scratch():
         for value in node["inputs"].values():
             if isinstance(value, list):
                 assert value[0] in wf
+
+
+def test_fooocus_inpaint_graph_uses_the_patch_and_its_own_latent_and_conditioning():
+    wf = client.build_inpaint_workflow("p", "n", 1, "i", "m", 0.7, 12, "o", fooocus=True)
+    assert "21" not in wf and "32" not in wf  # the conditioning node encodes the picture itself
+    assert wf["40"]["inputs"] == {"head": "fooocus_inpaint_head.pth", "patch": "inpaint_v26.fooocus.patch"}
+    assert wf["41"]["inputs"]["mask"] == ["31", 0] and wf["41"]["inputs"]["pixels"] == ["20", 0]
+    sampler = wf["3"]["inputs"]
+    assert sampler["model"] == ["42", 0] and sampler["positive"] == ["41", 0] and sampler["negative"] == ["41", 1]
+    assert sampler["latent_image"] == ["41", 3] and sampler["denoise"] == 0.7
+    assert wf["9"]["inputs"]["images"] == ["33", 0]  # still pasted onto the untouched original
+    assert (
+        client.build_inpaint_workflow("p", "n", 1, "i", "m", 0.5, 12, "o", fooocus=True, reshape=True)["3"]["inputs"][
+            "denoise"
+        ]
+        == 1.0
+    )
+    for node in wf.values():
+        for value in node["inputs"].values():
+            if isinstance(value, list):
+                assert value[0] in wf
+
+
+def test_fooocus_off_leaves_the_default_graph_alone():
+    wf = client.build_inpaint_workflow("p", "n", 1, "i", "m", 0.7, 12, "o")
+    assert not any(n["class_type"].startswith("INPAINT_") for n in wf.values())
+    assert wf["3"]["inputs"]["model"] == ["13", 0] and wf["3"]["inputs"]["latent_image"] == ["32", 0]
+
+
+def test_fooocus_inpaint_says_what_is_missing_before_any_work(tmp_path, monkeypatch):
+    img = tmp_path / "a.png"
+    img.write_bytes(b"x")
+    monkeypatch.setattr(client, "fooocus_inpaint_missing", lambda: ["missing-file"])
+    with pytest.raises(gc.UsageError, match="Fooocus 修補還缺"):
+        gc.gen_inpaint("p", "", "safe", None, str(img), str(img), str(tmp_path), 1, "s", fooocus=True)

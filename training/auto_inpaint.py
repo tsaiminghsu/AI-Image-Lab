@@ -116,15 +116,25 @@ def _small_jpeg(path):
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def ask_qwen(image_path, *, model=h3_idea.DEFAULT_MODEL, url=None, post=requests.post, get=requests.get,
-             starter=h3_idea.start_own_ollama, encode=_small_jpeg):
+def ask_qwen(
+    image_path,
+    *,
+    model=None,
+    url=None,
+    post=requests.post,
+    get=requests.get,
+    starter=h3_idea.start_own_ollama,
+    encode=_small_jpeg,
+):
     """The regions Qwen found in the picture (see parse_regions). Raises AutoInpaintError when the model cannot see
     pictures. temperature 0 and a fixed seed: the same picture gives the same boxes on a rerun."""
+    model = model or h3_idea.current_model()
 
     def call(base):
         if not has_vision(model, base=base, post=post):
             raise AutoInpaintError(
-                f"模型 {model} 沒有視覺能力，看不了圖。換一個支援圖片的 Ollama 模型（例如 qwen3-vl 系列，要先自己 ollama pull）")
+                f"模型 {model} 沒有視覺能力，看不了圖。換一個支援圖片的 Ollama 模型（例如 qwen3-vl 系列，要先自己 ollama pull）"
+            )
         body = {
             "model": model,
             "stream": False,
@@ -134,8 +144,11 @@ def ask_qwen(image_path, *, model=h3_idea.DEFAULT_MODEL, url=None, post=requests
             "options": {"temperature": 0, "seed": 0, "num_ctx": VISION_NUM_CTX},
             "messages": [
                 {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": "List the wrongly drawn body parts in this picture.",
-                 "images": [encode(image_path)]},
+                {
+                    "role": "user",
+                    "content": "List the wrongly drawn body parts in this picture.",
+                    "images": [encode(image_path)],
+                },
             ],
         }
         r = post(f"{base}/api/chat", json=body, timeout=600)
@@ -151,16 +164,23 @@ def pixel_box(box, size, pad=PAD):
     width, height = size
     x1, y1, x2, y2 = box
     dx, dy = (x2 - x1) * pad, (y2 - y1) * pad
-    return (max(0, round((x1 - dx) * width)), max(0, round((y1 - dy) * height)),
-            min(width, round((x2 + dx) * width)), min(height, round((y2 + dy) * height)))
+    return (
+        max(0, round((x1 - dx) * width)),
+        max(0, round((y1 - dy) * height)),
+        min(width, round((x2 + dx) * width)),
+        min(height, round((y2 + dy) * height)),
+    )
 
 
 def write_mask(path, size, box):
-    """A white box on black, RGB, in the form gen_inpaint reads."""
+    """A white rounded box on black, RGB, in the form gen_inpaint reads. Rounded: square corners of a hand's box
+    reach into clothes and background, and the repaint there shows as a visible patch."""
     from PIL import Image, ImageDraw
 
     mask = Image.new("L", size, 0)
-    ImageDraw.Draw(mask).rectangle(pixel_box(box, size), fill=255)
+    left, top, right, bottom = pixel_box(box, size)
+    radius = round(min(right - left, bottom - top) * 0.3)
+    ImageDraw.Draw(mask).rounded_rectangle((left, top, right, bottom), radius=radius, fill=255)
     mask.convert("RGB").save(path)
     return path
 
@@ -178,8 +198,21 @@ def _write_manifest(run_dir, meta, regions, records):
     os.replace(tmp, os.path.join(run_dir, "manifest.json"))
 
 
-def run(image_path, variants, seed, *, propose, repaint, guard, start_temp_c, should_stop, run_dir, meta=None,
-        log=print, image_size=None):
+def run(
+    image_path,
+    variants,
+    seed,
+    *,
+    propose,
+    repaint,
+    guard,
+    start_temp_c,
+    should_stop,
+    run_dir,
+    meta=None,
+    log=print,
+    image_size=None,
+):
     """Yield one record per finished variant: {"variant", "seed", "path", "error", "seconds"}.
 
     propose(image_path) -> regions (parse_regions' form; may raise). repaint(image_path, mask_path, fix, seed, stem)

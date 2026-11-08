@@ -42,6 +42,7 @@ import comfyui_client as client
 import concept_colab as cc
 import concept_cut
 import concept_stills as cs
+import frame_check
 import generate_character as gc
 import gpu_guard
 import resource_policy as rp
@@ -546,8 +547,10 @@ def video_manifest(story, scene_numbers, batch_id):
     return {"batch_id": batch_id, "jobs": jobs}
 
 
-def video_problems(story, scene_numbers):
-    """Why these scenes cannot go to H3 yet, as a list of messages (empty = ready)."""
+def video_problems(story, scene_numbers, warnings=None):
+    """Why these scenes cannot go to H3 yet, as a list of messages (empty = ready). Once the files are in order the
+    masters are looked at too (frame_check, CPU, no CU): a blurry or too-dark master is a problem; softer findings
+    are appended to `warnings` when a list is passed."""
     problems = []
     for n in scene_numbers:
         review = cs.load_review(story, n)
@@ -555,6 +558,23 @@ def video_problems(story, scene_numbers):
             problems.append(f"Scene {n} 還沒有核准的 master（目前 {review['status']}）")
         if "video" not in story.scene(n):
             problems.append(f"Scene {n} 還沒有影片描述（先用 set_video_prompt）")
+    if not problems:
+        problems.extend(frame_problems(story, scene_numbers, warnings))
+    return problems
+
+
+def frame_problems(story, scene_numbers, warnings=None):
+    """frame_check over the scenes' masters as one set. Only per-picture failures block here: a story's scenes may
+    show other people or nobody, so a master that does not look like the rest is a warning, not a stop."""
+    paths = [os.path.join(story.scene_dir(n), "master.png") for n in scene_numbers]
+    report = frame_check.check_set(paths, identity_fail=False)
+    problems = []
+    for n, image in zip(scene_numbers, report["images"], strict=True):
+        if warnings is not None:
+            warnings.extend(f"Scene {n}：{x['text']}" for x in image["issues"] if x["level"] == "warn")
+        if image["verdict"] == "fail":
+            bad = "；".join(x["text"] for x in image["issues"] if x["level"] == "fail")
+            problems.append(f"Scene {n} 的 master 沒過生影片前檢查：{bad}")
     return problems
 
 
@@ -1096,11 +1116,14 @@ def make_videos(story: int, body: VideosBody):
         _scene(st, n)
     if not wanted:
         raise HTTPException(status_code=409, detail="這個故事還沒有任何核准的 Scene，H3 只接受核准的 master")
-    problems = video_problems(st, wanted)
+    frame_warnings = []
+    problems = video_problems(st, wanted, frame_warnings)
     if problems:
         raise HTTPException(status_code=409, detail="；".join(problems))
     estimate = dict(video_estimate(st, wanted), note="預估值，實際可能差到正負三成；每個 session 最多 4 支",
                     user_actions=["Docker Desktop 要開著", "每個 session 要在瀏覽器按一次 Google Drive 同意"])
+    if frame_warnings:
+        estimate["frame_check_warnings"] = frame_warnings
     small = first_frame_warnings(st, wanted)
     if small:
         estimate["first_frame_warnings"] = [w["message"] for w in small]

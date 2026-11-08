@@ -21,6 +21,7 @@ import uuid
 
 import requests
 
+import ai_label
 import workflow_contracts
 
 # Overridable so the exact same client code runs unchanged inside a RunPod
@@ -837,28 +838,45 @@ def server_port() -> int:
     return urlparse(COMFYUI_URL).port or 8188
 
 
-def start_server(startup_timeout: float = 120, extra_args=None) -> subprocess.Popen:
-    """Launch the ComfyUI server as a background process and block until it
-    responds. Assumes this repo's local layout (COMFYUI_DIR) - not used by
-    the cloud worker, which manages its own already-running ComfyUI process
-    via COMFYUI_URL instead. extra_args are appended to ComfyUI's command line: batch callers pass
+def launch_server(extra_args=None) -> subprocess.Popen:
+    """Start the ComfyUI server as a background process and return at once (see wait_until_up). Assumes this
+    repo's local layout (COMFYUI_DIR) - not used by the cloud worker, which manages its own already-running ComfyUI
+    process via COMFYUI_URL instead. extra_args are appended to ComfyUI's command line: batch callers pass
     --disable-smart-memory, without which a long Z-Image batch can stall in the VAE decode on this card."""
     import gpu_topology  # local launch only: the RunPod worker and the Colab scripts never start a ComfyUI from here
 
     python_exe = os.path.join(COMFYUI_DIR, ".venv", "Scripts", "python.exe")
-    process = subprocess.Popen(
+    return subprocess.Popen(
         [python_exe, "main.py", "--listen", "127.0.0.1", "--port", str(server_port()), *(extra_args or [])],
         cwd=COMFYUI_DIR,
         env={**os.environ, **gpu_topology.image_env()},  # with two cards ComfyUI only sees the picture card
     )
-    deadline = time.time() + startup_timeout
+
+
+def wait_until_up(process: subprocess.Popen, startup_timeout: float = 120, on_wait=None) -> None:
+    """Block until the server answers. Raises RuntimeError when `process` exits first and TimeoutError after
+    startup_timeout; on a timeout the process is left running, so a caller can keep waiting for it.
+    on_wait(seconds_waited) is called about every 15 s so a caller can show that it is still starting."""
+    started = time.time()
+    deadline = started + startup_timeout
+    next_note = started + 15
     while time.time() < deadline:
         if is_server_running():
-            return process
+            return
         if process.poll() is not None:
             raise RuntimeError(f"ComfyUI process exited early (code {process.returncode})")
+        if on_wait is not None and time.time() >= next_note:
+            on_wait(int(time.time() - started))
+            next_note += 15
         time.sleep(1)
     raise TimeoutError(f"ComfyUI server didn't come up within {startup_timeout}s")
+
+
+def start_server(startup_timeout: float = 120, extra_args=None) -> subprocess.Popen:
+    """launch_server, then block until it responds."""
+    process = launch_server(extra_args)
+    wait_until_up(process, startup_timeout)
+    return process
 
 
 def log_gpu_memory(stage: str):
@@ -1022,9 +1040,24 @@ def build_img2img_plain_workflow(
     return wf
 
 
+FOOCUS_INPAINT_FILES = ("fooocus_inpaint_head.pth", "inpaint_v26.fooocus.patch")  # (head, patch) in models/inpaint
+
+
+def fooocus_inpaint_missing() -> list:
+    """What ComfyUI cannot find for the Fooocus inpaint option: the node pack and the two model files. [] = ready."""
+    missing = []
+    if not has_node("INPAINT_ApplyFooocusInpaint"):
+        missing.append("ComfyUI-Inpaint-Nodes（custom_nodes\\comfyui-inpaint-nodes，裝好要重啟 ComfyUI）")
+    for name in FOOCUS_INPAINT_FILES:
+        if not os.path.isfile(os.path.join(COMFYUI_DIR, "models", "inpaint", name)):
+            missing.append(f"models\\inpaint\\{name}")
+    return missing
+
+
 def build_inpaint_workflow(
     prompt, negative_prompt, seed, image_filename, mask_filename, denoise, grow, filename_prefix,
     steps=STEPS, cfg=CFG, checkpoint=CHECKPOINT, lora_strength=None, feather=0, soften=0, reshape=False,
+    fooocus=False,
 ):
     """Redraw only the white area of mask_filename (hand-painted, white = repaint). Built on the plain img2img
     graph: the latent gets the mask as a noise mask, and the result is composited back onto the ORIGINAL pixels
@@ -1035,19 +1068,38 @@ def build_inpaint_workflow(
 
     reshape=True lets the part change SHAPE or SIZE: the painted pixels are blanked before encoding
     (VAEEncodeForInpaint) and sampled from scratch (denoise 1.0), so the old outline no longer anchors the new one.
-    The new shape can only appear inside the painted area, so the mask has to cover where it will grow."""
+    The new shape can only appear inside the painted area, so the mask has to cover where it will grow.
+
+    fooocus=True samples with the Fooocus inpaint patch (ComfyUI-Inpaint-Nodes; files in models/inpaint, see
+    FOOCUS_INPAINT_FILES): a patch trained to make the repainted area follow the light, skin tone and texture of
+    what surrounds it, which a plain checkpoint does not do. It replaces the latent noise mask / VAEEncodeForInpaint
+    step (the conditioning node encodes the picture itself); reshape then only forces denoise 1.0."""
     wf = build_img2img_plain_workflow(prompt, negative_prompt, seed, image_filename, denoise, filename_prefix,
                                       steps=steps, cfg=cfg, checkpoint=checkpoint, lora_strength=lora_strength)
     wf["30"] = {"class_type": "LoadImageMask", "inputs": {"image": mask_filename, "channel": "red"}}
     wf["31"] = {"class_type": "GrowMask", "inputs": {"mask": ["30", 0], "expand": int(grow), "tapered_corners": True}}
-    if reshape:
+    if fooocus:
+        del wf["21"]
+        head, patch = FOOCUS_INPAINT_FILES
+        wf["40"] = {"class_type": "INPAINT_LoadFooocusInpaint", "inputs": {"head": head, "patch": patch}}
+        wf["41"] = {"class_type": "INPAINT_VAEEncodeInpaintConditioning",
+                    "inputs": {"positive": ["6", 0], "negative": ["7", 0], "vae": ["4", 2], "pixels": ["20", 0],
+                               "mask": ["31", 0]}}
+        wf["42"] = {"class_type": "INPAINT_ApplyFooocusInpaint",
+                    "inputs": {"model": ["13", 0], "patch": ["40", 0], "latent": ["41", 2]}}
+        wf["3"]["inputs"].update({"model": ["42", 0], "positive": ["41", 0], "negative": ["41", 1],
+                                  "latent_image": ["41", 3]})
+        if reshape:
+            wf["3"]["inputs"]["denoise"] = 1.0
+    elif reshape:
         del wf["21"]
         wf["32"] = {"class_type": "VAEEncodeForInpaint",
                     "inputs": {"pixels": ["20", 0], "vae": ["4", 2], "mask": ["31", 0], "grow_mask_by": 6}}
         wf["3"]["inputs"]["denoise"] = 1.0
     else:
         wf["32"] = {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["21", 0], "mask": ["31", 0]}}
-    wf["3"]["inputs"]["latent_image"] = ["32", 0]
+    if not fooocus:
+        wf["3"]["inputs"]["latent_image"] = ["32", 0]
     paste_mask, paste_source = ["31", 0], ["8", 0]
     if int(feather) > 0:
         wf["34"] = {"class_type": "MaskToImage", "inputs": {"mask": ["31", 0]}}
@@ -1580,15 +1632,23 @@ def submit_txt2img_generation_zimage(
     height: int = ZIMAGE_HEIGHT,
     steps: int = ZIMAGE_STEPS,
     cfg: float = ZIMAGE_CFG,
+    lora: str | None = None,
+    lora_strength: float = 1.0,
 ) -> str:
     """Plain txt2img with Z-Image Turbo (see ZIMAGE_MODELS). cfg is floored at ZIMAGE_MIN_CFG so the
-    negative prompt - and with it the mandatory safety negatives - is never skipped."""
+    negative prompt - and with it the mandatory safety negatives - is never skipped. `lora` is the file
+    name of a Z-Image LoRA in ComfyUI/models/loras (model-only; the text encoder is not patched)."""
     missing = zimage_missing_files(model)
     if missing:
         raise RuntimeError(f"Z-Image model files not found by ComfyUI: {', '.join(missing)} - see README "
                            "'Z-Image Turbo' for the download commands")
+    if lora:
+        options = _loader_options("LoraLoaderModelOnly", "lora_name")
+        if options is not None and lora not in options:
+            raise RuntimeError(f"LoRA file not found by ComfyUI: {lora} (put it in ComfyUI/models/loras)")
     wf = build_zimage_txt2img_workflow(prompt, negative_prompt, seed, filename_prefix, ZIMAGE_MODELS[model],
-                                       width=width, height=height, steps=steps, cfg=cfg)
+                                       width=width, height=height, steps=steps, cfg=cfg,
+                                       lora=lora, lora_strength=lora_strength)
     return _submit_and_wait(wf, timeout_seconds=POLL_TIMEOUT_SECONDS_ZIMAGE)
 
 
@@ -1603,6 +1663,8 @@ def build_zimage_txt2img_workflow(
     steps: int = ZIMAGE_STEPS,
     cfg: float = ZIMAGE_CFG,
     batch_size: int = BATCH_SIZE,
+    lora: str | None = None,
+    lora_strength: float = 1.0,
 ) -> dict:
     """The filled Z-Image txt2img graph, with no I/O beyond reading the template. Split out of
     submit_txt2img_generation_zimage so the Colab skill (.claude/skills/z-image-colab), which posts to a
@@ -1626,6 +1688,14 @@ def build_zimage_txt2img_workflow(
     wf["3"]["inputs"]["sampler_name"] = ZIMAGE_SAMPLER
     wf["3"]["inputs"]["scheduler"] = ZIMAGE_SCHEDULER
     wf["9"]["inputs"]["filename_prefix"] = filename_prefix
+    # Optional model-only LoRA between the loader (10) and ModelSamplingAuraFlow (13). Off = the node does not exist
+    # (not a node at strength 0), so the graph is byte-identical to the template when no LoRA is asked for.
+    if lora and lora_strength:
+        wf["20"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {"model": ["10", 0], "lora_name": lora, "strength_model": float(lora_strength)},
+        }
+        wf["13"]["inputs"]["model"] = ["20", 0]
     return wf
 
 
@@ -2652,5 +2722,7 @@ def _download_output(image_info: dict) -> str:
     # write outside out_dir.
     out_path = os.path.join(out_dir, os.path.basename(image_info["filename"]))
     with open(out_path, "wb") as f:
-        f.write(r.content)
+        # Every ComfyUI result passes here, so this is the one place the machine-readable AI
+        # label is added (ai_label; a non-PNG such as a video is written unchanged).
+        f.write(ai_label.stamp_png_bytes(r.content))
     return out_path

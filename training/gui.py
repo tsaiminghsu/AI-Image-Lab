@@ -21,24 +21,31 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
 import gradio as gr
 import requests
 
+import agent_code
+import agent_tools
 import capability_catalog as catalog
 import browser_guard
 import caption_image
+import chat_images
 import chat_settings
 import chat_tune
 import desk_chat
+import error_log
 import face_enact
 import face_restore
 import face_swap
 import auto_inpaint
 import image_batch
+import model_picker
 import cloud_video
+import face_realism
 import colab_panel
 import comfyui_client as client
 import gallery_log
@@ -61,10 +68,12 @@ import studio_api
 import talking_head
 import prompt_rewrite
 import prompt_tune
+import qwen_agent as qa
 import translate_prompt
 
 _comfyui_process = None  # only set when this GUI auto-started ComfyUI itself
 _comfyui_start_lock = threading.Lock()  # see _ensure_comfyui
+COMFYUI_START_TIMEOUT = 300  # a cold start (torch, CUDA, custom nodes) took longer than the old 120 s
 
 
 def _show_usage_errors(fn):
@@ -96,7 +105,11 @@ def _show_usage_errors(fn):
             try:
                 yield from fn(*args, **kwargs)
             except errors as exc:
+                error_log.record(fn.__name__, exc, usage=True)
                 raise gr.Error(str(exc)) from exc
+            except Exception as exc:
+                error_log.record(fn.__name__, exc, usage=isinstance(exc, gr.Error))  # the Qwen agent reads these
+                raise
 
         return stream_wrapper
 
@@ -105,7 +118,11 @@ def _show_usage_errors(fn):
         try:
             return fn(*args, **kwargs)
         except errors as exc:
+            error_log.record(fn.__name__, exc, usage=True)
             raise gr.Error(str(exc)) from exc
+        except Exception as exc:
+            error_log.record(fn.__name__, exc, usage=isinstance(exc, gr.Error))
+            raise
 
     return wrapper
 
@@ -188,11 +205,22 @@ def _ensure_comfyui(announce=True):
     with _comfyui_start_lock:
         if client.is_server_running():
             return
-        if _comfyui_process is not None and _comfyui_process.poll() is None:
-            return  # already starting from a previous click
+        starting = _comfyui_process is not None and _comfyui_process.poll() is None
         if announce:   # False from the scheduler thread: there is no request to show a toast in
-            gr.Info("ComfyUI 尚未啟動，正在自動啟動（第一次可能要等幾秒）...")
-        _comfyui_process = client.start_server()
+            gr.Info("ComfyUI 還在啟動中，等它好再開始..." if starting
+                    else f"ComfyUI 尚未啟動，正在自動啟動（冷啟動最久約 {COMFYUI_START_TIMEOUT // 60} 分鐘）...")
+        if not starting:
+            # Recorded before the wait: a start that outlasts the timeout is still ours (the next click waits for
+            # it, atexit stops it) instead of an orphan that a second click would race for the port.
+            _comfyui_process = client.launch_server()
+        try:
+            client.wait_until_up(_comfyui_process, COMFYUI_START_TIMEOUT,
+                                 on_wait=lambda s: _console_line(f"ComfyUI 啟動中，已等 {s} 秒…"))
+        except TimeoutError as exc:
+            raise gc.UsageError(
+                f"ComfyUI 等了 {COMFYUI_START_TIMEOUT} 秒還沒回應；它還在背景啟動，等一下再按一次就會接著等") from exc
+        except RuntimeError as exc:
+            raise gc.UsageError(f"ComfyUI 啟動失敗（{exc}），看終端機的錯誤訊息") from exc
 
 
 @atexit.register
@@ -821,7 +849,7 @@ def _editor_to_image_and_mask(editor, out_dir):
 
 @_show_usage_errors
 def inpaint_region(editor, region_prompt, tier, negative_prompt, seed, denoise, grow, adaptive, reshape, feather, soften,
-                   checkpoint_choice, style_positive, style_negative, lora_strength, force_local,
+                   fooocus, checkpoint_choice, style_positive, style_negative, lora_strength, force_local,
                    progress=gr.Progress()):
     """Redraw only the painted part of a picture (a hand, an arm, a leg...); the rest is kept exactly."""
     if not (region_prompt or "").strip():
@@ -839,7 +867,7 @@ def inpaint_region(editor, region_prompt, tier, negative_prompt, seed, denoise, 
         return gc.gen_inpaint(
             region_prompt, negative_prompt, tier, None, image_path, mask_path, out_dir, int(seed), stem,
             denoise=float(denoise), grow=int(grow), feather=int(feather), soften=int(soften),
-            adaptive=bool(adaptive), reshape=bool(reshape), report=gr.Info,
+            adaptive=bool(adaptive), reshape=bool(reshape), fooocus=bool(fooocus), report=gr.Info,
             checkpoint=checkpoint, style_positive=style_positive,
             style_negative=style_negative, lora_strength=lora_strength or None)
 
@@ -849,7 +877,7 @@ AUTO_INPAINT_KEPT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abs
 
 
 @_show_usage_errors
-def auto_inpaint_run(image_path, variants, denoise, grow, tier, negative_prompt, seed, checkpoint_choice,
+def auto_inpaint_run(image_path, variants, denoise, grow, fooocus, tier, negative_prompt, seed, checkpoint_choice,
                      style_positive, style_negative, lora_strength, force_local, progress=gr.Progress()):
     """Qwen looks at the picture, names the wrongly drawn hands/arms/legs, and each one is repainted in `variants`
     versions (auto_inpaint.run). Streams (gallery items, picture paths, status, log); the person picks from the wall."""
@@ -880,7 +908,7 @@ def auto_inpaint_run(image_path, variants, denoise, grow, tier, negative_prompt,
                 _h3_local_choices._Heartbeat(log_ref[0], f"{stem} 重畫中"):
             return gc.gen_inpaint(
                 fix, negative, tier, None, src, mask, run_dir, part_seed, stem, denoise=float(denoise),
-                grow=int(grow), adaptive=True, report=log_ref[0], checkpoint=checkpoint,
+                grow=int(grow), adaptive=True, fooocus=bool(fooocus), report=log_ref[0], checkpoint=checkpoint,
                 style_positive=style_positive, style_negative=style_negative, lora_strength=lora_strength or None)
 
     def work(log):
@@ -916,36 +944,142 @@ def auto_inpaint_run(image_path, variants, denoise, grow, tier, negative_prompt,
 IMAGE_BATCH_HEADERS = ["檔名", "類型", "臉佔畫面高度", "狀態", "情境／原因", "各模型的 prompt"]
 
 
-def image_batch_roots():
-    """Where the folder list of 📂 looks: this project's outputs and the saved candidates, and the output folder the person
-    chose for the director desk (it may be on an external disk, so it is only read when the list is refreshed)."""
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return [os.path.join(repo, "outputs"), gc.REFERENCE_CANDIDATES_DIR, os.path.join(repo, "projects"), od.current()]
+def _clean_path(path):
+    return (path or "").strip().strip('"')
 
 
-def image_batch_refresh(current):
-    """Rescan the folders (a button and the opening of the section): the list keeps the selected folder when it is still there."""
-    choices = image_batch.find_folders(image_batch_roots())
-    keep = current if any(path == current for _, path in choices) else None
-    gr.Info(f"找到 {len(choices)} 個有圖片的資料夾")
-    return gr.update(choices=choices, value=keep)
+def _image_batch_preview_dir(folder):
+    """Where the picker's thumbnails go: under reference_candidates, one sub-folder per picked folder."""
+    import hashlib
+
+    key = hashlib.md5(os.path.abspath(folder).encode("utf-8")).hexdigest()[:10]
+    return os.path.join(os.path.dirname(__file__), "reference_candidates", "_ib_preview", key)
+
+
+def _image_batch_selection_text(selected, max_n):
+    n, max_n = len(selected or []), int(max_n or 0)
+    if n > max_n:
+        return f"已選 **{n}** 張，**超過上限 {max_n} 張**：取消幾張，或把「一次最多分析幾張」調大"
+    return f"已選 **{n}** 張（一次最多 {max_n} 張）｜點圖＝選取／取消（名字前有 ✔ 的會分析）"
+
+
+def _image_batch_wall(folder, files, selected):
+    chosen = set(selected or [])
+    wall = []
+    for name in files:
+        thumb = image_batch_thumbnail(os.path.join(folder, name), _image_batch_preview_dir(folder), box=(256, 342))
+        if thumb:
+            wall.append((thumb, ("✔ " if name in chosen else "") + name))
+    return wall
+
+
+def image_batch_load(path, max_n):
+    """The folder was set: list its pictures into the wall (only this one folder, sub-folders are not read) and select the
+    first `max_n`. Returns (info, wall, files, selected, selection text)."""
+    folder = _clean_path(path)
+    if not folder:
+        return "", [], [], [], ""
+    try:
+        files, cut = image_batch.pictures_in(folder)
+    except gc.UsageError as exc:
+        return f"⚠️ {exc}", [], [], [], ""
+    if not files:
+        return "這個資料夾直接放的沒有圖（不含子資料夾）：請選直接放圖的那一層", [], [], [], ""
+    selected = files[: int(max_n)]
+    info = f"✅ 這個資料夾直接放了 **{len(files)}** 張圖" + (f"（只列前 {image_batch.DISPLAY_CAP} 張）" if cut else "")
+    return (info, _image_batch_wall(folder, files, selected), files, selected,
+            _image_batch_selection_text(selected, max_n))  # fmt: skip
+
+
+def image_batch_toggle(path, files, selected, max_n, evt: gr.SelectData):
+    """A picture of the wall was clicked: select it, or take it back."""
+    folder = _clean_path(path)
+    selected = list(selected or [])
+    if 0 <= evt.index < len(files or []):
+        name = files[evt.index]
+        selected = [n for n in selected if n != name] if name in selected else selected + [name]
+    keep = set(selected)
+    selected = [n for n in (files or []) if n in keep]
+    return _image_batch_wall(folder, files or [], selected), selected, _image_batch_selection_text(selected, max_n)
+
+
+def image_batch_select(path, files, max_n, everything):
+    """Select the first `max_n` pictures (everything=True) or none."""
+    selected = list(files or [])[: int(max_n)] if everything else []
+    return _image_batch_wall(_clean_path(path), files or [], selected), selected, _image_batch_selection_text(selected, max_n)
+
+
+def image_batch_select_all(path, files, max_n):
+    return image_batch_select(path, files, max_n, True)
+
+
+def image_batch_select_none(path, files, max_n):
+    return image_batch_select(path, files, max_n, False)
+
+
+def image_batch_selection_text(selected, max_n):
+    return _image_batch_selection_text(selected, max_n)
+
+
+_PICK_FOLDER_SCRIPT = (
+    "import sys, tkinter\n"
+    "from tkinter import filedialog\n"
+    "r = tkinter.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
+    "p = filedialog.askdirectory(title='Pick the folder with the pictures', initialdir=sys.argv[1] or None, mustexist=True)\n"
+    "sys.stdout.write(p)\n"
+)
+
+
+def image_batch_pick(current, max_n):
+    """📁 button: the system's own folder dialog (this GUI only listens on 127.0.0.1, so the dialog opens on this PC).
+    Cancelling keeps what was there."""
+    start = _clean_path(current)
+    start = start if os.path.isdir(start) else ""
+    try:
+        done = subprocess.run([sys.executable, "-c", _PICK_FOLDER_SCRIPT, start], capture_output=True, text=True,
+                              encoding="utf-8", timeout=600)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise gr.Error(f"打不開選擇資料夾的視窗：{exc}；請直接把路徑貼到欄位裡") from exc
+    picked = os.path.normpath(done.stdout.strip()) if done.stdout.strip() else (current or "")
+    return (picked, *image_batch_load(picked, max_n))
+
+
+def image_batch_thumbnail(path, run_dir, box=(384, 512)):
+    """A 3:4-box thumbnail (scaled to fit, never cropped, so a face at the edge stays visible) under the run folder, or None
+    when the file cannot be read. The picture itself is only read, never changed or copied whole."""
+    try:
+        from PIL import Image
+
+        out = os.path.join(run_dir, "thumbs", os.path.basename(path) + ".jpg")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        if os.path.isfile(out) and os.path.getmtime(out) >= os.path.getmtime(path):
+            return out
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            im.thumbnail(box)
+            im.save(out, quality=85)
+        return out
+    except (OSError, ValueError):
+        return None
 
 
 @_show_usage_errors
-def image_batch_run(folder, other_folder, attested, write_prompts, allow_photoreal, progress=gr.Progress()):
+def image_batch_run(folder, selected, max_n, attested, write_prompts, allow_photoreal, progress=gr.Progress()):
     """📂 folder batch: every picture is sorted into a type (faces, no Qwen) and, when the local Qwen can see pictures,
     judged fit or not and described, then a prompt is written for each installed model (image_batch.run). Nothing is
     drawn and the folder is only read; the report goes to a run folder. Streams (table rows, status, log)."""
-    folder = (other_folder or "").strip().strip('"') or (folder or "").strip()
+    folder = _clean_path(folder)
+    max_n = int(max_n or image_batch.MAX_IMAGES)
     if not folder:
-        raise gr.Error("先從清單選一個資料夾（按「🔄 重新掃描」更新清單）")
+        raise gr.Error("先選好資料夾：按「📁 選擇資料夾」，或把路徑貼到欄位裡")
     if not attested:
         raise gr.Error("要先勾選聲明：這些圖是你自己生成的虛構成人角色，不是真人照片、截圖或露骨內容")
-    image_batch.list_images(folder)  # refuses a missing folder / no pictures / too many before anything starts
+    # refuses a missing folder / nothing picked / more than the limit before anything starts
+    image_batch.list_images(folder, limit=max_n, only=list(selected or []))
     _BATCH_STOP.clear()
     run_dir = image_batch.new_run_dir(os.path.join(os.path.dirname(__file__), "reference_candidates"))
     models = image_batch.available_models()
-    rows, records = [], []
+    rows, records, thumbs = [], [], []
 
     def work(log):
         describe = None
@@ -959,23 +1093,27 @@ def image_batch_run(folder, other_folder, attested, write_prompts, allow_photore
         for rec in image_batch.run(
                 folder, attested=True, detect=image_batch.detect_faces, describe=describe, rewrite=prompt_rewrite.rewrite,
                 models=models, run_dir=run_dir, should_stop=_BATCH_STOP.is_set, log=log,
-                allow_photoreal=bool(allow_photoreal)):
+                allow_photoreal=bool(allow_photoreal), only=list(selected or []), limit=max_n):
             records.append(rec)
             ratio = "" if rec["face_ratio"] is None else f"{rec['face_ratio']:.0%}"
             prompts = "\n".join(f"{m}: {d['prompt']}" for m, d in rec["prompts"].items())
             rows.append([rec["file"], rec["type_label"], ratio, rec["status"], rec["scene"] or rec["reason"], prompts])
+            thumb = image_batch_thumbnail(os.path.join(folder, rec["file"]), run_dir)
+            if thumb:
+                thumbs.append((thumb, f"{rec['file']}｜{rec['type_label']}｜{rec['status']}"))
 
     def status(note):
         counts = {s: sum(r["status"] == s for r in records) for s in ("ok", "typed", "skipped", "error")}
         return (f"已處理 {len(records)} 張{note}｜寫好 prompt {counts['ok']}｜只分類 {counts['typed']}｜"
                 f"跳過 {counts['skipped']}｜失敗 {counts['error']}")
 
-    yield [], "準備中…", ""
+    yield [], "準備中…", "", []
     for kind_, value in _live(work):
         if kind_ == "log":
-            yield [list(r) for r in rows], status("（進行中…）"), value
+            yield [list(r) for r in rows], status("（進行中…）"), value, list(thumbs)
         else:
-            yield [list(r) for r in rows], status("（完成）") + f"\n\n報告：`{os.path.join(run_dir, 'report.json')}`", value[1]
+            yield ([list(r) for r in rows], status("（完成）") + f"\n\n報告：`{os.path.join(run_dir, 'report.json')}`",
+                   value[1], list(thumbs))
 
 
 def auto_inpaint_toggle(paths, kept, evt: gr.SelectData):
@@ -997,6 +1135,58 @@ def auto_inpaint_save(kept):
     for i, path in enumerate(kept, 1):
         shutil.copy2(path, os.path.join(AUTO_INPAINT_KEPT_DIR, f"{stamp}_{i:02d}_{os.path.basename(path)}"))
     return f"已存 {len(kept)} 張到 `{AUTO_INPAINT_KEPT_DIR}`"
+
+
+def _detect_faces(path):
+    import face_similarity as fs
+
+    return [{"bbox": tuple(f.bbox)} for f in fs._get_app().get(fs._read_image_bgr(path)) if f.det_score >= 0.5]
+
+
+def _face_similarity(path_a, path_b):
+    import face_similarity as fs
+
+    a, b = fs._best_face(fs._read_image_bgr(path_a)), fs._best_face(fs._read_image_bgr(path_b))
+    if a is None or b is None:
+        return None
+    return float((a.normed_embedding * b.normed_embedding).sum())
+
+
+@_show_usage_errors
+def face_realism_run(image_path, strength, tier, negative_prompt, seed, style_positive, style_negative, force_local,
+                     progress=gr.Progress()):
+    """Re-render each face of the picture with Z-Image Turbo at a low denoise so over-smooth skin gets real texture;
+    the rest of the picture is untouched (face_realism.run). Returns (picture, summary)."""
+    if not image_path:
+        raise gr.Error("先放一張臉太光滑的圖")
+    missing = client.zimage_missing_files("z_image_turbo")
+    if missing:
+        raise gr.Error(f"找不到 Z-Image 模型檔：{', '.join(missing)}——下載指令見 README「Z-Image Turbo（選用安裝）」")
+    _route(rp.image_kind("z_image_turbo", False), force_local, progress=progress, interactive=True)
+    _ensure_comfyui()
+    out_dir = os.path.join(os.path.dirname(__file__), "reference_candidates")
+    work_dir = os.path.join(out_dir, f"face_realism_{time.strftime('%Y%m%d_%H%M%S')}")
+    positive, negative = face_realism.prompts(tier, _picker_extra_in_english(negative_prompt), style_positive,
+                                              style_negative)
+    seed = int(seed)
+
+    def _refine(crop_path, stem, denoise):
+        raw = client.submit_img2img_refine_zimage(crop_path, positive, negative, seed, stem, denoise=denoise)
+        target = os.path.join(work_dir, f"{stem}.png")
+        shutil.move(raw, target)
+        return target
+
+    out_path = os.path.join(out_dir, f"gui_face_realism_seed{seed}_{int(time.time())}.png")
+    with client.progress_reporter(_step_reporter(progress)):
+        result = face_realism.run(image_path, out_path, work_dir, strength, detect=_detect_faces, refine=_refine,
+                                  similarity=_face_similarity, log=gr.Info)
+    lines = []
+    for i, face in enumerate(result["faces"], 1):
+        if face["applied"]:
+            lines.append(f"臉 {i}：已修正（denoise {face['denoise']}，像原本的臉 {face['similarity']}）")
+        else:
+            lines.append(f"臉 {i}：{face['note'] or '沒有處理'}")
+    return out_path, "\n\n".join(lines) + f"\n\n每個階段的圖在 `{work_dir}`"
 
 
 def _free_comfyui_models():
@@ -1906,14 +2096,18 @@ def _chat_setting_updates(values):
     return out
 
 
-def _chat_yield(history, message="", updates=None, prev=None):
-    return (history, message, *(updates or _NO_SETTINGS), gr.update() if prev is None else prev)
+EMPTY_CHAT_BOX = {"text": "", "files": []}  # what the chat box (text + a picture) holds after a send
+
+
+def _chat_yield(history, message=EMPTY_CHAT_BOX, updates=None, prev=None, prompt=None, wall=None):
+    return (history, message, *(updates or _NO_SETTINGS), gr.update() if prev is None else prev,
+            gr.update() if prompt is None else prompt, gr.update() if wall is None else wall)
 
 
 def _chat_card_guard():
     if CHAT_QUEUE == "llm" and not gpu_topology.effective_split() and rp.local_jobs_running():
-        # the Qwen card was taken by something else, so Qwen would share the picture card with a running job
-        raise gr.Error("Qwen 的專用顯卡現在被別的程式佔用，聊天要和圖片共用同一張卡：請等生圖結束再聊")
+        # the Qwen card was taken by something else or the build needs the picture card, which a job is using
+        raise gr.Error("Qwen 現在要和圖片共用同一張卡：請等生圖結束再聊")
 
 
 def _chat_frames(shown, ask):
@@ -1947,6 +2141,7 @@ def _chat_frames(shown, ask):
         yield shown + [{"role": "assistant", "content": f"{prompt_chat.BLOCKED_MARK} {exc}"}]
         return None
     except Exception as exc:  # noqa: BLE001 - drop the animated bubble first, or it would stay frozen on screen
+        error_log.record("qwen_chat", exc, usage=isinstance(exc, (gc.UsageError, gr.Error)))
         yield shown
         raise gr.Error(str(exc) if isinstance(exc, gc.UsageError) else f"{type(exc).__name__}：{exc}") from exc
 
@@ -1962,27 +2157,53 @@ def _mapped(frames, wrap):
 
 
 def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution,
-                 skip_refine, per_prompt, use_qwen):
+                 skip_refine, per_prompt, use_qwen, photoreal, agent_on, agent_budget, agent_code_on, prompt, scene,
+                 character, anchor, custom_anchor, use_faceid, tier, negative_prompt, seed, ip_weight, pose_library,
+                 controlnet_strength, pony_checkpoint, force_local):
     """One turn of the in-page Qwen chat: show the user's message at once, then the reply. A model ComfyUI still holds
     from the last picture is released first so Qwen (about 6.7 GB) fits; it unloads itself after answering. Qwen is told
     the settings it may change and their current values; a ```settings block in its reply is validated
-    (chat_settings) and, with `auto_apply`, put straight into the controls (the old values are kept for undo)."""
+    (chat_settings) and, with `auto_apply`, put straight into the controls (the old values are kept for undo).
+    With `agent_on` the message is a task instead: _agent_turn works on it until it is done or a limit is reached."""
     current = _chat_current(denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution, skip_refine,
                             per_prompt, use_qwen)
     history = list(history or [])
-    text = (message or "").strip()
-    if not text:
+    typed, files = chat_images.split_message(message)
+    try:  # each file is told apart by its content: a picture goes to the vision check, a text file into the message
+        picture_paths, documents = chat_images.sort_files(files)
+    except prompt_chat.ChatError as exc:
+        raise gr.Error(str(exc)) from exc
+    if not typed and picture_paths:
+        typed = "請看這張圖，說明它的畫面。"
+    if not typed and documents:
+        typed = "請看這份檔案，說明它的內容。"
+    if not typed:
         raise gr.Error("請先輸入要問的內容")
+    text = chat_images.with_documents(typed, documents)  # what the model gets; the bubble shows only the file's name
     _chat_card_guard()
-    shown = history + [{"role": "user", "content": text}]
+    # the picture itself goes into the bubble (a file part before the text), so scrolling back shows what was attached;
+    # clean_history keeps only the text parts, so the model never gets it again from history
+    bubble_text = chr(10).join(t for t in (typed, chat_images.document_note(documents)) if t)
+    user_content = [{"path": p} for p in picture_paths] + [f"{prompt_chat.ATTACH_MARK} {bubble_text}"] if picture_paths else bubble_text
+    shown = history + [{"role": "user", "content": user_content}]
     yield _chat_yield(shown)
+
+    if agent_on:
+        page = dict(prompt=prompt or "", scene=scene, character=character, anchor=anchor, custom_anchor=custom_anchor,
+                    use_faceid=use_faceid, tier=tier, negative_prompt=negative_prompt, seed=int(seed),
+                    ip_weight=ip_weight, pose_library=pose_library, controlnet_strength=controlnet_strength,
+                    pony_checkpoint=pony_checkpoint, force_local=force_local, photoreal=bool(photoreal))
+        yield from _agent_turn(history, shown, text, picture_paths, page, current, agent_budget, bool(agent_code_on))
+        return
 
     extra = chat_settings.system_extra(current) if chat_settings.wants_settings(text) else ""
     if chat_tune.wants_tune(text):  # a run is only PROPOSED: the button under the reply is what starts it
         extra = "\n\n".join(p for p in (extra, chat_tune.system_extra()) if p)
 
     def ask():
-        return prompt_chat.chat(history, text, system_extra=extra)
+        # the picture is checked by the model first (chat_images) and only then sent, with this turn only
+        images = chat_images.prepare(picture_paths, allow_photoreal=bool(photoreal)) if picture_paths else None
+        return prompt_chat.chat(history, text, system_extra=extra, images=images)
 
     reply = yield from _mapped(_chat_frames(shown, ask), _chat_yield)
     if reply is None:  # the content gate stopped it: the reason is already in the chat
@@ -2051,12 +2272,13 @@ def pz_chat_apply(history, denoise, pony_steps, pony_cfg, zimage_steps, zimage_c
 
 
 def pz_chat_restore(prev):
-    """Put the settings back to what they were before the last time Qwen's suggestion was applied."""
+    """Put the settings back to what they were before the last time Qwen's suggestion was applied (and the prompt box,
+    when an agent task changed it)."""
     if not prev:
         gr.Warning("沒有可以還原的設定（還沒套用過 Qwen 的建議）")
-        return (*_NO_SETTINGS, gr.update())
+        return (*_NO_SETTINGS, gr.update(), gr.update())
     gr.Info("已還原到套用 Qwen 建議之前的設定")
-    return (*_chat_setting_updates(prev), None)
+    return (*_chat_setting_updates(prev), None, prev["_prompt"] if "_prompt" in prev else gr.update())
 
 
 def _chat_block(history, kind, where):
@@ -2084,6 +2306,499 @@ def persona_chat_add(history, lines_text):
 
 def pz_chat_use_motion(history):
     return _chat_block(history, "motion", "影片區的「中文情境」")
+
+
+# --- 🤖 the Qwen agent: a task instead of a question (training/qwen_agent.py, agent_tools.py, agent_code.py) ------------
+
+
+_AGENT_STOP = threading.Event()
+_AGENT_PATCH = {"dir": None}  # the patch waiting for the person's「套用修補」
+AGENT_PREVIEW_MAX = 8  # pictures shown under an agent's answer (the wall beside the chat holds all of them)
+AGENT_ROOT = os.path.join(os.path.dirname(__file__), "..", "outputs", "agent")
+AGENT_WAIT_SECONDS = 1200  # how long a task waits for another picture job on the card before it gives up
+AGENT_FIX_TASK = "修最近的錯誤：先用 last_error 查原因，能用設定或重啟服務解決就解決，是程式的問題就修，修好之後回報。"
+AGENT_DIFF_SHOWN = 1500
+
+
+QWEN_BUILD_CHOICES = [("Q4（最快，RTX 2070 放得下，可以邊生圖邊聊）", "Q4_K_M"),
+                      ("Q6（要 16 GB 卡，和圖片輪流用）", "Q6_K"),
+                      ("Q8（要 16 GB 卡，和圖片輪流用，修難的程式錯誤較好）", "Q8_0")]  # fmt: skip
+
+
+def qwen_build_change(build):
+    """The build every Qwen call uses from now on. Not while a job runs: a bigger build could land on the card it is using."""
+    if rp.local_jobs_running():
+        gr.Warning("顯示卡上有工作在跑，等它結束再切換")
+        return gpu_topology.llm_build(), gpu_topology.describe(), _page_header()
+    gpu_topology.set_build(build)
+    return build, gpu_topology.describe(), _page_header()
+
+
+def _agent_sleep(seconds):
+    """time.sleep for the waits of a task, so the stop button does not have to outlast a cool-down."""
+    if _AGENT_STOP.is_set():
+        raise qa.ToolStop("已按停止")
+    time.sleep(seconds)
+
+
+class _AgentHost:
+    """What agent_tools does its work with: the 🧩 tab's values as they were when the task was sent. The tools run on the
+    task's worker thread; what the page should show goes through `emit` to _agent_turn, the only place that yields."""
+
+    def __init__(self, page, current, run_dir, emit, log):
+        self.page, self.current, self.run_dir, self.emit, self.log = page, dict(current), run_dir, emit, log
+        self.prompt_text = page["prompt"]
+        self.uploads, self.guarded, self.made = set(), False, 0
+
+    def settings(self):
+        return dict(self.current)
+
+    def prompt(self):
+        return self.prompt_text
+
+    def apply_settings(self, values):
+        self.current.update(values)
+        self.emit({"type": "page", "settings": values})
+
+    def set_prompt(self, text):
+        self.prompt_text = text
+        self.emit({"type": "page", "prompt": text})
+
+    def status(self):
+        snap = rp.probe()
+        lines = [f"ComfyUI: {'running' if snap.comfy_running else 'not running'}"
+                 + (f", {snap.comfy_queue} queued" if snap.comfy_queue else ""),
+                 f"Picture card: {snap.gpu_temp_c} C, VRAM {snap.vram_used_gb}/{snap.vram_total_gb} GB"
+                 + (", THROTTLING" if snap.gpu_throttling else ""),
+                 f"System RAM free: {snap.ram_available_gb} GB", f"Local jobs running: {rp.local_jobs_running()}",
+                 gpu_topology.describe()]  # fmt: skip
+        if not self.current["skip_refine"]:
+            missing = client.zimage_missing_files("z_image_turbo")
+            lines.append(f"Z-Image files missing: {', '.join(missing)}" if missing else "Z-Image files: all there")
+        return "\n".join(lines + snap.errors)
+
+    def _inputs(self):
+        p = self.page
+        try:
+            return _pony_zimage_inputs(p["character"], p["anchor"], p["custom_anchor"], p["pose_library"],
+                                       CHAT_RESOLUTIONS[self.current["resolution"]], p["use_faceid"])  # fmt: skip
+        except gr.Error as exc:
+            raise qa.ToolFailed(str(exc)) from exc
+
+    def facts(self):
+        """What model_picker.rank has to know about the page and the machine."""
+        _, anchor_path, pose_name, _, _ = self._inputs()
+        return {"needs_lock": bool(anchor_path or pose_name), "installed": image_batch.available_models()}
+
+    def note(self, text):
+        self.log(text)
+        self.emit({"type": "note", "text": text})
+
+    def stopped(self):
+        return _AGENT_STOP.is_set()
+
+    def qwen(self, fn, *args):
+        _free_comfyui_models()  # Qwen and a loaded picture model must not share the card
+        return fn(*args)
+
+    def measure(self, path):
+        return prompt_tune.measure(path, self._inputs()[1])
+
+    def draw(self, route, pair, brief, stem, draft, shift):
+        """One picture of a model_picker route: the page's character, tier, negatives and seed (moved on by `shift` when the
+        same seed stopped helping). A draft leaves out the hires pass, the face pass and the Z-Image repaint."""
+        p, c = self.page, self.current
+        trigger, anchor_path, pose_name, width, height = self._inputs()
+        if not width and not pose_name:
+            width, height = model_picker.canvas(brief)
+        hq = not draft or bool(pose_name)  # a skeleton only works on the HQ path
+        refine = route.refine and not draft and not c["skip_refine"]
+        kind = rp.image_kind(route.key, hq, uses_pose=bool(pose_name))
+        est = rp.JOB_COSTS[kind].seconds + (ZIMAGE_REFINE_SECONDS if refine else 0)
+        self._before_pictures(kind, est)
+        try:
+            gpu_guard.before_image(log=self.log)
+            gpu_guard.wait_until_cool(sleep=_agent_sleep, log=self.log)
+        except gpu_guard.GpuBusy as exc:
+            raise qa.ToolStop(f"GPU 現在不能開始：{exc}") from exc
+        tags, sentence = pair
+        seed = int(p["seed"]) + shift * model_picker.SEED_STEP
+        negative = _picker_extra_in_english(p["negative_prompt"])
+        common = dict(pose_name=pose_name, controlnet_strength=p["controlnet_strength"] if pose_name else None, width=width,
+                      height=height, use_facedetailer=bool(anchor_path) and hq, hq=hq, **model_picker.style_of(brief))  # fmt: skip
+        progress = _step_logger(lambda *a, **k: None, self.log)
+        with rp.track(kind, est), client.progress_reporter(progress), _h3_local_choices._Heartbeat(self.log, f"{stem} 生成中"):
+            if route.tags:
+                base, final = gc.gen_pony_zimage(
+                    tags, negative, p["tier"], trigger, anchor_path, self.run_dir, seed, stem, p["ip_weight"],
+                    denoise=c["denoise"], pony_checkpoint=route.key, pony_steps=c["pony_steps"], pony_cfg=c["pony_cfg"],
+                    zimage_steps=c["zimage_steps"], zimage_cfg=c["zimage_cfg"], skip_refine=not refine, refine_prompt=sentence,
+                    log=self.log, **common)  # fmt: skip
+                return final or base
+            gc.gen_custom(sentence, negative, p["tier"], trigger, anchor_path, self.run_dir, seed, stem, p["ip_weight"],
+                          checkpoint=route.key, **common)  # fmt: skip
+            return os.path.join(self.run_dir, f"{stem}.png")
+
+    def _before_pictures(self, kind, est):
+        """The rules every picture button follows: one job on the card, the routing, a running ComfyUI, the thermal gate."""
+        waited = 0
+        while rp.local_jobs_running():
+            if waited >= AGENT_WAIT_SECONDS:
+                raise qa.ToolStop(f"等了 {AGENT_WAIT_SECONDS // 60} 分鐘，顯示卡上還有別的生圖工作，任務先停下來")
+            _agent_sleep(5)
+            waited += 5
+        try:
+            _route(kind, self.page["force_local"], est_seconds=est)
+        except gr.Error as exc:  # a cloud suggestion or a later time window is the person's decision, never the agent's
+            raise qa.ToolStop(f"資源排程沒有讓這個工作在本機跑：{exc}") from exc
+        _ensure_comfyui(announce=False)
+        if not self.current["skip_refine"]:
+            missing = client.zimage_missing_files("z_image_turbo")
+            if missing:
+                raise qa.ToolStop(f"找不到 Z-Image 模型檔：{', '.join(missing)}（模型不會自己下載）")
+        try:
+            if not self.guarded:
+                gpu_guard.before_batch(max_start_temp_c=rp.start_temp_c(rp.load_settings()), sleep=_agent_sleep, log=self.log)
+                self.guarded = True
+        except gpu_guard.GpuBusy as exc:
+            raise qa.ToolStop(f"GPU 現在不能開始：{exc}") from exc
+
+    def _render(self, pony, zimage, stem, trigger, anchor_path, pose_name, width, height):
+        p, c = self.page, self.current
+        progress = _step_logger(lambda *a, **k: None, self.log)
+        with client.progress_reporter(progress), _h3_local_choices._Heartbeat(self.log, f"{stem} 生成中"):
+            return gc.gen_pony_zimage(
+                pony, _picker_extra_in_english(p["negative_prompt"]), p["tier"], trigger, anchor_path, self.run_dir, p["seed"],
+                stem, p["ip_weight"], denoise=c["denoise"], pony_checkpoint=p["pony_checkpoint"], pony_steps=c["pony_steps"],
+                pony_cfg=c["pony_cfg"], zimage_steps=c["zimage_steps"], zimage_cfg=c["zimage_cfg"],
+                skip_refine=c["skip_refine"], refine_prompt=zimage, pose_name=pose_name,
+                controlnet_strength=p["controlnet_strength"] if pose_name else None, width=width, height=height,
+                use_facedetailer=bool(anchor_path), hq=True, log=self.log)  # fmt: skip
+
+    def _est(self, pose_name):
+        kind = rp.image_kind(self.page["pony_checkpoint"], True, uses_pose=bool(pose_name))
+        return kind, rp.JOB_COSTS[kind].seconds + (0 if self.current["skip_refine"] else ZIMAGE_REFINE_SECONDS)
+
+    def make_picture(self, prompt):
+        trigger, anchor_path, pose_name, width, height = self._inputs()
+        kind, est = self._est(pose_name)
+        self._before_pictures(kind, est)
+        text, zimage = _apply_scene(prompt, self.page["scene"], self.page["tier"]), None
+        if self.current["use_qwen"] and not text.isascii():
+            _free_comfyui_models()
+            pony, zimage = prompt_rewrite.rewrite(text)
+        else:
+            pony = _picker_extra_in_english(text)
+        qa.check_text(pony, zimage or "")  # what the rewrite or the translator made of it, under the agent's own list
+        self.made += 1
+        try:
+            gpu_guard.before_image(log=self.log)
+            gpu_guard.wait_until_cool(sleep=_agent_sleep, log=self.log)
+        except gpu_guard.GpuBusy as exc:
+            raise qa.ToolStop(f"GPU 現在不能開始：{exc}") from exc
+        with rp.track(kind, est):
+            base, final = self._render(pony, zimage, f"a{self.made:02d}", trigger, anchor_path, pose_name, width, height)
+        return final or base
+
+    def auto_tune(self, plan, accept, spend):
+        """prompt_tune's rounds, each picture checked like any other. A refused picture stops the rounds."""
+        trigger, anchor_path, pose_name, width, height = self._inputs()
+        kind, est = self._est(pose_name)
+        total = plan["rounds"] * plan["per_round"]
+        self._before_pictures(kind, est * total)
+        refused, records = [], []
+
+        def propose(goal, framing, history, attempt):
+            _free_comfyui_models()
+            pony, zimage = prompt_tune.ask_qwen(goal, framing, history, attempt)
+            if qa.blocked_terms(f"{pony}\n{zimage}"):
+                raise prompt_rewrite.RewriteError("候選被 Agent 的內容規則擋下")
+            return pony, zimage
+
+        def draw(pony, zimage, stem):
+            if refused:
+                raise refused[0]
+            base, final = self._render(pony, zimage, f"tune_{stem}", trigger, anchor_path, pose_name, width, height)
+            spend(1)
+            try:
+                accept(final or base, plan["goal"])
+            except qa.ToolStop as exc:
+                refused.append(exc)
+                raise
+            return base, final
+
+        def score(path):
+            face, identity = prompt_tune.measure(path, anchor_path)
+            return prompt_tune.judge(face, plan["framing"], identity)
+
+        try:
+            with rp.track(kind, est * total):
+                for record in prompt_tune.run(
+                        plan["goal"], plan["framing"], plan["rounds"], plan["per_round"], propose=propose, generate=draw,
+                        score=score, guard=gpu_guard, start_temp_c=rp.start_temp_c(rp.load_settings()),
+                        should_stop=lambda: _AGENT_STOP.is_set() or bool(refused), run_dir=self.run_dir, log=self.log):
+                    records.append(record)
+        except gpu_guard.GpuBusy as exc:
+            raise qa.ToolStop(f"GPU 現在不能開始：{exc}") from exc
+        if refused:
+            raise refused[0]
+        return records
+
+    def review(self, path):
+        _free_comfyui_models()
+        return image_batch.describe_with_qwen(path, allow_photoreal=path not in self.uploads or self.page["photoreal"])
+
+    def show(self, path):
+        self.emit({"type": "page", "picture": path})
+
+    def accept(self, path, prompt, model=None):
+        if path in self.uploads:
+            return
+        _record_picture(self.log, base=path, final=None, prompt_original=prompt, prompt_pony=prompt, prompt_zimage=None,
+                        negative=self.page["negative_prompt"], seed=self.page["seed"], denoise=self.current["denoise"],
+                        pony_checkpoint=model or self.page["pony_checkpoint"], tier=self.page["tier"], source="agent")  # fmt: skip
+        self.show(path)
+
+    def bad_parts(self, path):
+        _free_comfyui_models()
+        return [{"what": f"{r['part']}: {r['fix']}"} for r in auto_inpaint.ask_qwen(path)]
+
+    def score(self, path, framing):
+        anchor_path = self._inputs()[1]
+        face, identity = prompt_tune.measure(path, anchor_path)
+        return prompt_tune.judge(face, framing, identity)
+
+    def anchor_path(self):
+        """The face picture the page has chosen (an uploaded anchor, else the character's), or None."""
+        p = self.page
+        return p["custom_anchor"] or (p["anchor"] if p["character"] != NO_CHARACTER else None)
+
+    def swap_face(self, target, source):
+        """face_swap.swap on the CPU (nothing of the card is used). The declaration face_swap asks for is the person's own
+        tick in the chat box, and it covers only pictures they attached: the model can neither tick it nor widen it."""
+        declared = agent_tools.swap_declared((target, source), self.uploads, self.page["photoreal"])
+        try:
+            return face_swap.swap(target, source, declared=declared, log=self.log)
+        except gc.UsageError as exc:
+            raise qa.ToolFailed(str(exc)) from exc
+
+    def fix_parts(self, path, variants, limit):
+        """(repainted pictures, repaints made). Regions are cut to what the budget still allows."""
+        p = self.page
+        kind = rp.image_kind(p["pony_checkpoint"], False)
+        self._before_pictures(kind, rp.JOB_COSTS[kind].seconds * limit)
+        negative = _picker_extra_in_english(p["negative_prompt"])
+        found = {"regions": 0}
+
+        def propose(image_path):
+            _free_comfyui_models()
+            regions = auto_inpaint.ask_qwen(image_path)[: max(1, limit // variants)]
+            found["regions"] = len(regions)
+            return regions
+
+        def repaint(src, mask, fix, seed, stem):
+            qa.check_text(fix)
+            return gc.gen_inpaint(fix, negative, p["tier"], None, src, mask, self.run_dir, seed, f"fix_{stem}",
+                                  grow=12, adaptive=True, report=self.log, checkpoint=p["pony_checkpoint"])  # fmt: skip
+
+        records = []
+        try:
+            with rp.track(kind, rp.JOB_COSTS[kind].seconds * limit):
+                for record in auto_inpaint.run(
+                        path, variants, p["seed"], propose=propose, repaint=repaint, guard=gpu_guard,
+                        start_temp_c=rp.start_temp_c(rp.load_settings()), should_stop=_AGENT_STOP.is_set,
+                        run_dir=self.run_dir, log=self.log):
+                    records.append(record)
+        except gpu_guard.GpuBusy as exc:
+            raise qa.ToolStop(f"GPU 現在不能開始：{exc}") from exc
+        bad = [r["error"] for r in records if r["error"]]
+        paths = [r["path"] for r in records if r["path"]]
+        if bad and not paths:
+            raise qa.ToolFailed("; ".join(bad)[:300])
+        return paths, len(records) * found["regions"]
+
+    def start_comfyui(self):
+        if client.is_server_running():
+            return "ComfyUI is already running."
+        _ensure_comfyui(announce=False)
+        return "ComfyUI started."
+
+    def free_memory(self):
+        _free_comfyui_models()
+        return "Asked ComfyUI to release its models (skipped when it has queued work or Qwen has its own card)."
+
+    def restart_comfyui(self):
+        """Only a ComfyUI this GUI started, and only when nothing is running on it: never someone else's job."""
+        proc = _comfyui_process
+        up = client.is_server_running()
+        if up and (proc is None or proc.poll() is not None):
+            raise qa.ToolFailed("This ComfyUI was not started by this GUI, so it is not yours to restart. Tell the user.")
+        if rp.local_jobs_running():
+            raise qa.ToolFailed("A job is running. Wait for it instead of restarting.")
+        if up:
+            running, pending = client._queue_ids()
+            if running or pending:
+                raise qa.ToolFailed("ComfyUI has queued work. Wait for it instead of restarting.")
+            family = []
+            try:
+                import psutil
+
+                family = psutil.Process(proc.pid).children(recursive=True)  # the venv's python.exe is only a launcher
+            except (ImportError, OSError, ValueError) as exc:
+                self.log(f"讀不到 ComfyUI 的子行程：{exc}")
+            proc.terminate()
+            for child in family:
+                try:
+                    child.terminate()
+                except Exception:  # noqa: BLE001 - it may already be gone
+                    pass
+            for _ in range(30):
+                if not client.is_server_running():
+                    break
+                _agent_sleep(1)
+            else:
+                raise qa.ToolStop("ComfyUI 關不掉，任務先停下來")
+        _ensure_comfyui(announce=False)
+        return "ComfyUI restarted."
+
+    def wait_cool(self):
+        try:
+            done = gpu_guard.wait_until_cool(sleep=_agent_sleep, log=self.log)
+        except gpu_guard.GpuBusy as exc:
+            raise qa.ToolStop(f"GPU 降不了溫：{exc}") from exc
+        return f"Card at {done['temp_c']} C after waiting {done['waited_seconds']} s."
+
+
+def _agent_bubble(lines, step, budget, started):
+    head = (f"{prompt_chat.THINKING_MARK} Qwen 執行中：第 {step}/{qa.MAX_STEPS} 步，已生 {budget.used}/{budget.total} 張，"
+            f"{int(time.time() - started)} 秒")  # fmt: skip
+    return {"role": "assistant", "content": "\n\n".join([head, *lines[-6:]])}
+
+
+def _agent_turn(history, shown, task, picture_paths, page, current, budget_size, allow_code):
+    """Run one task on a worker thread and stream it into the chat: the steps as they happen, the settings, prompt box and
+    pictures it changes, and at the end its answer with what it did. The old settings and prompt are kept for undo."""
+    import queue
+
+    if len(task) > prompt_chat.MAX_MESSAGE_CHARS:
+        raise gr.Error(f"一則訊息最多 {prompt_chat.MAX_MESSAGE_CHARS} 字，現在是 {len(task)} 字")
+    try:
+        qa.check_text(task)
+    except gc.UsageError as exc:
+        yield _chat_yield(shown + [{"role": "assistant", "content": f"{prompt_chat.BLOCKED_MARK} 你的訊息沒有送出：{exc}"}])
+        return
+    _AGENT_STOP.clear()
+    run_dir = qa.new_run_dir(os.path.join(AGENT_ROOT, "runs"))
+    events = queue.Queue()
+    budget = qa.Budget(budget_size)
+    host = _AgentHost(page, current, run_dir, events.put, lambda text: _console_line(f"[Agent] {text}"))
+    sandbox = {}
+
+    def code():
+        if "box" not in sandbox:
+            sandbox["box"] = agent_code.Sandbox.create()
+        return sandbox["box"]
+
+    # Code mode needs the picture card: not while a picture job of this GUI is on it.
+    tools = agent_tools.Toolbox(host, budget, code=code if allow_code else None, code_open=agent_tools.wants_code(task), task=task,
+                                code_mode=lambda: not rp.local_jobs_running())  # fmt: skip
+    shown_mode = {"label": ""}
+
+    def ask(messages, seed):
+        context = tools.context()
+        if context.label != shown_mode["label"]:
+            shown_mode["label"] = context.label
+            if context.label:
+                events.put({"type": "note", "text": f"🔧 {context.label}"})
+        _free_comfyui_models()
+        return qa.ask_in(context, messages, seed)
+
+    def broken(name, exc):
+        error_log.record(f"agent:{name}", exc)
+        tools.code_open = allow_code
+
+    def work():
+        try:
+            for path in picture_paths:
+                host.uploads.add(path)
+                tools.add_picture(path)
+            for event in qa.run(task, tools, ask=ask, budget=budget, should_stop=_AGENT_STOP.is_set,
+                                history=prompt_chat.clean_history(history)[-qa.HISTORY_MESSAGES:], run_dir=run_dir,
+                                on_error=broken):  # fmt: skip
+                events.put(event)
+        except qa.ToolStop as exc:
+            events.put({"type": "done", "stop": qa.STOP_TOOL, "reply": str(exc), "steps": 0, "failed": 0})
+        except Exception as exc:  # noqa: BLE001 - whatever broke, the page must get an answer, not a frozen bubble
+            error_log.record("agent", exc, usage=isinstance(exc, gc.UsageError))
+            events.put({"type": "done", "stop": qa.STOP_MODEL, "reply": f"{type(exc).__name__}：{exc}", "steps": 0, "failed": 1})
+
+    lines, wall, step, started, final, action_at = [], [], 0, time.time(), None, 0
+    changed, prompt_now = {}, None
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        while final is None:
+            updates, event = None, None
+            try:
+                event = events.get(timeout=0.45)
+            except queue.Empty:
+                pass
+            kind = event["type"] if event else None
+            if kind == "done":
+                final = event
+                break
+            if kind == "thinking":
+                step = event["step"]
+            elif kind == "action":
+                lines.append(f"▸ {agent_tools.label(event['tool'])}" + (f"（{event['thought']}）" if event["thought"] else ""))
+                action_at = len(lines) - 1
+            elif kind == "note":
+                lines.append(f"· {event['text']}")
+            elif kind == "result":
+                mark = "✅" if event["ok"] else "❌"
+                lines[action_at] = f"{mark} {lines[action_at][2:]}" + ("" if event["ok"] else f"：{event['text'][:120]}")
+            elif kind == "page":
+                if event.get("settings"):
+                    changed.update(event["settings"])
+                    updates = _chat_setting_updates(event["settings"])
+                prompt_now = event.get("prompt", prompt_now)
+                if event.get("picture"):
+                    wall.append(event["picture"])
+            yield _chat_yield(shown + [_agent_bubble(lines, step, budget, started)], updates=updates, prompt=prompt_now,
+                              wall=list(wall) if wall else None)  # fmt: skip
+    finally:
+        if final is None:  # the page went away: the task stops after the step it is on
+            _AGENT_STOP.set()
+    reply = final["reply"] or "任務停止了，Qwen 沒有留下最後的回覆。"
+    notes = [n for n in (qa.report(final, budget.used, budget.total), *lines) if n]  # report is "" when nothing was done
+    if tools.proposal:
+        _AGENT_PATCH["dir"] = tools.proposal["dir"]
+        notes.append(f"🔧 修補已備好（{'、'.join(tools.proposal['files'])}）：測試沒有新增失敗，但**只通過離線測試、沒有重現原本的錯誤**。"
+                     "按「✅ 套用修補」才會寫回，不按就不會動；套用後要重啟 GUI。\n\n"
+                     f"```diff\n{tools.proposal['diff'][:AGENT_DIFF_SHOWN]}\n```")  # fmt: skip
+    text = reply + "\n\n".join(notes)
+    # the pictures the task made go into the bubble as previews under the text (they are in the output folder the page
+    # serves); prompt_chat._text keeps only the text parts, so history and the model never see them
+    previews = [os.path.abspath(p) for p in dict.fromkeys(wall) if os.path.isfile(p)][-AGENT_PREVIEW_MAX:]
+    bubble = {"role": "assistant", "content": [text, *({"path": p} for p in previews)] if previews else text}
+    prev = {**current, "_prompt": page["prompt"]} if changed or prompt_now is not None else None
+    yield _chat_yield(shown + [bubble], prev=prev, prompt=prompt_now, wall=list(wall) if wall else None)
+
+
+def agent_stop():
+    _AGENT_STOP.set()
+    gr.Info("⏹ 已要求停止：目前這一步做完就會停")
+
+
+@_show_usage_errors
+def agent_apply_patch():
+    """「✅ 套用修補」: the only way a change of the agent reaches the real files."""
+    folder = _AGENT_PATCH["dir"]
+    if not folder:
+        gr.Warning("沒有等待套用的修補")
+        return
+    changed = agent_code.apply(folder)
+    _AGENT_PATCH["dir"] = None
+    gr.Info(f"已寫回 {'、'.join(changed)}，還沒 commit；要重啟 GUI 才會生效。舊檔在 {folder}")
 
 
 def pz_use_picture(kind, base_path, final_path):
@@ -2456,6 +3171,8 @@ DIRECTOR_CSS = """
 #qwen-fill { flex-wrap: nowrap !important; gap: 6px; }
 #qwen-fill button { font-size: 13px; }
 #qwen-settings { border-radius: 10px; overflow-x: hidden !important; max-width: 100%; }
+#qwen-agent { flex-wrap: nowrap !important; gap: 6px; align-items: center; }
+#qwen-agent-more { border-radius: 10px; overflow-x: hidden !important; max-width: 100%; }
 .desk-toolbar { background: linear-gradient(90deg, #111827, #1f2937); border-radius: 14px; padding: 8px 14px;
   align-items: center; }
 .desk-toolbar .prose, .desk-toolbar .prose * { color: #f3f4f6 !important; }
@@ -3527,6 +4244,41 @@ def desk_chat_use_ending(history, seconds):
     return lines[0], lines[1] if len(lines) > 1 else "", secs, gr.Tabs(selected="cards")
 
 
+def desk_plan_ask(goal, timeline):
+    """Qwen proposes the order, the transitions and the two cards (desk_plan); the page only shows it until ✅ is pressed."""
+    import desk_plan
+
+    _chat_card_guard()
+    try:
+        plan = desk_plan.ask(goal, timeline, _clip_seconds())
+    except gc.UsageError as exc:
+        raise gr.Error(str(exc)) from None
+    except requests.RequestException as exc:
+        raise gr.Error(f"連不上 Qwen（{type(exc).__name__}），時間軸沒有改") from None
+    return plan, desk_plan.summary(timeline, plan), gr.update(interactive=True)
+
+
+def desk_plan_apply(plan, timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, history):
+    """Put Qwen's plan on the timeline (one undo step) and its card lines into the card fields."""
+    import desk_plan
+
+    try:
+        new = desk_plan.apply(timeline, plan)
+    except gc.UsageError as exc:
+        raise gr.Error(str(exc)) from None
+    history = history or {"past": [], "future": []}
+    history = {"past": [*history["past"], [timeline or [], tracks or DESK_EMPTY_TRACKS]][-DESK_HISTORY_LIMIT:], "future": []}
+    if plan["title"]:
+        t1, t2 = plan["title"][0], plan["title"][1] if len(plan["title"]) > 1 else ""
+        ts = ts if float(ts or 0) > 0 else 2.0  # a title card with 0 seconds is not drawn
+    if plan["ending"]:
+        e1, e2 = plan["ending"][0], plan["ending"][1] if len(plan["ending"]) > 1 else ""
+        es = es if float(es or 0) > 0 else 2.5
+    gr.Info("已套用 Qwen 的排片建議，按 Ctrl+Z 可以復原")
+    view = _desk(new, None, tracks, t1, t2, ts, e1, e2, es, music, gr.update())
+    return (*view, t1, t2, ts, e1, e2, es, history, None, gr.update(interactive=False))
+
+
 def render_cut_ui(timeline, tracks, t1, t2, ts, e1, e2, es, music, music_db, music_fade, bed, ai_label):
     import director
 
@@ -3813,9 +4565,13 @@ if __name__ == "__main__":
     except gc.UsageError as exc:
         print(f"[gui] 輸出位置沒有重設：{exc}")
 
+def _page_header():
+    return (f"# AI Image Lab\n先確定 ComfyUI server 已經在跑（{client.COMFYUI_URL.removeprefix('http://')}）。\n\n"
+            f"{gpu_topology.describe()}")
+
+
 with gr.Blocks(title="AI Image Lab") as demo:
-    gr.Markdown(f"# AI Image Lab\n先確定 ComfyUI server 已經在跑（{client.COMFYUI_URL.removeprefix('http://')}）。\n\n"
-                f"{gpu_topology.describe()}")
+    page_header = gr.Markdown(_page_header())
 
     # The Qwen chat lives outside the tabs, in a floating panel, so it is there on every tab. The button toggles a class
     # (QWEN_FLOAT_JS), the chat components and their events are the same ones the 🧩 tab used to hold.
@@ -3832,11 +4588,14 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     "跟我說你想要的畫面或影片動作，我會追問、給建議；想好了我會把定稿放在一個區塊，"
                     "再用下面的按鈕搬到欄位裡。也可以直接叫我調設定，例如「臉要更像底圖」「這張要直式」。"))
             with gr.Row(elem_id="qwen-input", equal_height=True):
-                pz_chat_msg = gr.Textbox(
+                pz_chat_msg = gr.MultimodalTextbox(
                     show_label=False, lines=2, max_lines=5, elem_id="pz-chat-msg", scale=5,
-                    placeholder="想說的話　Enter 送出，Ctrl+Enter 換行")
+                    file_count="single", sources=["upload"], submit_btn=False,                    placeholder="想說的話，也可以貼上或點迴紋針附一張圖　Enter 送出，Ctrl+Enter 換行")
                 pz_chat_send_btn = gr.Button("送出", variant="primary", elem_id="pz-chat-send", scale=1, min_width=64)
                 gr.HTML("", js_on_load=CHAT_KEYS_JS, apply_default_css=False, elem_id="pz-chat-keys")
+            pz_chat_photoreal = gr.Checkbox(
+                value=False, elem_id="pz-chat-photoreal",
+                label="附的圖是我自己生成的虛構成人角色（寫實風格不因「像真人照片」被擋；截圖、封面、裸露、可能未滿 18 歲仍會擋。圖只在送出的這一則有效）")
             gr.Markdown("把定稿放到：", elem_id="qwen-where")
             with gr.Row(elem_id="qwen-fill", equal_height=True):
                 pz_chat_prompt_btn = gr.Button("Prompt 欄", size="sm", min_width=80)
@@ -3844,6 +4603,24 @@ with gr.Blocks(title="AI Image Lab") as demo:
                 pr_chat_add_btn = gr.Button("人物清單", size="sm", min_width=80)
             pz_chat_tune_btn = gr.Button(
                 "✅ 確認跑自動調整（Qwen 問過、你同意才按）", size="sm", elem_id="qwen-tune-confirm")
+            with gr.Row(elem_id="qwen-agent", equal_height=True):
+                pz_agent_on = gr.Checkbox(value=True, label="🤖 Agent 模式：交辦目標，自己做到好再回報", scale=4)
+                pz_agent_stop_btn = gr.Button("⏹ 停止", size="sm", min_width=70, scale=1)
+            with gr.Accordion("🤖 Agent 額度、修補與結果", open=False, elem_id="qwen-agent-more"):
+                pz_agent_budget = gr.Slider(0, qa.MAX_PICTURES, value=qa.DEFAULT_PICTURES, step=1,
+                                            label="這次最多生幾張（0＝不生圖，局部重繪一次算一張）")
+                pz_agent_code = gr.Checkbox(value=True, label="允許修改程式（只改沙箱複本，你按「套用修補」才會寫回）")
+                pz_qwen_build = gr.Dropdown(QWEN_BUILD_CHOICES, value=gpu_topology.llm_build(), label="Qwen 量化版（放不下 8 GB 卡就自動改用 16 GB 卡）")
+                pz_qwen_where = gr.Markdown(gpu_topology.describe(), elem_classes="desk-hint")
+                with gr.Row():
+                    pz_agent_fix_btn = gr.Button("🔧 修最近的錯誤", size="sm")
+                    pz_agent_apply_btn = gr.Button("✅ 套用修補", size="sm")
+                pz_agent_wall = gr.Gallery(label="Agent 這次生成的圖", columns=3, height=200, object_fit="contain")
+                gr.Markdown(
+                    f"送出就等於同意在額度內用本機顯卡生圖，不會逐張問；降溫閘門、資源排程、內容過濾照舊，每張圖都會先過檢查。"
+                    f"雲端與 Colab 一律不碰。最多 {qa.MAX_STEPS} 步、{qa.MAX_SECONDS // 60} 分鐘。"
+                    "「↩ 還原上次套用」可以還原 Agent 改的設定和 Prompt 欄。",
+                    elem_classes="desk-hint")
             with gr.Accordion("⚙️ 設定建議（讓 Qwen 幫你調參數）", open=False, elem_id="qwen-settings"):
                 pz_chat_auto = gr.Checkbox(
                     value=True, label="自動套用 Qwen 建議的設定（會顯示改了什麼）")
@@ -4052,32 +4829,39 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     # where pz_use_picture leaves the section alone)
                     _pz_picture_run.then(pz_use_picture, inputs=[pz_v_pick, pz_base_out, pz_final_out],
                                          outputs=[pz_v_image, pz_v_attest])
-                    pz_chat_send_btn.click(
-                        pz_chat_send,
-                        inputs=[pz_chat_msg, pz_chat, pz_chat_auto, pz_denoise, pz_pony_steps, pz_pony_cfg,
-                                pz_zimage_steps, pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen],
-                        outputs=[pz_chat, pz_chat_msg, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
-                                 pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev],
-                        concurrency_id=CHAT_QUEUE)
-                    pz_chat_msg.submit(
-                        pz_chat_send,
-                        inputs=[pz_chat_msg, pz_chat, pz_chat_auto, pz_denoise, pz_pony_steps, pz_pony_cfg,
-                                pz_zimage_steps, pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen],
-                        outputs=[pz_chat, pz_chat_msg, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
-                                 pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev],
-                        concurrency_id=CHAT_QUEUE)
+                    _chat_inputs = [pz_chat_msg, pz_chat, pz_chat_auto, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                    pz_zimage_steps, pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen,
+                                    pz_chat_photoreal, pz_agent_on, pz_agent_budget, pz_agent_code, pz_prompt, pz_scene,
+                                    pz_character, pz_anchor, pz_custom_anchor, pz_use_faceid, pz_tier, pz_negative,
+                                    pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength, pz_pony,
+                                    pz_force_local]
+                    _chat_outputs = [pz_chat, pz_chat_msg, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
+                                     pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev,
+                                     pz_prompt, pz_agent_wall]
+                    pz_chat_send_btn.click(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
+                                           concurrency_id=CHAT_QUEUE)
+                    pz_chat_msg.submit(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
+                                       concurrency_id=CHAT_QUEUE)
+                    # no concurrency_id on the stop and apply buttons: they must work while a task holds the chat queue
+                    pz_qwen_build.input(qwen_build_change, inputs=pz_qwen_build, outputs=[pz_qwen_build, pz_qwen_where, page_header], queue=False)
+                    pz_agent_stop_btn.click(agent_stop, inputs=None, outputs=None)
+                    pz_agent_apply_btn.click(agent_apply_patch, inputs=None, outputs=None)
+                    pz_agent_fix_btn.click(lambda: ({"text": AGENT_FIX_TASK, "files": []}, True), inputs=None,
+                                           outputs=[pz_chat_msg, pz_agent_on]
+                                           ).then(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
+                                                  concurrency_id=CHAT_QUEUE)
                     pz_chat_apply_btn.click(
                         pz_chat_apply, inputs=[pz_chat, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
                                                pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen],
                         outputs=[pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps, pz_zimage_cfg,
                                  pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev])
                     pz_chat_undo_btn.click(
-                        pz_chat_restore, inputs=[pz_chat_prev],
+                        pz_chat_restore, inputs=[pz_chat_prev],  # also puts back the prompt box after an agent task
                         outputs=[pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps, pz_zimage_cfg,
-                                 pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev])
+                                 pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev, pz_prompt])
                     pz_chat_prompt_btn.click(pz_chat_use_prompt, inputs=[pz_chat], outputs=[pz_prompt])
                     pz_chat_motion_btn.click(pz_chat_use_motion, inputs=[pz_chat], outputs=[pz_v_idea])
-                    pz_chat_clear_btn.click(lambda: ([], ""), inputs=None, outputs=[pz_chat, pz_chat_msg])
+                    pz_chat_clear_btn.click(lambda: ([], EMPTY_CHAT_BOX), inputs=None, outputs=[pz_chat, pz_chat_msg])
                     pz_v_load_btn.click(pz_use_picture, inputs=[pz_v_pick, pz_base_out, pz_final_out],
                                         outputs=[pz_v_image, pz_v_attest])
                     pz_v_write_btn.click(
@@ -4548,6 +5332,18 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                             desk_chat_text_btn = gr.Button("➡ 填入文字軌的文字", size="sm")
                                             desk_chat_title_btn = gr.Button("➡ 填入片頭", size="sm")
                                             desk_chat_end_btn = gr.Button("➡ 填入片尾", size="sm")
+                                        gr.Markdown(
+                                            "**🤖 排片建議**：Qwen 依每個片段的長度、台詞和內容，建議順序、每個接點的轉場和片頭片尾。"
+                                            "先看建議，按「✅ 套用」才會改時間軸（可以 Ctrl+Z 復原）。文字軌照秒數放，不會跟著片段移動。",
+                                            elem_classes="desk-hint")  # fmt: skip
+                                        desk_plan_goal = gr.Textbox(
+                                            label="想要的感覺（選填）", lines=1,
+                                            placeholder="例如：節奏快一點，結尾溫馨")  # fmt: skip
+                                        with gr.Row():
+                                            desk_plan_btn = gr.Button("🤖 請 Qwen 排片", size="sm")
+                                            desk_plan_apply_btn = gr.Button("✅ 套用", size="sm", variant="primary",
+                                                                            interactive=False)
+                                        desk_plan_view = gr.Markdown()
                                         # a tab's components are only loaded once it is opened, so this tab brings the
                                         # Enter / Ctrl+Enter script itself (it installs once per page)
                                         gr.HTML("", js_on_load=CHAT_KEYS_JS, apply_default_css=False,
@@ -4572,6 +5368,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     desk_tracks = gr.State({"texts": [], "overlays": [], "sfx": []})
                     desk_media = gr.State(_desk_paths)
                     desk_history = gr.State({"past": [], "future": []})
+                    desk_plan_state = gr.State(None)
 
                     desk_out = [desk_state, desk_sel, desk_tracks, desk_tracks_html, desk_summary, desk_sel_info,
                                 desk_transition, desk_image_secs, desk_trim_in, desk_trim_out, desk_preview]  # fmt: skip
@@ -4690,6 +5487,16 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         desk_chat_use_ending, inputs=[desk_chatbot, cut_end_secs],
                         outputs=[cut_end1, cut_end2, cut_end_secs, desk_right_tabs],
                     ).then(desk_view, inputs=desk_in, outputs=desk_out)  # fmt: skip
+                    desk_plan_btn.click(desk_plan_ask, inputs=[desk_plan_goal, desk_state],
+                                        outputs=[desk_plan_state, desk_plan_view, desk_plan_apply_btn],
+                                        concurrency_id=CHAT_QUEUE)  # fmt: skip
+                    desk_plan_apply_btn.click(
+                        desk_plan_apply,
+                        inputs=[desk_plan_state, desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs,
+                                cut_end1, cut_end2, cut_end_secs, cut_music, desk_history],
+                        outputs=[*desk_out, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2, cut_end_secs,
+                                 desk_history, desk_plan_state, desk_plan_apply_btn],
+                    )  # fmt: skip
                     desk_tab.select(desk_library_refresh, inputs=None,  # the drive is read when the tab is opened, not on page load
                                     outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick])  # fmt: skip
 
@@ -4965,7 +5772,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 inpaint_prompt = gr.Textbox(
                                     label="塗起來的部位要變成什麼（英文，例如 a hand with five fingers, holding a cup）", lines=2)
                                 with gr.Row():
-                                    inpaint_denoise = gr.Slider(0.3, 1.0, value=0.75, step=0.05,
+                                    inpaint_denoise = gr.Slider(0.3, 1.0, value=0.5, step=0.05,
                                                                 label="重畫強度", info="結構壞掉要高一點 0.7–0.9；只修細節 0.4–0.6")
                                     inpaint_grow = gr.Slider(0, 128, value=12, step=2,
                                                              label="遮罩向外擴張（像素；要把部位變大就加大，新的輪廓只能長在遮罩裡）")
@@ -4983,6 +5790,10 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                                                 label="接縫柔化（像素；邊緣有明顯一圈就加大）")
                                     inpaint_soften = gr.Slider(0, 6, value=1, step=1,
                                                                label="重畫部分柔化（0=原樣；覺得比周圍銳利就加大 1–3）")
+                                inpaint_fooocus = gr.Checkbox(
+                                    value=False,
+                                    label="用 Fooocus 修補模型（接縫、膚色、光影比較自然，不像貼上去）",
+                                    info="需要 ComfyUI-Inpaint-Nodes 與 models\inpaint 裡的 Fooocus 檔案（缺的話會列出來）；第一次要多載入約 1.3 GB")
                                 inpaint_btn = gr.Button("重畫塗起來的部分", variant="primary")
                                 inpaint_output = gr.Image(label="局部重繪結果", type="filepath")
                             with gr.Accordion("Qwen 自動批次局部重繪（Qwen 看圖找壞掉的手腳，重畫多個版本讓你挑，選填）", open=False):
@@ -4997,8 +5808,12 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 with gr.Row():
                                     ai_variants = gr.Slider(1, auto_inpaint.MAX_VARIANTS, value=3, step=1,
                                                             label="版本數（每個版本都是整張圖所有壞部位重畫一遍）")
-                                    ai_denoise = gr.Slider(0.3, 1.0, value=0.75, step=0.05, label="重畫強度")
+                                    ai_denoise = gr.Slider(0.3, 1.0, value=0.5, step=0.05, label="重畫強度", info="0.5 左右最接近原圖膚色；結構壞得很嚴重再調高")
                                     ai_grow = gr.Slider(0, 128, value=12, step=2, label="遮罩向外擴張（像素）")
+                                ai_fooocus = gr.Checkbox(
+                                    value=False,
+                                    label="用 Fooocus 修補模型（接縫、膚色、光影比較自然，不像貼上去）",
+                                    info="需要 ComfyUI-Inpaint-Nodes 與 models\inpaint 裡的 Fooocus 檔案（缺的話會列出來）；第一次要多載入約 1.3 GB")
                                 with gr.Row():
                                     ai_btn = gr.Button("開始自動重繪", variant="primary")
                                     ai_stop_btn = gr.Button("⏹ 停止", variant="stop")
@@ -5015,20 +5830,30 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 ai_kept = gr.State([])
                             with gr.Accordion("📂 批次分析資料夾（分類圖片類型＋依已安裝的模型寫 prompt，選填）", open=False) as ib_acc:
                                 gr.Markdown(
-                                    "指定一個**只放你自己生成的虛構成人角色圖**的資料夾（不含子資料夾，一次最多 "
-                                    f"{image_batch.MAX_IMAGES} 張）。每張圖先用臉偵測分成**特寫／半身／全身／多人／沒偵測到臉**；"
+                                    "用下面的按鈕選到**只放你自己生成的虛構成人角色圖**的資料夾（只讀選到的那一層，不含子資料夾）。圖會列在圖牆上，**點圖選你要分析的**，"
+                                    "一次最多幾張可以自己設定。每張圖先用臉偵測分成**特寫／半身／全身／多人／沒偵測到臉**；"
                                     "有視覺能力的 Qwen 會再看圖，**真人照片、網站或影片的截圖與封面、含裸露或性內容、可能未滿 18 歲的圖一律跳過**，"
                                     "其餘的寫一句中文情境，再依已安裝的模型各寫一份 prompt（Pony 系列與 SD1.5 用標籤、Z-Image 與其他用句子）。"
                                     "**不會生圖、不會改資料夾裡的檔案**，結果存成報告，要重繪再用上面的功能一張一張送。"
                                     "Qwen 沒有視覺能力時只做分類。")
                                 with gr.Row():
-                                    ib_folder = gr.Dropdown(
-                                        choices=[], value=None, label="選擇資料夾（打開這一區會自動掃描：專案 outputs、候選圖、projects、導演台輸出資料夾）",
-                                        scale=4)
-                                    ib_refresh_btn = gr.Button("🔄 重新掃描", scale=1, min_width=100)
-                                ib_other = gr.Textbox(label="清單裡沒有？貼上其他資料夾路徑（選填，有填就用這個）",
-                                                      placeholder=r"例如 D:\my_characters")
-                                ib_attest = gr.Checkbox(value=False, label=image_batch.ATTEST_LABEL)
+                                    ib_cwd = gr.Textbox(
+                                        label="【必選】資料夾路徑（按右邊的按鈕選，或直接貼上路徑後按 Enter）", scale=5,
+                                        placeholder=r"例如 D:\AI-Image-Lab\outputs")
+                                    ib_pick_btn = gr.Button("📁 選擇資料夾", scale=1, min_width=140)
+                                ib_info = gr.Markdown()
+                                ib_max = gr.Slider(1, image_batch.HARD_MAX_IMAGES, value=image_batch.MAX_IMAGES, step=1,
+                                                   label="一次最多分析幾張（選的張數不能超過這個數字）")
+                                ib_sel_text = gr.Markdown()
+                                ib_wall = gr.Gallery(label="圖牆：點圖＝選取／取消（名字前有 ✔ 的會分析）", columns=5, height=420,
+                                                     object_fit="contain", allow_preview=False, interactive=False)
+                                with gr.Row():
+                                    ib_all_btn = gr.Button("全選（最多到上限）", min_width=140)
+                                    ib_none_btn = gr.Button("全部取消", min_width=140)
+                                ib_files = gr.State([])
+                                ib_selected = gr.State([])
+                                gr.Markdown("### ⚠️ 必選：先勾選下面這一格聲明，才能按「開始批次分析」")
+                                ib_attest = gr.Checkbox(value=False, label="【必選】" + image_batch.ATTEST_LABEL)
                                 ib_prompts = gr.Checkbox(value=True, label="用 Qwen 看圖寫 prompt（要有視覺能力；取消只做分類）")
                                 ib_photoreal = gr.Checkbox(
                                     value=False,
@@ -5038,9 +5863,23 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                     ib_btn = gr.Button("開始批次分析", variant="primary")
                                     ib_stop_btn = gr.Button("⏹ 停止", variant="stop")
                                 ib_status = gr.Markdown()
+                                ib_gallery = gr.Gallery(label="結果縮圖（依序對應下表；完整比例，不裁切）", columns=4, height=480,
+                                                        object_fit="contain", allow_preview=True, interactive=False)
                                 ib_table = gr.Dataframe(headers=IMAGE_BATCH_HEADERS, interactive=False, wrap=True)
                                 ib_log = gr.Textbox(label="執行過程", lines=8, max_lines=14, interactive=False,
                                                     autoscroll=True)
+                            with gr.Accordion("AI 臉轉真實膚質（臉太光滑、像塑膠時用，選填）", open=False):
+                                gr.Markdown(
+                                    "放一張圖：偵測到的每張臉（最多 4 張）會用 Z-Image Turbo 以低強度重畫，補上毛孔、膚色不均這類真人皮膚的細節，"
+                                    "再用柔邊遮罩貼回；臉以外的地方一個像素都不動。**這是讓同一個虛構人物看起來像拍出來的，不是換成某個真人。**\n\n"
+                                    "每張臉重畫後會比對像不像原本的臉，不像就自動降低強度重來，降到底還是不像就維持原樣。"
+                                    "用上方的內容分級、額外負面詞、seed 與風格設定；需要 Z-Image Turbo 模型。")
+                                fr_image = gr.Image(label="要修的圖", type="filepath")
+                                fr_strength = gr.Radio([("輕（保守，最像原本）", "light"), ("中", "medium"), ("強（質感最明顯，較容易變臉）", "strong")],
+                                                       value="medium", label="質感強度")
+                                fr_btn = gr.Button("修正臉的質感", variant="primary")
+                                fr_output = gr.Image(label="結果", type="filepath")
+                                fr_status = gr.Markdown()
                             with gr.Accordion("骨架姿勢控制（ControlNet，選填）", open=False):
                                 pose_library = gr.Dropdown(
                                     [POSE_NONE] + pose_skeletons.list_names(), value=POSE_NONE,
@@ -5202,14 +6041,23 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     # Gradio queue it visibly instead. Includes the SadTalker button, which does not go
                     # through ComfyUI but competes for the same VRAM.
                     btn.click(generate, inputs=[character, anchor, custom_anchor, prompt, tier, negative_prompt, seed, ip_weight, pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise, character_lora_strength, use_facedetailer, face_denoise, hand_denoise, facedetailer_backend, style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud, custom_force_local, ref_image, ref_denoise], outputs=output, concurrency_id="gpu")
-                    inpaint_btn.click(inpaint_region, inputs=[inpaint_editor, inpaint_prompt, tier, negative_prompt, seed, inpaint_denoise, inpaint_grow, inpaint_adaptive, inpaint_reshape, inpaint_feather, inpaint_soften, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=inpaint_output, concurrency_id="gpu")
-                    ai_btn.click(auto_inpaint_run, inputs=[ai_image, ai_variants, ai_denoise, ai_grow, tier, negative_prompt, seed, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=[ai_wall, ai_paths, ai_status, ai_log], concurrency_id="gpu")
+                    inpaint_btn.click(inpaint_region, inputs=[inpaint_editor, inpaint_prompt, tier, negative_prompt, seed, inpaint_denoise, inpaint_grow, inpaint_adaptive, inpaint_reshape, inpaint_feather, inpaint_soften, inpaint_fooocus, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=inpaint_output, concurrency_id="gpu")
+                    fr_btn.click(face_realism_run, inputs=[fr_image, fr_strength, tier, negative_prompt, seed, style_positive, style_negative, custom_force_local], outputs=[fr_output, fr_status], concurrency_id="gpu")
+                    ai_btn.click(auto_inpaint_run, inputs=[ai_image, ai_variants, ai_denoise, ai_grow, ai_fooocus, tier, negative_prompt, seed, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=[ai_wall, ai_paths, ai_status, ai_log], concurrency_id="gpu")
                     ai_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ai_status)
-                    ib_btn.click(image_batch_run, inputs=[ib_folder, ib_other, ib_attest, ib_prompts, ib_photoreal],
-                                 outputs=[ib_table, ib_status, ib_log], concurrency_id="gpu")
+                    ib_btn.click(image_batch_run, inputs=[ib_cwd, ib_selected, ib_max, ib_attest, ib_prompts, ib_photoreal],
+                                 outputs=[ib_table, ib_status, ib_log, ib_gallery], concurrency_id="gpu")
                     ib_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ib_status)
-                    ib_refresh_btn.click(image_batch_refresh, inputs=ib_folder, outputs=ib_folder)
-                    ib_acc.expand(image_batch_refresh, inputs=ib_folder, outputs=ib_folder)
+                    _ib_load_outputs = [ib_info, ib_wall, ib_files, ib_selected, ib_sel_text]
+                    ib_pick_btn.click(image_batch_pick, inputs=[ib_cwd, ib_max], outputs=[ib_cwd, *_ib_load_outputs])
+                    ib_cwd.submit(image_batch_load, inputs=[ib_cwd, ib_max], outputs=_ib_load_outputs)
+                    ib_wall.select(image_batch_toggle, inputs=[ib_cwd, ib_files, ib_selected, ib_max],
+                                   outputs=[ib_wall, ib_selected, ib_sel_text])
+                    ib_all_btn.click(image_batch_select_all, inputs=[ib_cwd, ib_files, ib_max],
+                                     outputs=[ib_wall, ib_selected, ib_sel_text])
+                    ib_none_btn.click(image_batch_select_none, inputs=[ib_cwd, ib_files, ib_max],
+                                      outputs=[ib_wall, ib_selected, ib_sel_text])
+                    ib_max.change(image_batch_selection_text, inputs=[ib_selected, ib_max], outputs=ib_sel_text)
                     ai_use_btn.click(lambda path: path, inputs=output, outputs=ai_image)
                     ai_wall.select(auto_inpaint_toggle, inputs=[ai_paths, ai_kept], outputs=[ai_kept, ai_kept_gallery, ai_kept_text])
                     ai_save_btn.click(auto_inpaint_save, inputs=ai_kept, outputs=ai_kept_text)
@@ -5596,6 +6444,6 @@ if __name__ == "__main__":
         server_port=7861,
         share=False,
         # the output setting can add more while the GUI runs (_allow_output_dir); the face-swap tab shows <repo>/outputs/face_swap
-        allowed_paths=[od.current(), face_swap.OUT_DIR],
+        allowed_paths=[od.current(), face_swap.OUT_DIR, os.path.abspath(os.path.join(AGENT_ROOT, "runs"))],  # runs: the agent's previews
         css=DIRECTOR_CSS,  # only the director desk's own classes (Gradio 6 takes css at launch)
     )

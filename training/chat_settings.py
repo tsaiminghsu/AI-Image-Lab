@@ -33,9 +33,12 @@ SETTINGS = {
 }
 ORDER = list(SETTINGS)
 RESOLUTIONS = ("auto", "square", "portrait", "landscape")
+# Told only that "0.2 keeps the face closest", all three Qwen builds raised denoise for 臉想要更像底圖 (2026-11-01): the direction
+# has to be said in words, and the agent's set_settings is told the same sentence.
+DENOISE_DIRECTION = "LOWER stays closer to the base picture (底圖), HIGHER repaints more, so looking more like the base picture means a lower value"
 MEANING = {
-    "denoise": "how far Z-Image repaints the Pony picture: 0.2 keeps the face closest to it, 0.3 gives stronger "
-               "texture but faces look older, 0.4 and up change the person",
+    "denoise": f"how far Z-Image repaints the Pony picture. {DENOISE_DIRECTION}. 0.2 keeps the face closest to it, 0.3 gives "
+               "stronger texture but faces look older, 0.4 and up change the person",
     "pony_steps": "sampling steps of the Pony picture (default 24): more is finer and slower",
     "pony_cfg": "how strictly the Pony picture follows the prompt (default 6.0): too high looks stiff or oversaturated",
     "zimage_steps": "sampling steps of the Z-Image repaint (default 8: Z-Image Turbo is distilled, more rarely helps)",
@@ -106,6 +109,11 @@ def parse_settings(text):
         return {}, ["設定區塊不是正確的 JSON，沒有套用"]
     if not isinstance(raw, dict):
         return {}, ["設定區塊要是一個 JSON 物件，沒有套用"]
+    return validate(raw)
+
+
+def validate(raw):
+    """(changes, notes) for a {key: value} dict: the whitelist and the ranges, the same for a settings block and the agent."""
     changes, notes = {}, []
     for key, value in raw.items():
         if key not in SETTINGS:
