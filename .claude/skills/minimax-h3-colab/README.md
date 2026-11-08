@@ -101,6 +101,7 @@ ComfyUI\.venv\Scripts\python.exe .claude\skills\minimax-h3-colab\scripts\run.py 
 | 參數 | 說明 |
 | --- | --- |
 | `--image` | 首幀圖（png／jpg／webp，≤ 50 MB）。**只能用本專案生成的虛構成人角色，或沒有人物的圖** |
+| `--end-image` | 尾幀圖（選填），影片最後一格會是這張圖（FL2VA）。規則同首幀；比例不同時會置中裁切並警告。job／manifest 用 `input.end_image`。prompt 會多一句 `<Picture 2>`，**還沒實機驗證效果** |
 | `--prompt` | 英文的鏡頭描述，原樣放進 H3 官方格式（寫法見 `prompts/video_prompt.md`） |
 | `--prompt-file` | 完整的 H3 I2VA prompt，原樣送出（要有 `<Picture 1>`） |
 | `--soundscape` / `--music` | H3 會同時生成音訊；music 預設 `N/A` |

@@ -1125,9 +1125,15 @@ def apply_constraints(description: str, constraints: tuple[str, ...]) -> str:
     return out
 
 
-def build_i2va_prompt(description: str, soundscape: str, music: str) -> str:
+# First + last frame (FL2VA): the text encoder tags a second picture as <Picture 2>; the node pins it to the
+# video's final frame. The wording of this line follows the single-frame line and still needs one live run.
+FL2VA_END_ALIGNMENT = "At the end of the target video, <Picture 2> (from [Shot 1]) is fully referenced."
+
+
+def build_i2va_prompt(description: str, soundscape: str, music: str, *, end_frame: bool = False) -> str:
+    alignment = f"{I2VA_ALIGNMENT} {FL2VA_END_ALIGNMENT}" if end_frame else I2VA_ALIGNMENT
     return (
-        f"{I2VA_ALIGNMENT}\n\n"
+        f"{alignment}\n\n"
         f"integrated_multimodal_description: [Shot 1] {description}\n\n"
         f"overall_soundscape: {soundscape}\n\n"
         f"non_diegetic_music: {music}"
@@ -1149,8 +1155,12 @@ def build_prompt(spec: JobSpec) -> str:
         if not text:
             raise InputError(f"prompt file is empty: {path}")
         pictures = {int(n) for n in re.findall(r"<Picture\s+(\d+)>", text)}
-        if pictures != {1}:
-            raise InputError("a full prompt must reference <Picture 1> (the first frame) and no other picture")
+        wanted = {1, 2} if spec.end_image else {1}
+        if pictures != wanted:
+            raise InputError(
+                "a full prompt must reference <Picture 1> (the first frame)"
+                + (" and <Picture 2> (the last frame)" if spec.end_image else " and no other picture")
+            )
         conflicts = constraint_conflicts(text, constraints)
         if conflicts:
             raise InputError(f"The prompt file contradicts the constraints: {conflicts}", code="PROMPT_REJECTED")
@@ -1164,6 +1174,7 @@ def build_prompt(spec: JobSpec) -> str:
             apply_constraints(description, constraints),
             spec.soundscape.strip() or DEFAULT_SOUNDSCAPE,
             spec.music.strip() or DEFAULT_MUSIC,
+            end_frame=bool(spec.end_image),
         )
     if len(text) > MAX_PROMPT_CHARS:
         raise InputError(f"prompt is {len(text)} characters; the limit is {MAX_PROMPT_CHARS}")
@@ -1203,6 +1214,7 @@ class JobSpec:
     scene_id: str | None = None
     mode: str = "first_frame"
     chain: bool = False
+    end_image: Path | str | None = None  # last frame; the mode must then be first_last_frame
 
     @classmethod
     def from_dict(cls, data: dict) -> JobSpec:
@@ -1212,6 +1224,7 @@ class JobSpec:
             prompt = {"description": prompt}
         chain = bool(data.get("chain", False))
         image = (data.get("input") or {}).get("image")
+        end_image = (data.get("input") or {}).get("end_image")
         if not image and not chain:
             raise InputError('job spec needs input.image (or "chain": true to continue the previous clip)')
         return cls(
@@ -1231,8 +1244,9 @@ class JobSpec:
             overwrite=bool(settings.get("overwrite", False)),
             job_id=data.get("job_id"),
             scene_id=data.get("scene_id"),
-            mode=settings.get("mode") or "first_frame",
+            mode=settings.get("mode") or ("first_last_frame" if end_image else "first_frame"),
             chain=chain,
+            end_image=end_image or None,
         )
 
     def to_dict(self) -> dict:
@@ -1240,7 +1254,10 @@ class JobSpec:
             "job_id": self.job_id,
             "scene_id": self.scene_id,
             "chain": self.chain,
-            "input": {"image": str(self.image) if self.image else None},
+            "input": {
+                "image": str(self.image) if self.image else None,
+                "end_image": str(self.end_image) if self.end_image else None,
+            },
             "prompt": {
                 "description": self.description,
                 "soundscape": self.soundscape,
@@ -1283,6 +1300,8 @@ class Prepared:
     warnings: list[str]
     chained_from: str | None = None
     remote_image_override: str | None = None
+    end_image: Path | None = None
+    end_image_size: tuple[int, int] | None = None
 
     @property
     def actual_seconds(self) -> float:
@@ -1301,6 +1320,14 @@ class Prepared:
             "remote_output": f"{self.remote_prefix}_output.mp4",
             "remote_last_frame": f"{self.remote_prefix}_last_frame.png",
             "comfy_image_name": f"h3_{self.job_id}_first_frame.png",
+            **(
+                {
+                    "remote_end_image": f"{self.remote_prefix}_end_frame{self.end_image.suffix.lower()}",
+                    "comfy_end_image_name": f"h3_{self.job_id}_end_frame.png",
+                }
+                if self.end_image is not None
+                else {}
+            ),
             "prompt": self.prompt,
             "width": self.width,
             "height": self.height,
@@ -1345,9 +1372,13 @@ def prepare(spec: JobSpec, config: dict, prober: Any, *, job_id: str, chain_sour
 
     A chained job takes its frame size from chain_source (the previous job) instead of reading an image."""
     warnings = []
-    if spec.mode != "first_frame":
-        raise InputError(f"mode {spec.mode!r} is not implemented; this phase does first_frame (I2VA) only")
+    if spec.mode not in ("first_frame", "first_last_frame"):
+        raise InputError(f"mode {spec.mode!r} is not implemented; use first_frame or first_last_frame")
+    if (spec.mode == "first_last_frame") != bool(spec.end_image):
+        raise InputError("mode first_last_frame and input.end_image (--end-image) go together")
     image: Path | None = None
+    end_image: Path | None = None
+    end_size: tuple[int, int] | None = None
     if spec.chain:
         if chain_source is None:
             raise InputError("a chained job needs the previous job of the same batch as its first frame")
@@ -1360,6 +1391,21 @@ def prepare(spec: JobSpec, config: dict, prober: Any, *, job_id: str, chain_sour
             raise InputError(f"not a readable image: {image} ({exc})") from exc
         if codec not in IMAGE_CODECS:
             raise InputError(f"{image.name} decodes as {codec!r}, not a still image")
+
+    if spec.end_image:
+        end_image = check_image_file(spec.end_image)
+        try:
+            end_w, end_h, end_codec = prober.image_info(end_image)
+        except ProbeError as exc:
+            raise InputError(f"not a readable image: {end_image} ({exc})") from exc
+        if end_codec not in IMAGE_CODECS:
+            raise InputError(f"{end_image.name} decodes as {end_codec!r}, not a still image")
+        end_size = (end_w, end_h)
+        if abs((end_w / end_h) / (img_w / img_h) - 1) > 0.02:
+            warnings.append(
+                f"the last frame is {end_w}x{end_h} but the first is {img_w}x{img_h}; the last frame is "
+                "center-cropped to the first frame's aspect ratio, so its edges are cut off"
+            )
 
     duration = config["video"]["default_duration"] if spec.duration is None else spec.duration
     try:
@@ -1430,6 +1476,8 @@ def prepare(spec: JobSpec, config: dict, prober: Any, *, job_id: str, chain_sour
         warnings=warnings,
         chained_from=chain_source.job_id if spec.chain and chain_source is not None else None,
         remote_image_override=chain_source.remote_job()["remote_last_frame"] if spec.chain and chain_source else None,
+        end_image=end_image,
+        end_image_size=end_size,
     )
 
 
@@ -1440,11 +1488,15 @@ def stage_work_dir(p: Prepared) -> dict[str, Path | None]:
     if p.image is not None:
         image = p.work_dir / f"first_frame{p.image.suffix.lower()}"
         shutil.copy2(p.image, image)
+    end_image = None
+    if p.end_image is not None:
+        end_image = p.work_dir / f"end_frame{p.end_image.suffix.lower()}"
+        shutil.copy2(p.end_image, end_image)
     job = p.work_dir / "job.json"
     job.write_text(json.dumps(p.remote_job(), ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
     script = p.work_dir / REMOTE_SCRIPT.name
     shutil.copy2(REMOTE_SCRIPT, script)
-    return {"image": image, "job": job, "script": script, "output": p.work_dir / "output.mp4"}
+    return {"image": image, "end_image": end_image, "job": job, "script": script, "output": p.work_dir / "output.mp4"}
 
 
 # --- the job state machine ---------------------------------------------------------------------------
@@ -1806,6 +1858,7 @@ def _record_prepared(run: JobRun, p: Prepared, spec: JobSpec) -> None:
     run.record.update(
         {
             "image": str(p.image) if p.image is not None else None,
+            "end_image": str(p.end_image) if p.end_image is not None else None,
             "chained_from": p.chained_from,
             "image_size": list(p.image_size),
             "duration": p.duration,
@@ -1861,6 +1914,15 @@ def _run_in_session(
         )
     else:
         run.log(f"first frame: the last frame of {p.chained_from}, already on the VM at {remote['remote_image']}")
+    if f.get("end_image") is not None:
+        upload_file(
+            transport,
+            session.name,
+            f["end_image"],
+            remote["remote_end_image"],
+            timeout=transfer,
+            on_line=run.log_remote,
+        )
     remote_job_path = f"{p.remote_prefix}_job.json"
     # Known only now: whether this session has Drive. The staged job file gets the storage block added.
     f["job"].write_text(

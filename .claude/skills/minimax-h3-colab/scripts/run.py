@@ -36,6 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--segments", type=int, help="split into N chained clips in one session (each starts from the last frame)"
     )
     p.add_argument("--image", "-i", help="first-frame image (png/jpg/webp)")
+    p.add_argument("--end-image", help="last-frame image (png/jpg/webp); the video ends on this picture")
     p.add_argument("--prompt", "-p", help="English shot description, kept verbatim (see prompts/video_prompt.md)")
     p.add_argument("--prompt-file", type=Path, help="complete H3 I2VA prompt, sent verbatim instead of --prompt")
     p.add_argument("--soundscape", help="overall_soundscape field (ambient and action sounds)")
@@ -67,6 +68,8 @@ def spec_from_args(args: argparse.Namespace) -> h3.JobSpec:
         spec = h3.JobSpec(image=args.image)
     overrides = {
         "image": args.image,
+        "end_image": args.end_image,
+        "mode": "first_last_frame" if args.end_image else None,
         "description": args.prompt,
         "prompt_file": args.prompt_file,
         "soundscape": args.soundscape,

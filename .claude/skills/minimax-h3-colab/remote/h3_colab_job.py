@@ -241,6 +241,22 @@ def build_graph(job, diffusion):
             "class_type": "ImageScaleToTotalPixels",
             "inputs": {"image": ["6", 0], "upscale_method": "nearest-exact", "megapixels": 1.0, "resolution_steps": 32},
         },
+        **(
+            {
+                "17": {"class_type": "LoadImage", "inputs": {"image": job["comfy_end_image_name"]}},
+                "18": {
+                    "class_type": "ImageScaleToTotalPixels",
+                    "inputs": {
+                        "image": ["17", 0],
+                        "upscale_method": "nearest-exact",
+                        "megapixels": 1.0,
+                        "resolution_steps": 32,
+                    },
+                },
+            }
+            if job.get("comfy_end_image_name")
+            else {}
+        ),
         "7": {
             "class_type": "MiniMaxH3ImageToVideo",
             "inputs": {
@@ -251,6 +267,7 @@ def build_graph(job, diffusion):
                 "width": job["width"],
                 "height": job["height"],
                 "length": job["frames"],
+                **({"last_frame": ["18", 0]} if job.get("comfy_end_image_name") else {}),
             },
         },
         "8": {"class_type": "BasicGuider", "inputs": {"model": ["2", 0], "conditioning": ["7", 0]}},
@@ -660,6 +677,11 @@ def main():
             raise StageError("INFERENCE_FAILED", "uploaded first frame not found: %s" % image)
         (COMFY / "input").mkdir(parents=True, exist_ok=True)
         shutil.copy2(image, COMFY / "input" / job["comfy_image_name"])
+        if job.get("comfy_end_image_name"):
+            end_image = Path(job["remote_end_image"])
+            if not end_image.is_file():
+                raise StageError("INFERENCE_FAILED", "uploaded last frame not found: %s" % end_image)
+            shutil.copy2(end_image, COMFY / "input" / job["comfy_end_image_name"])
 
         graph = build_graph(job, diffusion)
         changed = unexpected_inputs(graph, object_info)
