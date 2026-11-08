@@ -1,0 +1,68 @@
+{
+  "batch": "promo_11_karaoke-stills-v1",
+  "story_id": "promo_11_karaoke",
+  "style": "bible",
+  "identity": null,
+  "images": [
+    {
+      "scene": 1,
+      "letter": "A",
+      "seed": 5100011
+    },
+    {
+      "scene": 2,
+      "letter": "A",
+      "seed": 5100021
+    },
+    {
+      "scene": 3,
+      "letter": "A",
+      "seed": 5100031
+    },
+    {
+      "scene": 4,
+      "letter": "A",
+      "seed": 5100041
+    },
+    {
+      "scene": 5,
+      "letter": "A",
+      "seed": 5100051
+    },
+    {
+      "scene": 6,
+      "letter": "A",
+      "seed": 5100061
+    },
+    {
+      "scene": 1,
+      "letter": "B",
+      "seed": 5100012
+    },
+    {
+      "scene": 2,
+      "letter": "B",
+      "seed": 5100022
+    },
+    {
+      "scene": 3,
+      "letter": "B",
+      "seed": 5100032
+    },
+    {
+      "scene": 4,
+      "letter": "B",
+      "seed": 5100042
+    },
+    {
+      "scene": 5,
+      "letter": "B",
+      "seed": 5100052
+    },
+    {
+      "scene": 6,
+      "letter": "B",
+      "seed": 5100062
+    }
+  ]
+}

@@ -1,0 +1,183 @@
+{
+  "job_id": "cafe-demo-v3-sc02",
+  "scene_id": "cafe_01/scene_02",
+  "status": "COMPLETED",
+  "started_at": "2026-10-24T11:39:42+0800",
+  "finished_at": "2026-10-24T11:47:31+0800",
+  "elapsed_seconds": 469.7,
+  "stage_seconds": {
+    "PENDING": 0.0,
+    "PREPARING": 0.5,
+    "CONNECTING_COLAB": 55.9,
+    "UPLOADING": 5.9,
+    "LOADING_MODEL": 231.2,
+    "INFERENCE": 166.5,
+    "DOWNLOADING": 7.4,
+    "VALIDATING": 0.1,
+    "COMPLETED": 2.2
+  },
+  "error_code": null,
+  "error": null,
+  "hint": null,
+  "failed_stage": null,
+  "warnings": [],
+  "log": "D:\\AI-Image-Lab\\output\\logs\\cafe-demo-v3-sc02.log",
+  "batch_id": "neutral-fill-cafe2-bakery5-guesthouse-v1",
+  "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\images\\scene_02\\master.png",
+  "chained_from": null,
+  "image_size": [
+    720,
+    1280
+  ],
+  "duration": 5.0,
+  "frames": 124,
+  "actual_seconds": 5.167,
+  "resolution": "768x1376",
+  "seed": 174604279302522,
+  "gpu_requested": "A100",
+  "high_mem": true,
+  "timeout_seconds": 3600,
+  "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_02\\clip_v1.mp4",
+  "prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] The barista in the first frame looks down at the latte with gentle steam on the counter in front of her, then lifts her eyes to the viewer with a soft smile. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這杯是我們的招牌拿鐵。</d> Then she smiles and the steam keeps rising from the cup. The camera holds a steady shot.\n\noverall_soundscape: Cafe room tone with a soft espresso machine hiss and a cup set down gently on wood, her clear voice in front.\n\nnon_diegetic_music: N/A",
+  "spec": {
+    "job_id": "cafe-demo-v3-sc02",
+    "scene_id": "cafe_01/scene_02",
+    "chain": false,
+    "input": {
+      "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\images\\scene_02\\master.png"
+    },
+    "prompt": {
+      "description": "The barista in the first frame looks down at the latte with gentle steam on the counter in front of her, then lifts her eyes to the viewer with a soft smile. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這杯是我們的招牌拿鐵。</d> Then she smiles and the steam keeps rising from the cup. The camera holds a steady shot.",
+      "soundscape": "Cafe room tone with a soft espresso machine hiss and a cup set down gently on wood, her clear voice in front.",
+      "music": "",
+      "prompt_file": null,
+      "constraints": []
+    },
+    "settings": {
+      "mode": "first_frame",
+      "duration": 5,
+      "resolution": "auto",
+      "seed": null,
+      "gpu": null,
+      "high_mem": null,
+      "timeout": null,
+      "overwrite": false
+    },
+    "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_02\\clip_v1.mp4"
+  },
+  "transport": "docker",
+  "session": "h3-neutral-fill-cafe2-bakery5-guesthouse-v1",
+  "session_reused": false,
+  "cli_version": "Version: 0.7.4",
+  "cu_rate_per_hour": 6.77,
+  "cu_balance_before": 181.79,
+  "persistence": "drive",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "gpu_info": {
+    "capability": "8.0",
+    "cuda": "13.0",
+    "free_disk_gib": 193.2,
+    "name": "NVIDIA A100-SXM4-80GB",
+    "torch": "2.11.0+cu130",
+    "vram_gib": 79.3
+  },
+  "comfyui_commit": "7cebca52227c63b4180ceed448cbd7ad22903b6d",
+  "remote_seconds": {
+    "setup": 23.0,
+    "download": 177.3,
+    "comfyui_start": 24.0,
+    "inference": 165.1,
+    "total": 394.3
+  },
+  "remote_models": [
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 0.56,
+      "name": "minimax_h3_audio_vae_fp32.safetensors",
+      "seconds": 6.2
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 0.58,
+      "name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+      "seconds": 16.2
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 4.85,
+      "name": "minimax_h3_video_vae_fp16.safetensors",
+      "seconds": 62.8
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 14.61,
+      "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "seconds": 141.2
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 19.53,
+      "name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "seconds": 173.2
+    }
+  ],
+  "model_actions": {
+    "minimax_h3_audio_vae_fp32.safetensors": "downloaded",
+    "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors": "downloaded",
+    "minimax_h3_video_vae_fp16.safetensors": "downloaded",
+    "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": "downloaded",
+    "minimax_h3_fl2va_pruned_int8_convrot.safetensors": "downloaded"
+  },
+  "remote_config": {
+    "diffusion": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    "lora": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+    "lowvram": false,
+    "model_gib": {
+      "minimax_h3_audio_vae_fp32.safetensors": 0.56,
+      "minimax_h3_fl2va_pruned_int8_convrot.safetensors": 19.53,
+      "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors": 0.58,
+      "minimax_h3_video_vae_fp16.safetensors": 4.85,
+      "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": 14.61
+    },
+    "sampler": "euler",
+    "scheduler": "beta",
+    "steps": 8,
+    "text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+  },
+  "vram_peak_mib": 42078,
+  "drive_output": "outputs/videos/clip_v1.mp4",
+  "remote_last_frame": "/content/h3_cafe-demo-v3-sc02_last_frame.png",
+  "bytes": 1961562,
+  "last_frame": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_02\\clip_v1.last_frame.png",
+  "ffprobe": {
+    "video_codec": "h264",
+    "width": 768,
+    "height": 1376,
+    "pix_fmt": "yuv420p",
+    "fps": 24.0,
+    "nb_frames": 124,
+    "video_duration": 5.166667,
+    "audio_codec": "aac",
+    "audio_sample_rate": 32000,
+    "audio_channels": 2,
+    "format_duration": 5.166667,
+    "size": 1961562
+  },
+  "cu_balance_after": 181.36,
+  "cu_used_measured": 0.43,
+  "session_seconds": 464.9,
+  "cu_estimated": 0.874,
+  "session_status": "stopped",
+  "drive_saved": {
+    "flushed": true,
+    "model_sync": {},
+    "error": null,
+    "flush_seconds": 3.2,
+    "seconds": 8.0
+  }
+}

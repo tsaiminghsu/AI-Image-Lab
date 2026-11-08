@@ -1,0 +1,27 @@
+{
+  "batch": "promo_12_night_market-stills-v2",
+  "jobs": [
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third holding up a few plastic rings, the chicken bag under his other arm, the row of glowing red paper lanterns on the right. Characters: a young adult Taiwanese man in his mid-twenties with a youthful fresh face and smooth clear skin, tweed cut hairstyle, deep-set eyes, sharp jawline, athletic build, a navy jacket over a white tee and blue jeans. The man holds up a few plastic rings in one hand at a ring-toss stall out of frame on the left, about to throw, then turns his head to grin at the viewer, the chicken bag tucked under his other arm. Setting: a quiet corner of a night market street at night, a row of plain red paper lanterns with no writing glowing above, small food stalls with blank awnings in soft focus, a clean uncluttered lane, nobody else in sight. Lighting: warm lantern light from the right on his face, a deep blue night sky, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5200041,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred holding up a few plastic rings, the chicken bag under his other arm, the row of glowing red paper lanterns on the right. Characters: a young adult Taiwanese man in his mid-twenties with a youthful fresh face and smooth clear skin, tweed cut hairstyle, deep-set eyes, sharp jawline, athletic build, a navy jacket over a white tee and blue jeans. The man holds up a few plastic rings in one hand at a ring-toss stall out of frame on the left, about to throw, then turns his head to grin at the viewer, the chicken bag tucked under his other arm. Setting: a quiet corner of a night market street at night, a row of plain red paper lanterns with no writing glowing above, small food stalls with blank awnings in soft focus, a clean uncluttered lane, nobody else in sight. Lighting: warm lantern light from the right on his face, a deep blue night sky, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5200042,
+      "solo": true,
+      "allow_text": false
+    }
+  ]
+}

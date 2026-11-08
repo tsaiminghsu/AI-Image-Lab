@@ -1,0 +1,184 @@
+{
+  "job_id": "guesthouse-demo-v1-sc03",
+  "scene_id": "guesthouse/scene_03",
+  "status": "COMPLETED",
+  "started_at": "2026-10-24T11:39:42+0800",
+  "finished_at": "2026-10-24T11:59:55+0800",
+  "elapsed_seconds": 179.3,
+  "stage_seconds": {
+    "PENDING": 0.2,
+    "PREPARING": 0.2,
+    "QUEUED": 1034.0,
+    "CONNECTING_COLAB": 0.0,
+    "UPLOADING": 6.2,
+    "LOADING_MODEL": 4.5,
+    "INFERENCE": 156.3,
+    "DOWNLOADING": 9.2,
+    "VALIDATING": 0.0,
+    "COMPLETED": 2.4
+  },
+  "error_code": null,
+  "error": null,
+  "hint": null,
+  "failed_stage": null,
+  "warnings": [],
+  "log": "D:\\AI-Image-Lab\\output\\logs\\guesthouse-demo-v1-sc03.log",
+  "batch_id": "neutral-fill-cafe2-bakery5-guesthouse-v1",
+  "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\video_inputs\\guest_03\\master.png",
+  "chained_from": null,
+  "image_size": [
+    720,
+    1280
+  ],
+  "duration": 5.0,
+  "frames": 124,
+  "actual_seconds": 5.167,
+  "resolution": "768x1376",
+  "seed": 4136594219839,
+  "gpu_requested": "A100",
+  "high_mem": true,
+  "timeout_seconds": 3600,
+  "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\guest_03\\clip_v1.mp4",
+  "prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] The host in the first frame holds out a room key toward the viewer with one hand and smiles in welcome. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這是你的房卡，請收好。</d> Then she keeps her hand extended with a friendly smile. The camera holds a steady shot.\n\noverall_soundscape: Quiet guesthouse lobby room tone, her clear voice in front.\n\nnon_diegetic_music: N/A",
+  "spec": {
+    "job_id": "guesthouse-demo-v1-sc03",
+    "scene_id": "guesthouse/scene_03",
+    "chain": false,
+    "input": {
+      "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\video_inputs\\guest_03\\master.png"
+    },
+    "prompt": {
+      "description": "The host in the first frame holds out a room key toward the viewer with one hand and smiles in welcome. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這是你的房卡，請收好。</d> Then she keeps her hand extended with a friendly smile. The camera holds a steady shot.",
+      "soundscape": "Quiet guesthouse lobby room tone, her clear voice in front.",
+      "music": "",
+      "prompt_file": null,
+      "constraints": []
+    },
+    "settings": {
+      "mode": "first_frame",
+      "duration": 5,
+      "resolution": "auto",
+      "seed": null,
+      "gpu": null,
+      "high_mem": null,
+      "timeout": null,
+      "overwrite": false
+    },
+    "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\guest_03\\clip_v1.mp4"
+  },
+  "transport": "docker",
+  "session_reused": true,
+  "session": "h3-neutral-fill-cafe2-bakery5-guesthouse-v1",
+  "cli_version": "Version: 0.7.4",
+  "cu_rate_per_hour": 6.77,
+  "cu_balance_before": 180.24,
+  "persistence": "drive",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "gpu_info": {
+    "capability": "8.0",
+    "cuda": "13.0",
+    "free_disk_gib": 151.1,
+    "name": "NVIDIA A100-SXM4-80GB",
+    "torch": "2.11.0+cu130",
+    "vram_gib": 79.3
+  },
+  "comfyui_commit": "7cebca52227c63b4180ceed448cbd7ad22903b6d",
+  "remote_seconds": {
+    "setup": 0.0,
+    "download": 0.0,
+    "comfyui_start": 0.0,
+    "inference": 155.1,
+    "total": 155.9
+  },
+  "remote_models": [
+    {
+      "action": "cached",
+      "cached": true,
+      "gib": 19.53,
+      "name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "seconds": 0.0
+    },
+    {
+      "action": "cached",
+      "cached": true,
+      "gib": 14.61,
+      "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "seconds": 0.0
+    },
+    {
+      "action": "cached",
+      "cached": true,
+      "gib": 4.85,
+      "name": "minimax_h3_video_vae_fp16.safetensors",
+      "seconds": 0.0
+    },
+    {
+      "action": "cached",
+      "cached": true,
+      "gib": 0.56,
+      "name": "minimax_h3_audio_vae_fp32.safetensors",
+      "seconds": 0.0
+    },
+    {
+      "action": "cached",
+      "cached": true,
+      "gib": 0.58,
+      "name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+      "seconds": 0.0
+    }
+  ],
+  "model_actions": {
+    "minimax_h3_fl2va_pruned_int8_convrot.safetensors": "cached",
+    "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": "cached",
+    "minimax_h3_video_vae_fp16.safetensors": "cached",
+    "minimax_h3_audio_vae_fp32.safetensors": "cached",
+    "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors": "cached"
+  },
+  "remote_config": {
+    "diffusion": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    "lora": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+    "lowvram": false,
+    "model_gib": {
+      "minimax_h3_audio_vae_fp32.safetensors": 0.56,
+      "minimax_h3_fl2va_pruned_int8_convrot.safetensors": 19.53,
+      "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors": 0.58,
+      "minimax_h3_video_vae_fp16.safetensors": 4.85,
+      "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": 14.61
+    },
+    "sampler": "euler",
+    "scheduler": "beta",
+    "steps": 8,
+    "text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+  },
+  "vram_peak_mib": 45478,
+  "drive_output": "outputs/videos/clip_v1.mp4",
+  "remote_last_frame": "/content/h3_guesthouse-demo-v1-sc03_last_frame.png",
+  "bytes": 1938917,
+  "last_frame": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\guest_03\\clip_v1.last_frame.png",
+  "ffprobe": {
+    "video_codec": "h264",
+    "width": 768,
+    "height": 1376,
+    "pix_fmt": "yuv420p",
+    "fps": 24.0,
+    "nb_frames": 124,
+    "video_duration": 5.166667,
+    "audio_codec": "aac",
+    "audio_sample_rate": 32000,
+    "audio_channels": 2,
+    "format_duration": 5.166667,
+    "size": 1938917
+  },
+  "cu_balance_after": 179.67,
+  "cu_used_measured": 0.57,
+  "session_seconds": 178.7,
+  "cu_estimated": 0.336,
+  "session_status": "stopped",
+  "drive_saved": {
+    "flushed": true,
+    "model_sync": {},
+    "error": null,
+    "flush_seconds": 3.2,
+    "seconds": 8.0
+  }
+}

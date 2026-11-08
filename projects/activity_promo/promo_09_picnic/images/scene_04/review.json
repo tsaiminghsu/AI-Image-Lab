@@ -1,9 +1,9 @@
 {
   "story_id": "promo_09_picnic",
   "scene_id": "scene_04",
-  "status": "HUMAN_REVIEW",
-  "approved_candidate": null,
-  "notes": "",
+  "status": "APPROVED",
+  "approved_candidate": "candidate_02.png",
+  "notes": "使用者在 review_sheet.html 選 B（2026-10-20）",
   "history": [
     {
       "status": "CANDIDATES_READY",
@@ -12,6 +12,11 @@
     {
       "status": "HUMAN_REVIEW",
       "at": "2026-10-08T23:18:39+08:00"
+    },
+    {
+      "status": "APPROVED",
+      "at": "2026-10-20T21:16:07+08:00"
     }
-  ]
+  ],
+  "decided_via": "cli"
 }

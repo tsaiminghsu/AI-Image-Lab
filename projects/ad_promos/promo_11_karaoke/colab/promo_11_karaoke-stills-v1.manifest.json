@@ -1,0 +1,137 @@
+{
+  "batch": "promo_11_karaoke-stills-v1",
+  "jobs": [
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third seated on the sofa turning his head to the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man sits on the sofa as the room lights dim, turning his head to the viewer with an eager grin, the coloured glow on the right. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100011,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium close-up of his face and shoulders, the man on the left third holding a microphone down in his lap, looking sincerely at the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man holds a black microphone down in his lap and looks at the viewer sincerely. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100021,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third holding one microphone up and offering a second toward the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man lifts one microphone in his right hand and holds a second microphone out toward the viewer with his left, a bright smile. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100031,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third laughing and clapping to a beat, the microphone tucked under his arm, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man laughs and claps along to a beat, the microphone tucked under one arm, rocking his shoulders. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100041,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium close-up of his face and shoulders, the man on the left third sitting close, his face turned a little to the side, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man slides closer along the sofa, the microphone in his hand, his face turned a little to the side toward the viewer. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100051,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third leaning back on the sofa hugging the microphone against his chest, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man leans back on the sofa hugging the microphone against his chest, smiling contentedly at the viewer. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100061,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred seated on the sofa turning his head to the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man sits on the sofa as the room lights dim, turning his head to the viewer with an eager grin, the coloured glow on the right. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100012,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium close-up of his face and shoulders, the man centred holding a microphone down in his lap, looking sincerely at the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man holds a black microphone down in his lap and looks at the viewer sincerely. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100022,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred holding one microphone up and offering a second toward the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man lifts one microphone in his right hand and holds a second microphone out toward the viewer with his left, a bright smile. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100032,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred laughing and clapping to a beat, the microphone tucked under his arm, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man laughs and claps along to a beat, the microphone tucked under one arm, rocking his shoulders. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100042,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium close-up of his face and shoulders, the man centred sitting close, his face turned a little to the side, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man slides closer along the sofa, the microphone in his hand, his face turned a little to the side toward the viewer. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100052,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred leaning back on the sofa hugging the microphone against his chest, the soft coloured glow of the screen (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans. The man leans back on the sofa hugging the microphone against his chest, smiling contentedly at the viewer. Setting: a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight. Lighting: dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5100062,
+      "solo": true,
+      "allow_text": false
+    }
+  ]
+}

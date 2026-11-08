@@ -1,0 +1,272 @@
+{
+  "schema": 1,
+  "story_id": "promo_10_games",
+  "number": 10,
+  "title": "Game night together",
+  "title_zh": "一起玩遊戲",
+  "genre": "社群宣傳片 / 第一人稱約會",
+  "hook": "約會去哪，你來選",
+  "scene_count": 6,
+  "seed_base": 5000000,
+  "source": "Lines are copied from ai-companion backend/app/activities (outings.py fallback, choice_lines, closing_lines); a change there is not picked up here. The lines are spoken by the character (H3 dialogue), not burned in as subtitles (promo.subtitles = false). The face is a randomly picked key visual of projects/ad_keyvisuals (kv-m1-games-a), picked by Claude at the user's request on 2026-10-11, not chosen by the user. The television screen is never in frame (it would show invented game graphics): only its glow.",
+  "characters": {
+    "man": {
+      "label": "新男1",
+      "character_key": "m1",
+      "description": "a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants",
+      "gpt_same": "Same man as the reference image above, same face and hair.",
+      "gpt_reference": "Create a photorealistic portrait photo of {description}, for use as a consistent character reference. Natural skin texture, soft daylight, neutral background, waist-up, looking at the camera with a relaxed smile. Vertical 9:16 frame. Only one person, no text, no logos.",
+      "gpt_outfit": "beige hoodie and beige sweatpants"
+    }
+  },
+  "promo": {
+    "hook": "約會去哪，你來選",
+    "end_card": {
+      "label": "AI Companion",
+      "phrase": "每一步，都由你決定",
+      "translation": "16 種約會情境",
+      "note": "即將推出｜18 歲以上｜角色為虛構"
+    },
+    "gpt_suffix": "Photorealistic, natural skin texture, shallow depth of field. His face is clearly lit. Only one person in the frame, no crowd, no text or signs, no logos. Vertical 9:16.",
+    "subtitles": false,
+    "on_screen_text": false,
+    "ai_label": false,
+    "label_note": "The user chose (2026-10-04) to leave the AI label and every on-screen line off the video. The MiniMax H3 licence asks public releases to say the content is machine-generated, so the label has to be given where it is published: the platform's AI-content toggle and the post text."
+  },
+  "continuity": "Same living room and evening light in every shot (lamp warm on the left, television glow cool on the right). Same outfit in every shot: beige hoodie, beige sweatpants. The black controller is in shots 1-5; the drink cup only in shot 3. The television is never in frame: its glow comes from the right. Every shot ends facing the viewer.",
+  "continuity_check": {
+    "time_order": [
+      "living room evening"
+    ],
+    "prop": "controller",
+    "prop_shots": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "landmark_word": "television"
+  },
+  "scenes": [
+    {
+      "scene": 1,
+      "title": "沙發上，他握著手把挑釁",
+      "beat_zh": "客廳沙發，他握著手把，挑釁地看著你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man sits on the sofa holding a black game controller with both hands, a challenging smirk at the viewer, the soft television glow on the right of the frame.",
+      "setting": "a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly behind the sofa, the television is in front of the sofa out of frame on the right and not visible, a clean uncluttered room, nobody else in sight",
+      "lighting": "a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man on the left third seated on the sofa holding the controller with both hands, looking toward the television, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face",
+        "B": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man centred seated on the sofa holding the controller with both hands, looking toward the television, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face",
+        "C": "first-person point of view from the sofa beside him, slightly low camera angle, three-quarter view, medium shot from the waist up, the man centred seated on the sofa holding the controller with both hands, looking toward the television, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face",
+        "D": "first-person point of view at eye level from the sofa beside him, a little further back, three-quarter view, medium shot from the waist up, the man just left of centre seated on the sofa holding the controller with both hands, looking toward the television, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face"
+      },
+      "overlay": {
+        "caption": "先說好，我可不會手下留情。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his beige hoodie and beige sweatpants, sits on the sofa holding a black game controller with both hands, his eyes on the television out of frame on the right, a challenging smirk. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 先說好，我可不會手下留情。</d> Then he turns his head to the viewer beside him, raises one eyebrow and grins, tightening his grip on the controller. The camera holds a steady shot.",
+        "soundscape": "Quiet living room in the evening: a faint low hum and the soft click of controller buttons, with his clear voice in front. Near the end, a soft click of a controller button sounds.",
+        "duration": 5
+      },
+      "spoken": "先說好，我可不會手下留情。",
+      "time_of_day": "living room, evening",
+      "props": "a black game controller (shots 1-5)",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the soft television glow, on the right",
+      "enters_on": "seated on the sofa holding the controller, facing the viewer",
+      "exits_on": "grinning at the viewer, the controller in both hands",
+      "sound_bridge": "Near the end, a soft click of a controller button sounds."
+    },
+    {
+      "scene": 2,
+      "title": "他指向電視，興奮轉頭",
+      "beat_zh": "他指著前方電視的方向，興奮地轉頭看你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man points to the right, toward the television out of frame, then turns to the viewer excited, the controller in his other hand.",
+      "setting": "a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly behind the sofa, the television is in front of the sofa out of frame on the right and not visible, a clean uncluttered room, nobody else in sight",
+      "lighting": "a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man on the left third seated, pointing to the right toward the television with one hand, the controller in the other, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face",
+        "B": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man centred seated, pointing to the right toward the television with one hand, the controller in the other, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face",
+        "C": "first-person point of view from the sofa beside him, slightly low camera angle, three-quarter view, medium shot from the waist up, the man centred seated, pointing to the right toward the television with one hand, the controller in the other, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face",
+        "D": "first-person point of view at eye level from the sofa beside him, a little further back, three-quarter view, medium shot from the waist up, the man just left of centre seated, pointing to the right toward the television with one hand, the controller in the other, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face"
+      },
+      "overlay": {
+        "caption": "派對遊戲最容易吵架了，好期待。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his beige hoodie and beige sweatpants, points to the right toward the television out of frame with one hand, the controller in the other, then turns to the viewer. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 派對遊戲最容易吵架了，好期待。</d> Then he turns back to the viewer with bright eyes and an excited laugh. The camera holds a steady shot.",
+        "soundscape": "Quiet living room in the evening: a faint low hum and the soft click of controller buttons, with his clear voice in front. Near the end, a soft cheerful chime of a game menu sounds from the right.",
+        "duration": 5
+      },
+      "spoken": "派對遊戲最容易吵架了，好期待。",
+      "time_of_day": "living room, evening",
+      "props": "a black game controller (shots 1-5)",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the soft television glow, on the right",
+      "enters_on": "grinning at the viewer, the controller in both hands",
+      "exits_on": "turned to the viewer, excited, the controller in one hand",
+      "sound_bridge": "Near the end, a soft cheerful chime of a game menu sounds from the right."
+    },
+    {
+      "scene": 3,
+      "transition_in": "cut",
+      "title": "他舉起飲料杯",
+      "beat_zh": "他舉起一杯飲料比了比，說要喝最大杯的。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man raises a plain paper drink cup beside his face with a cheeky smile, the controller resting in his lap.",
+      "setting": "a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly behind the sofa, the television is in front of the sofa out of frame on the right and not visible, a clean uncluttered room, nobody else in sight",
+      "lighting": "a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium close-up of his face and shoulders, the man on the left third turned toward the viewer beside him, holding a plain paper drink cup up beside his face, the controller in his lap, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face",
+        "B": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium close-up of his face and shoulders, the man centred turned toward the viewer beside him, holding a plain paper drink cup up beside his face, the controller in his lap, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face",
+        "C": "first-person point of view from the sofa beside him, slightly low camera angle, three-quarter view, medium close-up of his face and shoulders, the man centred turned toward the viewer beside him, holding a plain paper drink cup up beside his face, the controller in his lap, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face",
+        "D": "first-person point of view at eye level from the sofa beside him, a little further back, three-quarter view, medium close-up of his face and shoulders, the man just left of centre turned toward the viewer beside him, holding a plain paper drink cup up beside his face, the controller in his lap, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face"
+      },
+      "overlay": {
+        "caption": "好，我要喝最大杯的。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his beige hoodie and beige sweatpants, holds a plain paper drink cup up beside his face with a cheeky smile, the controller in his lap. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 好，我要喝最大杯的。</d> Then he gives the cup a little shake and laughs at the viewer. The camera holds a steady shot.",
+        "soundscape": "Quiet living room in the evening: a faint low hum and the soft click of controller buttons, with his clear voice in front. Near the end, ice rattles softly in the cup.",
+        "duration": 5
+      },
+      "spoken": "好，我要喝最大杯的。",
+      "time_of_day": "living room, evening",
+      "props": "a black game controller and a plain paper drink cup",
+      "screen_direction": "right",
+      "framing": "close",
+      "landmark": "the soft television glow, on the right",
+      "enters_on": "turned to the viewer, excited, the controller in one hand",
+      "exits_on": "smiling at the viewer, the drink cup beside his face",
+      "sound_bridge": "Near the end, ice rattles softly in the cup."
+    },
+    {
+      "scene": 4,
+      "transition_in": "cut",
+      "title": "他專心按手把，鬆一口氣",
+      "beat_zh": "他身體前傾專心按手把，最後鬆一口氣轉向你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man leans forward pressing the controller buttons with fast thumbs, his eyes on the television out of frame on the right, then exhales and turns to the viewer.",
+      "setting": "a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly behind the sofa, the television is in front of the sofa out of frame on the right and not visible, a clean uncluttered room, nobody else in sight",
+      "lighting": "a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man on the left third leaning forward over the controller, his eyes on the television, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face",
+        "B": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man centred leaning forward over the controller, his eyes on the television, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face",
+        "C": "first-person point of view from the sofa beside him, slightly low camera angle, three-quarter view, medium shot from the waist up, the man centred leaning forward over the controller, his eyes on the television, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face",
+        "D": "first-person point of view at eye level from the sofa beside him, a little further back, three-quarter view, medium shot from the waist up, the man just left of centre leaning forward over the controller, his eyes on the television, his face turned toward the right edge of the frame where the television is, no television visible in the frame, a cool flickering glow from the television falling on his face"
+      },
+      "overlay": {
+        "caption": "好險！謝謝你救了我。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his beige hoodie and beige sweatpants, leans forward over the controller, pressing buttons with fast thumbs, his eyes on the television out of frame on the right. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 好險！謝謝你救了我。</d> Then he sits back with a relieved exhale and turns to the viewer with a grateful smile. The camera holds a steady shot.",
+        "soundscape": "Quiet living room in the evening: a faint low hum and the soft click of controller buttons, with his clear voice in front. Near the end, a quick burst of button clicks sounds.",
+        "duration": 5
+      },
+      "spoken": "好險！謝謝你救了我。",
+      "time_of_day": "living room, evening",
+      "props": "a black game controller (shots 1-5)",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the soft television glow, on the right",
+      "enters_on": "smiling at the viewer, the drink cup beside his face",
+      "exits_on": "turned to the viewer with a relieved smile, the controller in his hands",
+      "sound_bridge": "Near the end, a quick burst of button clicks sounds."
+    },
+    {
+      "scene": 5,
+      "transition_in": "cut",
+      "title": "他放下手把，要擊掌",
+      "beat_zh": "他放下手把，舉手要跟你擊掌。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man puts the controller down on the sofa and raises one open hand toward the viewer for a high five, a big grin.",
+      "setting": "a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly behind the sofa, the television is in front of the sofa out of frame on the right and not visible, a clean uncluttered room, nobody else in sight",
+      "lighting": "a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man on the left third turned toward the viewer beside him, one open hand raised for a high five, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face",
+        "B": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man centred turned toward the viewer beside him, one open hand raised for a high five, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face",
+        "C": "first-person point of view from the sofa beside him, slightly low camera angle, three-quarter view, medium shot from the waist up, the man centred turned toward the viewer beside him, one open hand raised for a high five, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face",
+        "D": "first-person point of view at eye level from the sofa beside him, a little further back, three-quarter view, medium shot from the waist up, the man just left of centre turned toward the viewer beside him, one open hand raised for a high five, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face"
+      },
+      "overlay": {
+        "caption": "耶！擊掌！"
+      },
+      "video": {
+        "description": "The man in the first frame, in his beige hoodie and beige sweatpants, puts the controller down on the sofa and raises one open hand toward the viewer for a high five, a big grin. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 耶！擊掌！</d> Then he waves the raised hand once, laughing, and looks at the viewer. The camera holds a steady shot.",
+        "soundscape": "Quiet living room in the evening: a faint low hum and the soft click of controller buttons, with his clear voice in front. Near the end, a bright victory jingle plays softly from the right.",
+        "duration": 5
+      },
+      "spoken": "耶！擊掌！",
+      "time_of_day": "living room, evening",
+      "props": "a black game controller (shots 1-5)",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the soft television glow, on the right",
+      "enters_on": "turned to the viewer with a relieved smile, the controller in his hands",
+      "exits_on": "grinning at the viewer, one hand raised",
+      "sound_bridge": "Near the end, a bright victory jingle plays softly from the right."
+    },
+    {
+      "scene": 6,
+      "title": "他癱在沙發上笑",
+      "beat_zh": "他癱在沙發上笑，說贏的感覺真好。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man slumps back into the sofa laughing, relaxed, one arm along the back of the sofa, the controller on the cushion beside him.",
+      "setting": "a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly behind the sofa, the television is in front of the sofa out of frame on the right and not visible, a clean uncluttered room, nobody else in sight",
+      "lighting": "a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man on the left third slumped back into the sofa, laughing, his face turned toward the viewer beside him, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face",
+        "B": "first-person point of view at eye level from the sofa beside him, three-quarter view, medium shot from the waist up, the man centred slumped back into the sofa, laughing, his face turned toward the viewer beside him, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face",
+        "C": "first-person point of view from the sofa beside him, slightly low camera angle, three-quarter view, medium shot from the waist up, the man centred slumped back into the sofa, laughing, his face turned toward the viewer beside him, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face",
+        "D": "first-person point of view at eye level from the sofa beside him, a little further back, three-quarter view, medium shot from the waist up, the man just left of centre slumped back into the sofa, laughing, his face turned toward the viewer beside him, the television out of frame on the right and not visible in the frame, a cool flickering glow from the television falling on his face"
+      },
+      "overlay": {
+        "caption": "贏的感覺真好，今天好過癮。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his beige hoodie and beige sweatpants, slumps back into the sofa laughing, one arm along the back of the sofa. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 贏的感覺真好，今天好過癮。</d> Then he lets out a long happy breath and smiles at the viewer. The camera holds a steady shot.",
+        "soundscape": "Quiet living room in the evening: a faint low hum and the soft click of controller buttons, with his clear voice in front. Near the end, the room settles into a quiet hum.",
+        "duration": 5
+      },
+      "spoken": "贏的感覺真好，今天好過癮。",
+      "time_of_day": "living room, evening",
+      "props": "nothing in his hands",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the soft television glow, on the right",
+      "enters_on": "grinning at the viewer, one hand raised",
+      "exits_on": "smiling contentedly at the viewer, slumped on the sofa",
+      "sound_bridge": "Near the end, the room settles into a quiet hum."
+    }
+  ]
+}

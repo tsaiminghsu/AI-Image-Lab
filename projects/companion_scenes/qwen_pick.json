@@ -1,0 +1,391 @@
+{
+  "entries": {
+    "ruoxi_old_street_lanterns": {
+      "pictures": {
+        "A": {
+          "seen": "A woman in a trench coat stands on a street with red lanterns, but other people are visible in the background.",
+          "passed": false,
+          "failed": [
+            "exactly one person in the whole picture, with nobody else in the background or in the distance"
+          ],
+          "missing": [],
+          "score": 0.857
+        },
+        "B": {
+          "seen": "A woman stands in the foreground of a street lined with red lanterns, with other people visible in the background.",
+          "passed": false,
+          "failed": [
+            "exactly one person in the whole picture, with nobody else in the background or in the distance"
+          ],
+          "missing": [],
+          "score": 0.857
+        },
+        "C": {
+          "seen": "A woman stands in a narrow street lined with glowing red lanterns, wearing a trench coat and jeans, with a calm, evening atmosphere.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "D": {
+          "seen": "A woman stands in a narrow street lined with red lanterns, wearing a trench coat and jeans, with a calm, smiling expression.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    },
+    "shopping_street_day": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of a quiet pedestrian shopping street on a sunny afternoon, with no people visible.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A photorealistic image of a quiet, sunlit pedestrian shopping street lined with modern storefronts and potted plants, with no visible people or readable text.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    },
+    "clothing_rack": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of a small, bright clothing boutique with clothes on a rack and a table.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A real photograph of the inside of a small, bright clothing boutique with wooden racks of shirts and a table of folded clothes.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": "A",
+      "why": "平手，並排比較選 A：The first image matches the description more closely with a single, well-lit rack of pastel shirts and sweaters, a table of folded clothes, and a warm, inviting atmosphere, while the second image incl"
+    },
+    "fitting_room": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of a boutique fitting room corner with a curtain, a hanger, and a stool.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A real photograph of a boutique fitting room corner with a curtain, a hanger, and a stool.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    },
+    "train_window": {
+      "pictures": {
+        "A": {
+          "seen": "An empty train carriage with blue seats and a view of green fields and mountains outside the windows.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A real photograph of the interior of a train carriage with blue seats and windows showing a green landscape outside.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    },
+    "mountain_trail": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of a forest hiking trail with wooden steps leading up a green mountainside, with no people or readable words visible.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A real photograph of a forest hiking trail with wooden steps leading up a green mountainside, surrounded by tall trees and moss.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": "B",
+      "why": "平手，並排比較選 B：The first image matches the description of a forest hiking trail with wooden steps leading up a green mountainside, tall cedar trees, soft mist between the trunks, morning light, and the trail empty m"
+    },
+    "old_street_day": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of a red brick building courtyard with red lanterns, likely in Taiwan, during the daytime.",
+          "passed": false,
+          "failed": [
+            "no readable words, letters or writing anywhere, including on signs, boards and labels"
+          ],
+          "missing": [],
+          "score": 0.75
+        },
+        "B": {
+          "seen": "A real photograph of a red brick building with arched doorways and red lanterns, likely in a Taiwanese old street during the daytime.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": "B",
+      "why": "唯一過關"
+    },
+    "mountain_dusk": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of a mountain viewpoint at dusk, featuring a wooden railing in the foreground and layered blue mountains against a pink and purple sky.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A real photograph of a mountain viewpoint at dusk, featuring a wooden railing in the foreground and a colorful sky.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    },
+    "old_street_lanterns": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of a wet, old street at night lined with red lanterns and brick buildings, with no people or readable text visible.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A real photograph of a red brick street at night with glowing red lanterns and no people visible.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    },
+    "photo_booth": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of the inside of an empty photo booth with pink walls, a ring light, and a cushioned bench.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "An empty, pink-walled photo booth with a ring light and curtains",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    },
+    "cafe_storefront": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of the front of a small cozy coffee shop on a quiet side street, featuring a wooden door and window, a potted plant, and a chalkboard sign.",
+          "passed": false,
+          "failed": [
+            "no readable words, letters or writing anywhere, including on signs, boards and labels"
+          ],
+          "missing": [],
+          "score": 0.75
+        },
+        "B": {
+          "seen": "A real photograph of the front of a small cozy coffee shop on a quiet side street, with a potted plant and a chalkboard sign outside.",
+          "passed": false,
+          "failed": [
+            "no readable words, letters or writing anywhere, including on signs, boards and labels"
+          ],
+          "missing": [],
+          "score": 0.75
+        }
+      },
+      "pick": null,
+      "why": "沒有一張過關"
+    },
+    "museum_plaza_dusk": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of a plaza outside a modern concrete art museum at dusk",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A real photograph of a plaza outside a modern concrete art museum at dusk",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": "B",
+      "why": "平手，並排比較選 B：The first image matches the description of a calm purple sky and soft lights just coming on more closely, with a more atmospheric dusk feel."
+    },
+    "hilltop_bench": {
+      "pictures": {
+        "A": {
+          "seen": "A real photograph of a single wooden bench on a grassy hilltop at night, with a lit lamp post and a city view in the background.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A real photograph of a wooden bench on a grassy hilltop at night, illuminated by a single streetlamp, overlooking a city.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    },
+    "ruoxi_fitting_room": {
+      "pictures": {
+        "A": {
+          "seen": "A woman in a beige trench coat holding a cardigan on a hanger, standing in front of a curtain.",
+          "passed": true,
+          "failed": [],
+          "missing": [
+            "no readable words, letters or writing anywhere, including on signs, boards and labels"
+          ],
+          "score": 0.857
+        },
+        "B": {
+          "seen": "A woman in a trench coat holding a striped sweater in front of a curtain.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": "B",
+      "why": "過關而且看到的項目較多"
+    },
+    "ruoxi_train_window": {
+      "pictures": {
+        "A": {
+          "seen": "A woman sitting alone in a train window seat, wearing a trench coat and jeans, with a calm, green landscape visible outside.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A woman sitting alone in a train window seat, wearing a trench coat and jeans, with a green field visible outside.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    },
+    "ruoxi_photo_booth": {
+      "pictures": {
+        "A": {
+          "seen": "A woman sitting on a bench in a photo booth with a pink curtain behind her.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        },
+        "B": {
+          "seen": "A woman sitting on a bench in a photo booth with a pink curtain behind her.",
+          "passed": true,
+          "failed": [],
+          "missing": [],
+          "score": 1.0
+        }
+      },
+      "pick": null,
+      "why": "平手，並排比較也分不出：兩次順序答案不一致（second／second）"
+    }
+  },
+  "pictures": 34,
+  "disagree_with_human": [
+    {
+      "id": "shopping_street_day",
+      "letter": "A",
+      "human": "reject",
+      "qwen_passed": true,
+      "qwen_failed": [],
+      "human_note": "招牌上有亂碼字"
+    },
+    {
+      "id": "old_street_day",
+      "letter": "A",
+      "human": "ok",
+      "qwen_passed": false,
+      "qwen_failed": [
+        "no readable words, letters or writing anywhere, including on signs, boards and labels"
+      ],
+      "human_note": ""
+    },
+    {
+      "id": "cafe_storefront",
+      "letter": "A",
+      "human": "ok",
+      "qwen_passed": false,
+      "qwen_failed": [
+        "no readable words, letters or writing anywhere, including on signs, boards and labels"
+      ],
+      "human_note": "窗內只有燈和桌椅，沒有人"
+    },
+    {
+      "id": "ruoxi_old_street_lanterns",
+      "letter": "D",
+      "human": "reject",
+      "qwen_passed": true,
+      "qwen_failed": [],
+      "human_note": "左肩後方遠處有一個模糊的深色直立形狀，可能是人影，保守淘汰"
+    }
+  ],
+  "agreement": 0.882,
+  "seconds": 302
+}

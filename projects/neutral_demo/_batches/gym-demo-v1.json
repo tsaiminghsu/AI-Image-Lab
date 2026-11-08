@@ -1,0 +1,21 @@
+{
+ "batch_id": "gym-demo-v1",
+ "jobs": [
+  {
+   "job_id": "gym-demo-v1-sc01",
+   "scene_id": "gym/scene_01",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\video_inputs\\gym_01\\master.png"
+   },
+   "prompt": {
+    "description": "The trainer in the first frame, in her fitted black athletic top in the bright modern gym, smiles confidently at the viewer and gestures toward the equipment with one open hand. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 器材齊全，我陪你練。</d> Then she lowers her hand and keeps smiling toward the viewer. The camera holds a steady shot.",
+    "soundscape": "Bright gym room tone with a faint distant weight clink and soft ambient hum, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\gym_01\\clip_v1.mp4"
+  }
+ ]
+}

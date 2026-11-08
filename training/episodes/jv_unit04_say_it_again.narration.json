@@ -1,0 +1,70 @@
+{
+  "episode": "jv_unit04_say_it_again",
+  "note": "Chinese narration to mix over the named shot; drama.py cannot synthesise it",
+  "lines": [
+    {
+      "shot": "c_hook",
+      "text": "店員一口氣說完一整句，你完全沒聽懂，腦中只剩一個 What？今天 5 分鐘，學會禮貌地請對方再說一次。"
+    },
+    {
+      "shot": "d1_ok",
+      "text": "第一個情境：請對方再說一次。第二個情境：請對方說慢一點。注意看欣怡怎麼開口。"
+    },
+    {
+      "shot": "c_p1",
+      "text": "最萬用的一句是 Sorry, could you say that again。有 Sorry，又有 could you，聽起來最客氣。"
+    },
+    {
+      "shot": "c_p3",
+      "text": "只想簡短問，可以說 Excuse me 或 Pardon，語氣要往上揚。"
+    },
+    {
+      "shot": "c_s1",
+      "text": "想請對方說慢一點，就說 Could you speak a little slower。"
+    },
+    {
+      "shot": "c_c2",
+      "text": "不確定聽到的字，可以用 Did you say 加上那個字，來確認。"
+    },
+    {
+      "shot": "c_l",
+      "text": "說一句 I'm still learning English，對方通常就會自然放慢。"
+    },
+    {
+      "shot": "c_err1",
+      "text": "注意：只說 What 聽起來像不耐煩，改成 Sorry, could you say that again。"
+    },
+    {
+      "shot": "c_err2",
+      "text": "slow 是形容詞，請對方說慢一點要用副詞 slowly，或說 a little slower。"
+    },
+    {
+      "shot": "c_pron",
+      "text": "說快的時候，Could you 會連成 couldja。again 的尾音要上揚，聽起來才客氣。"
+    },
+    {
+      "shot": "c_f1",
+      "text": "現在換你。看著螢幕，跟著說。"
+    },
+    {
+      "shot": "c_rp_in",
+      "text": "接下來是情境演練。店員說得很快，你選一句話回應，再對照參考答案。"
+    },
+    {
+      "shot": "c_qz1a",
+      "text": "A 太直接，C 像命令。B 有 Sorry 又有 could you，最禮貌。"
+    },
+    {
+      "shot": "c_recap",
+      "text": "今天學會三件事：請對方再說一次、請對方說慢一點，還有用 Did you say 確認聽到的字。"
+    },
+    {
+      "shot": "c_next",
+      "text": "下一個單元：進餐廳怎麼說幾位、有沒有訂位。"
+    },
+    {
+      "shot": "c12",
+      "text": "想把這些情境跟真人老師實際演一次，可以到 JV Tutor Corner 預約一對一口說。"
+    }
+  ]
+}

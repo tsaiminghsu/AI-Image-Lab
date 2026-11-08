@@ -1,0 +1,137 @@
+{
+  "batch": "promo_10_games-stills-v1",
+  "jobs": [
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third seated on the sofa holding the controller with both hands, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man sits on the sofa holding a black game controller with both hands, a challenging smirk at the viewer, the soft television glow on the right of the frame. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000011,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third seated, pointing to the right with one hand, the controller in the other, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man points to the right, toward the television out of frame, then turns to the viewer excited, the controller in his other hand. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000021,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium close-up of his face and shoulders, the man on the left third holding a plain paper drink cup up beside his face, the controller in his lap, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man raises a plain paper drink cup beside his face with a cheeky smile, the controller resting in his lap. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000031,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third leaning forward over the controller, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man leans forward pressing the controller buttons with fast thumbs, his eyes on the television out of frame on the right, then exhales and turns to the viewer. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000041,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third seated, one open hand raised for a high five, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man puts the controller down on the sofa and raises one open hand toward the viewer for a high five, a big grin. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000051,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man on the left third slumped back into the sofa, laughing, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man slumps back into the sofa laughing, relaxed, one arm along the back of the sofa, the controller on the cushion beside him. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000061,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred seated on the sofa holding the controller with both hands, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man sits on the sofa holding a black game controller with both hands, a challenging smirk at the viewer, the soft television glow on the right of the frame. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000012,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred seated, pointing to the right with one hand, the controller in the other, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man points to the right, toward the television out of frame, then turns to the viewer excited, the controller in his other hand. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000022,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium close-up of his face and shoulders, the man centred holding a plain paper drink cup up beside his face, the controller in his lap, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man raises a plain paper drink cup beside his face with a cheeky smile, the controller resting in his lap. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000032,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred leaning forward over the controller, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man leans forward pressing the controller buttons with fast thumbs, his eyes on the television out of frame on the right, then exhales and turns to the viewer. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000042,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred seated, one open hand raised for a high five, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man puts the controller down on the sofa and raises one open hand toward the viewer for a high five, a big grin. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000052,
+      "solo": true,
+      "allow_text": false
+    },
+    {
+      "prompt": "first-person point of view at eye level, medium shot from the waist up, the man centred slumped back into the sofa, laughing, the soft television glow (the screen itself out of frame) on the right. Characters: a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, short wavy dark brown hair with a centre part, round glasses, soft jaw, lean build, a beige hoodie and beige sweatpants. The man slumps back into the sofa laughing, relaxed, one arm along the back of the sofa, the controller on the cushion beside him. Setting: a cosy living room in the evening, a light-grey sofa, a floor lamp glowing warmly, the television out of frame on the right, a clean uncluttered room, nobody else in sight. Lighting: a warm floor lamp and a cool glow from the television out of frame on the right on the side of his face, his face clearly lit, candid lifestyle photograph, photorealistic, natural skin texture, realistic human proportions, warm natural colours, shallow depth of field, 35mm lens, high detail, realistic lighting",
+      "negative": "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, overexposed, underexposed, crushed blacks, distorted face, malformed hands, extra fingers, crowd, signage, watermark",
+      "width": 720,
+      "height": 1280,
+      "steps": 8,
+      "cfg": 2.0,
+      "seed": 5000062,
+      "solo": true,
+      "allow_text": false
+    }
+  ]
+}

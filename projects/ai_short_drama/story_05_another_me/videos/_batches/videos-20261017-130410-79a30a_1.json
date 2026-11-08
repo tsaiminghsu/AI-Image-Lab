@@ -1,0 +1,21 @@
+{
+  "batch_id": "videos-20261017-130410-79a30a-1",
+  "jobs": [
+    {
+      "job_id": "videos-20261017-130410-79a30a-1-sc02",
+      "scene_id": "story_05_another_me/scene_02",
+      "input": {
+        "image": "D:\\AI-Image-Lab\\projects\\ai_short_drama\\story_05_another_me\\images\\scene_02\\master.png"
+      },
+      "prompt": {
+        "description": "A dimly lit subway carriage, low-angle shot focusing on the protagonist’s face as he looks down at his phone. The screen glows with a blueish light, casting soft shadows on his expression.",
+        "soundscape": "Low subway rumble, faint mechanical hum, and a sharp electronic chime when the message appears.",
+        "constraints": []
+      },
+      "settings": {
+        "duration": 8.0
+      },
+      "output": "D:\\AI-Image-Lab\\projects\\ai_short_drama\\story_05_another_me\\videos\\scene_02\\clip_v1.mp4"
+    }
+  ]
+}

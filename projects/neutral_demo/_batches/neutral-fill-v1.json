@@ -1,0 +1,133 @@
+{
+ "batch_id": "neutral-fill-cafe2-bakery5-guesthouse-v1",
+ "jobs": [
+  {
+   "job_id": "cafe-demo-v3-sc02",
+   "scene_id": "cafe_01/scene_02",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\images\\scene_02\\master.png"
+   },
+   "prompt": {
+    "description": "The barista in the first frame looks down at the latte with gentle steam on the counter in front of her, then lifts her eyes to the viewer with a soft smile. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這杯是我們的招牌拿鐵。</d> Then she smiles and the steam keeps rising from the cup. The camera holds a steady shot.",
+    "soundscape": "Cafe room tone with a soft espresso machine hiss and a cup set down gently on wood, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_02\\clip_v1.mp4"
+  },
+  {
+   "job_id": "bakery-demo-v2-sc05",
+   "scene_id": "bakery/scene_05",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\video_inputs\\scene_05\\master.png"
+   },
+   "prompt": {
+    "description": "The baker in the first frame arranges loaves of bread on a wooden shelf and glances at the viewer with a smile. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 每天現做，新鮮上架。</d> Then she smiles and keeps arranging the bread. The camera holds a steady shot.",
+    "soundscape": "Warm bakery room tone with soft bread being set on a wooden shelf, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\videos\\scene_05\\clip_v1.mp4"
+  },
+  {
+   "job_id": "guesthouse-demo-v1-sc01",
+   "scene_id": "guesthouse/scene_01",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\video_inputs\\guest_01\\master.png"
+   },
+   "prompt": {
+    "description": "The host in the first frame, in her neat linen shirt at the wooden reception desk of the guesthouse, smiles warmly at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 歡迎入住，旅途辛苦了！</d> Then she keeps smiling toward the viewer. The camera holds a steady shot.",
+    "soundscape": "Quiet cozy guesthouse lobby room tone with a soft clock tick, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\guest_01\\clip_v1.mp4"
+  },
+  {
+   "job_id": "guesthouse-demo-v1-sc02",
+   "scene_id": "guesthouse/scene_02",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\video_inputs\\guest_02\\master.png"
+   },
+   "prompt": {
+    "description": "The host in the first frame holds a room key and smiles warmly at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 房間鑰匙在這裡。</d> Then she nods gently and keeps holding the key. The camera holds a steady shot.",
+    "soundscape": "Quiet guesthouse lobby room tone with a soft metal key clink, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\guest_02\\clip_v1.mp4"
+  },
+  {
+   "job_id": "guesthouse-demo-v1-sc03",
+   "scene_id": "guesthouse/scene_03",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\video_inputs\\guest_03\\master.png"
+   },
+   "prompt": {
+    "description": "The host in the first frame holds out a room key toward the viewer with one hand and smiles in welcome. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這是你的房卡，請收好。</d> Then she keeps her hand extended with a friendly smile. The camera holds a steady shot.",
+    "soundscape": "Quiet guesthouse lobby room tone, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\guest_03\\clip_v1.mp4"
+  },
+  {
+   "job_id": "guesthouse-demo-v1-sc04",
+   "scene_id": "guesthouse/scene_04",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\video_inputs\\guest_04\\master.png"
+   },
+   "prompt": {
+    "description": "The host in the first frame listens attentively with a friendly smile and a slight nod. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 有任何需要，隨時告訴我。</d> Then she smiles and nods again. The camera holds a steady shot.",
+    "soundscape": "Quiet guesthouse lobby room tone with a soft clock tick, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\guest_04\\clip_v1.mp4"
+  },
+  {
+   "job_id": "guesthouse-demo-v1-sc05",
+   "scene_id": "guesthouse/scene_05",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\video_inputs\\guest_05\\master.png"
+   },
+   "prompt": {
+    "description": "The host in the first frame gestures toward the stairs with one open hand while looking at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 樓梯上去，就是你的房間。</d> Then she lowers her hand and smiles. The camera holds a steady shot.",
+    "soundscape": "Quiet guesthouse lobby room tone with a soft sleeve rustle, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\guest_05\\clip_v1.mp4"
+  },
+  {
+   "job_id": "guesthouse-demo-v1-sc06",
+   "scene_id": "guesthouse/scene_06",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\video_inputs\\guest_06\\master.png"
+   },
+   "prompt": {
+    "description": "The host in the first frame smiles brightly at the viewer and gives a small wave. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 祝你住得愉快，晚點見！</d> Then she keeps smiling and waving gently. The camera holds a steady shot.",
+    "soundscape": "Quiet guesthouse lobby room tone with a soft clock tick, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes_new10\\videos\\guest_06\\clip_v1.mp4"
+  }
+ ]
+}

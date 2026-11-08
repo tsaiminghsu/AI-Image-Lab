@@ -1,0 +1,274 @@
+{
+  "schema": 1,
+  "story_id": "promo_12_night_market",
+  "number": 12,
+  "title": "Night market together",
+  "title_zh": "一起逛夜市",
+  "genre": "社群宣傳片 / 第一人稱約會",
+  "hook": "約會去哪，你來選",
+  "scene_count": 6,
+  "seed_base": 5200000,
+  "source": "Lines are copied from ai-companion backend/app/activities (outings.py fallback, choice_lines, closing_lines); a change there is not picked up here. The lines are spoken by the character (H3 dialogue), not burned in as subtitles (promo.subtitles = false). The face is a randomly picked key visual of projects/ad_keyvisuals (kv-hyunjun-night_market-a), picked by Claude at the user's request on 2026-10-11, not chosen by the user. No crowd and no readable sign: a quiet corner, blank awnings, lanterns with no writing.",
+  "characters": {
+    "man": {
+      "label": "賢哲",
+      "character_key": "hyunjun",
+      "description": "a young adult Taiwanese man in his mid-twenties with a youthful fresh face and smooth clear skin, tweed cut hairstyle, deep-set eyes, sharp jawline, athletic build, a navy jacket over a white tee and blue jeans",
+      "gpt_same": "Same man as the reference image above, same face and hair.",
+      "gpt_reference": "Create a photorealistic portrait photo of {description}, for use as a consistent character reference. Natural skin texture, soft daylight, neutral background, waist-up, looking at the camera with a relaxed smile. Vertical 9:16 frame. Only one person, no text, no logos.",
+      "gpt_outfit": "navy jacket over a white tee and blue jeans"
+    }
+  },
+  "promo": {
+    "hook": "約會去哪，你來選",
+    "end_card": {
+      "label": "AI Companion",
+      "phrase": "每一步，都由你決定",
+      "translation": "16 種約會情境",
+      "note": "即將推出｜18 歲以上｜角色為虛構"
+    },
+    "gpt_suffix": "Photorealistic, natural skin texture, shallow depth of field. His face is clearly lit. Only one person in the frame, no crowd, no text or signs, no logos. Vertical 9:16.",
+    "subtitles": false,
+    "on_screen_text": false,
+    "ai_label": false,
+    "label_note": "The user chose (2026-10-04) to leave the AI label and every on-screen line off the video. The MiniMax H3 licence asks public releases to say the content is machine-generated, so the label has to be given where it is published: the platform's AI-content toggle and the post text."
+  },
+  "continuity": "Night in a quiet market lane in every shot, warm lantern light from the right. Same outfit in every shot: navy jacket, white tee, blue jeans. A paper bag of fried chicken in shots 3-4, a plush toy in shots 5-6. The lanterns are the landmark on the right. Every shot ends facing the viewer.",
+  "continuity_check": {
+    "time_order": [
+      "night lantern"
+    ],
+    "prop": "chicken",
+    "prop_shots": [
+      3,
+      4
+    ],
+    "prop2": "plush",
+    "prop2_shots": [
+      5,
+      6
+    ],
+    "landmark_word": "lanterns"
+  },
+  "scenes": [
+    {
+      "scene": 1,
+      "title": "夜市入口，燈籠一路亮到底",
+      "beat_zh": "夜市入口，燈籠一路亮到底，他回頭看你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man stands at the entrance of a night market lane, glancing back at the viewer over his shoulder, the row of red lanterns glowing on the right.",
+      "setting": "a quiet corner of a night market street at night, a row of plain red paper lanterns with no writing glowing above, small food stalls with blank awnings in soft focus, a clean uncluttered lane, nobody else in sight",
+      "lighting": "warm lantern light from the right on his face, a deep blue night sky, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium shot from the waist up, the man on the left third standing, glancing back over his shoulder, the row of glowing red paper lanterns on the right",
+        "B": "first-person point of view at eye level, medium shot from the waist up, the man centred standing, glancing back over his shoulder, the row of glowing red paper lanterns on the right",
+        "C": "first-person point of view, slightly low camera angle, medium shot from the waist up, the man centred standing, glancing back over his shoulder, the row of glowing red paper lanterns on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium shot from the waist up, the man just left of centre standing, glancing back over his shoulder, the row of glowing red paper lanterns on the right"
+      },
+      "overlay": {
+        "caption": "好香喔，肚子都餓了。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his navy jacket over a white tee and blue jeans, stands at the entrance of a night market lane, glancing back at the viewer over his shoulder with a happy smile. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 好香喔，肚子都餓了。</d> Then he sniffs the air and rubs his stomach with a laugh. The camera holds a steady shot.",
+        "soundscape": "A quiet night-market lane: a faint distant sizzle and a soft murmur far away, with his clear voice in front. Near the end, a soft distant sizzle sounds from the lane.",
+        "duration": 5
+      },
+      "spoken": "好香喔，肚子都餓了。",
+      "time_of_day": "night, lantern light, constant",
+      "props": "nothing in his hands",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the row of glowing red paper lanterns, on the right",
+      "enters_on": "standing at the lane entrance, facing the viewer",
+      "exits_on": "laughing at the viewer, a hand on his stomach",
+      "sound_bridge": "Near the end, a soft distant sizzle sounds from the lane."
+    },
+    {
+      "scene": 2,
+      "title": "他拉著你往攤位走",
+      "beat_zh": "他拉著你往攤位那邊走，回頭看你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man walks ahead along the lane and looks back at the viewer with a bright smile, one hand beckoning toward the stalls.",
+      "setting": "a quiet corner of a night market street at night, a row of plain red paper lanterns with no writing glowing above, small food stalls with blank awnings in soft focus, a clean uncluttered lane, nobody else in sight",
+      "lighting": "warm lantern light from the right on his face, a deep blue night sky, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium shot from the waist up, the man on the left third walking ahead and looking back, one hand beckoning, the row of glowing red paper lanterns on the right",
+        "B": "first-person point of view at eye level, medium shot from the waist up, the man centred walking ahead and looking back, one hand beckoning, the row of glowing red paper lanterns on the right",
+        "C": "first-person point of view, slightly low camera angle, medium shot from the waist up, the man centred walking ahead and looking back, one hand beckoning, the row of glowing red paper lanterns on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium shot from the waist up, the man just left of centre walking ahead and looking back, one hand beckoning, the row of glowing red paper lanterns on the right"
+      },
+      "overlay": {
+        "caption": "贊成，我肚子早就餓了。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his navy jacket over a white tee and blue jeans, walks ahead along the lane and looks back at the viewer with a bright smile, one hand beckoning toward the stalls. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 贊成，我肚子早就餓了。</d> Then he stops, turns fully to the viewer and grins. The camera holds a steady shot.",
+        "soundscape": "A quiet night-market lane: a faint distant sizzle and a soft murmur far away, with his clear voice in front. Near the end, a soft sizzle grows from the stalls.",
+        "duration": 5
+      },
+      "spoken": "贊成，我肚子早就餓了。",
+      "time_of_day": "night, lantern light, constant",
+      "props": "nothing in his hands",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the row of glowing red paper lanterns, on the right",
+      "enters_on": "laughing at the viewer, a hand on his stomach",
+      "exits_on": "turned to the viewer, grinning, a hand beckoning",
+      "sound_bridge": "Near the end, a soft sizzle grows from the stalls."
+    },
+    {
+      "scene": 3,
+      "transition_in": "cut",
+      "title": "他拿著剛炸好的雞排",
+      "beat_zh": "他拿著剛炸好的雞排，吹一口再遞向你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man holds a paper bag of fried chicken cutlet up in front of his chest, blowing on it gently, then offering it toward the viewer.",
+      "setting": "a quiet corner of a night market street at night, a row of plain red paper lanterns with no writing glowing above, small food stalls with blank awnings in soft focus, a clean uncluttered lane, nobody else in sight",
+      "lighting": "warm lantern light from the right on his face, a deep blue night sky, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium close-up of his face and shoulders, the man on the left third holding a paper bag of fried chicken up in front of his chest, the row of glowing red paper lanterns on the right",
+        "B": "first-person point of view at eye level, medium close-up of his face and shoulders, the man centred holding a paper bag of fried chicken up in front of his chest, the row of glowing red paper lanterns on the right",
+        "C": "first-person point of view, slightly low camera angle, medium close-up of his face and shoulders, the man centred holding a paper bag of fried chicken up in front of his chest, the row of glowing red paper lanterns on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium close-up of his face and shoulders, the man just left of centre holding a paper bag of fried chicken up in front of his chest, the row of glowing red paper lanterns on the right"
+      },
+      "overlay": {
+        "caption": "雞排！夜市一定要吃這個。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his navy jacket over a white tee and blue jeans, holds a paper bag of fried chicken up in front of his chest and blows on it gently. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 雞排！夜市一定要吃這個。</d> Then he holds the bag out a little toward the viewer with a grin. The camera holds a steady shot.",
+        "soundscape": "A quiet night-market lane: a faint distant sizzle and a soft murmur far away, with his clear voice in front. Near the end, a soft crinkle of the paper bag sounds.",
+        "duration": 5
+      },
+      "spoken": "雞排！夜市一定要吃這個。",
+      "time_of_day": "night, lantern light, constant",
+      "props": "a paper bag of fried chicken (shots 3-4)",
+      "screen_direction": "right",
+      "framing": "close",
+      "landmark": "the row of glowing red paper lanterns, on the right",
+      "enters_on": "turned to the viewer, grinning, a hand beckoning",
+      "exits_on": "grinning at the viewer, holding out the chicken bag",
+      "sound_bridge": "Near the end, a soft crinkle of the paper bag sounds."
+    },
+    {
+      "scene": 4,
+      "transition_in": "cut",
+      "title": "他拿著圈圈要丟",
+      "beat_zh": "套圈圈攤前，他拿著幾個塑膠圈圈準備丟，轉頭對你笑。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man holds up a few plastic rings in one hand at a ring-toss stall out of frame on the left, about to throw, then turns his head to grin at the viewer, the chicken bag tucked under his other arm.",
+      "setting": "a quiet corner of a night market street at night, a row of plain red paper lanterns with no writing glowing above, small food stalls with blank awnings in soft focus, a clean uncluttered lane, nobody else in sight",
+      "lighting": "warm lantern light from the right on his face, a deep blue night sky, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium shot from the waist up, the man on the left third holding up a few plastic rings, the chicken bag under his other arm, the row of glowing red paper lanterns on the right",
+        "B": "first-person point of view at eye level, medium shot from the waist up, the man centred holding up a few plastic rings, the chicken bag under his other arm, the row of glowing red paper lanterns on the right",
+        "C": "first-person point of view, slightly low camera angle, medium shot from the waist up, the man centred holding up a few plastic rings, the chicken bag under his other arm, the row of glowing red paper lanterns on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium shot from the waist up, the man just left of centre holding up a few plastic rings, the chicken bag under his other arm, the row of glowing red paper lanterns on the right"
+      },
+      "overlay": {
+        "caption": "有你加油，我一定贏。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his navy jacket over a white tee and blue jeans, holds up a few plastic rings toward a ring-toss stall out of frame on the left, the chicken bag tucked under his other arm, then turns his head to grin at the viewer. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 有你加油，我一定贏。</d> Then he lowers the rings and gives the viewer a confident wink. The camera holds a steady shot.",
+        "soundscape": "A quiet night-market lane: a faint distant sizzle and a soft murmur far away, with his clear voice in front. Near the end, a soft clatter of plastic rings sounds.",
+        "duration": 5
+      },
+      "spoken": "有你加油，我一定贏。",
+      "time_of_day": "night, lantern light, constant",
+      "props": "a paper bag of fried chicken (shots 3-4)",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the row of glowing red paper lanterns, on the right",
+      "enters_on": "grinning at the viewer, holding out the chicken bag",
+      "exits_on": "a confident grin at the viewer, the rings lowered",
+      "sound_bridge": "Near the end, a soft clatter of plastic rings sounds."
+    },
+    {
+      "scene": 5,
+      "transition_in": "cut",
+      "title": "他抱著贏來的玩偶",
+      "beat_zh": "他抱著贏來的玩偶，貼在臉旁。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man holds a soft plush toy against his cheek, smiling warmly at the viewer, the red lanterns glowing on the right.",
+      "setting": "a quiet corner of a night market street at night, a row of plain red paper lanterns with no writing glowing above, small food stalls with blank awnings in soft focus, a clean uncluttered lane, nobody else in sight",
+      "lighting": "warm lantern light from the right on his face, a deep blue night sky, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium close-up of his face and shoulders, the man on the left third holding a soft plush toy against his cheek, the row of glowing red paper lanterns on the right",
+        "B": "first-person point of view at eye level, medium close-up of his face and shoulders, the man centred holding a soft plush toy against his cheek, the row of glowing red paper lanterns on the right",
+        "C": "first-person point of view, slightly low camera angle, medium close-up of his face and shoulders, the man centred holding a soft plush toy against his cheek, the row of glowing red paper lanterns on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium close-up of his face and shoulders, the man just left of centre holding a soft plush toy against his cheek, the row of glowing red paper lanterns on the right"
+      },
+      "overlay": {
+        "caption": "送我？好可愛，我會好好抱著。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his navy jacket over a white tee and blue jeans, holds a soft plush toy against his cheek, smiling warmly at the viewer. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 送我？好可愛，我會好好抱著。</d> Then he squeezes the plush gently and nods at the viewer, touched. The camera holds a steady shot.",
+        "soundscape": "A quiet night-market lane: a faint distant sizzle and a soft murmur far away, with his clear voice in front. Near the end, a soft rustle of the plush sounds.",
+        "duration": 5
+      },
+      "spoken": "送我？好可愛，我會好好抱著。",
+      "time_of_day": "night, lantern light, constant",
+      "props": "a plush toy (shots 5-6)",
+      "screen_direction": "right",
+      "framing": "close",
+      "landmark": "the row of glowing red paper lanterns, on the right",
+      "enters_on": "a confident grin at the viewer, the rings lowered",
+      "exits_on": "smiling warmly at the viewer, the plush against his cheek",
+      "sound_bridge": "Near the end, a soft rustle of the plush sounds."
+    },
+    {
+      "scene": 6,
+      "title": "人少的街尾，他抱著玩偶",
+      "beat_zh": "人少的街尾，燈籠在身後，他抱著玩偶走在你旁邊。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man walks slowly along the quiet end of the lane hugging the plush toy to his chest, the red lanterns glowing on the right, looking at the viewer.",
+      "setting": "a quiet corner of a night market street at night, a row of plain red paper lanterns with no writing glowing above, small food stalls with blank awnings in soft focus, a clean uncluttered lane, nobody else in sight",
+      "lighting": "warm lantern light from the right on his face, a deep blue night sky, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium shot from the waist up, the man on the left third walking slowly, hugging the plush toy to his chest, the row of glowing red paper lanterns on the right",
+        "B": "first-person point of view at eye level, medium shot from the waist up, the man centred walking slowly, hugging the plush toy to his chest, the row of glowing red paper lanterns on the right",
+        "C": "first-person point of view, slightly low camera angle, medium shot from the waist up, the man centred walking slowly, hugging the plush toy to his chest, the row of glowing red paper lanterns on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium shot from the waist up, the man just left of centre walking slowly, hugging the plush toy to his chest, the row of glowing red paper lanterns on the right"
+      },
+      "overlay": {
+        "caption": "散步回家的那段路，我好喜歡。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his navy jacket over a white tee and blue jeans, walks slowly along the quiet end of the lane hugging the plush toy to his chest, looking at the viewer. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 散步回家的那段路，我好喜歡。</d> Then he slows to a stop and smiles at the viewer. The camera holds a steady shot.",
+        "soundscape": "A quiet night-market lane: a faint distant sizzle and a soft murmur far away, with his clear voice in front. Near the end, the lane falls quiet with a soft breeze.",
+        "duration": 5
+      },
+      "spoken": "散步回家的那段路，我好喜歡。",
+      "time_of_day": "night, lantern light, constant",
+      "props": "a plush toy (shots 5-6)",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the row of glowing red paper lanterns, on the right",
+      "enters_on": "smiling warmly at the viewer, the plush against his cheek",
+      "exits_on": "smiling at the viewer, hugging the plush, the lanterns behind",
+      "sound_bridge": "Near the end, the lane falls quiet with a soft breeze."
+    }
+  ]
+}

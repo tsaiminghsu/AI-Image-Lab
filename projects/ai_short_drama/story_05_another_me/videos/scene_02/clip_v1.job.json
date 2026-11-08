@@ -1,0 +1,178 @@
+{
+  "job_id": "videos-20261017-130410-79a30a-1-sc02",
+  "scene_id": "story_05_another_me/scene_02",
+  "status": "COMPLETED",
+  "started_at": "2026-10-17T13:04:16+0800",
+  "finished_at": "2026-10-17T13:16:20+0800",
+  "elapsed_seconds": 724.1,
+  "stage_seconds": {
+    "PENDING": 0.0,
+    "PREPARING": 0.1,
+    "CONNECTING_COLAB": 136.2,
+    "UPLOADING": 15.3,
+    "LOADING_MODEL": 238.6,
+    "INFERENCE": 321.8,
+    "DOWNLOADING": 6.9,
+    "VALIDATING": 0.1,
+    "COMPLETED": 5.1
+  },
+  "error_code": null,
+  "error": null,
+  "hint": null,
+  "failed_stage": null,
+  "warnings": [],
+  "log": "D:\\AI-Image-Lab\\output\\logs\\videos-20261017-130410-79a30a-1-sc02.log",
+  "batch_id": "videos-20261017-130410-79a30a-1",
+  "image": "D:\\AI-Image-Lab\\projects\\ai_short_drama\\story_05_another_me\\images\\scene_02\\master.png",
+  "chained_from": null,
+  "image_size": [
+    720,
+    1280
+  ],
+  "duration": 8.0,
+  "frames": 192,
+  "actual_seconds": 8.0,
+  "resolution": "768x1376",
+  "seed": 129784548104189,
+  "gpu_requested": "A100",
+  "high_mem": true,
+  "timeout_seconds": 3600,
+  "output": "D:\\AI-Image-Lab\\projects\\ai_short_drama\\story_05_another_me\\videos\\scene_02\\clip_v1.mp4",
+  "prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] A dimly lit subway carriage, low-angle shot focusing on the protagonist’s face as he looks down at his phone. The screen glows with a blueish light, casting soft shadows on his expression.\n\noverall_soundscape: Low subway rumble, faint mechanical hum, and a sharp electronic chime when the message appears.\n\nnon_diegetic_music: N/A",
+  "spec": {
+    "job_id": "videos-20261017-130410-79a30a-1-sc02",
+    "scene_id": "story_05_another_me/scene_02",
+    "chain": false,
+    "input": {
+      "image": "D:\\AI-Image-Lab\\projects\\ai_short_drama\\story_05_another_me\\images\\scene_02\\master.png"
+    },
+    "prompt": {
+      "description": "A dimly lit subway carriage, low-angle shot focusing on the protagonist’s face as he looks down at his phone. The screen glows with a blueish light, casting soft shadows on his expression.",
+      "soundscape": "Low subway rumble, faint mechanical hum, and a sharp electronic chime when the message appears.",
+      "music": "",
+      "prompt_file": null,
+      "constraints": []
+    },
+    "settings": {
+      "mode": "first_frame",
+      "duration": 8.0,
+      "resolution": "auto",
+      "seed": null,
+      "gpu": null,
+      "high_mem": null,
+      "timeout": null,
+      "overwrite": false
+    },
+    "output": "D:\\AI-Image-Lab\\projects\\ai_short_drama\\story_05_another_me\\videos\\scene_02\\clip_v1.mp4"
+  },
+  "transport": "docker",
+  "session": "h3-videos-20261017-130410-79a30a-1",
+  "session_reused": false,
+  "cli_version": "Version: 0.7.4",
+  "cu_rate_per_hour": 6.77,
+  "cu_balance_before": 190.04,
+  "persistence": "ephemeral",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "gpu_info": {
+    "capability": "8.0",
+    "cuda": "13.0",
+    "free_disk_gib": 193.3,
+    "name": "NVIDIA A100-SXM4-80GB",
+    "torch": "2.11.0+cu130",
+    "vram_gib": 79.3
+  },
+  "comfyui_commit": "5cc4b870094c89090db54bd8d12649dcaf89f2ba",
+  "remote_seconds": {
+    "setup": 32.3,
+    "download": 175.4,
+    "comfyui_start": 24.0,
+    "inference": 320.1,
+    "total": 557.0
+  },
+  "remote_models": [
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 0.56,
+      "name": "minimax_h3_audio_vae_fp32.safetensors",
+      "seconds": 6.6
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 0.58,
+      "name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+      "seconds": 19.6
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 4.85,
+      "name": "minimax_h3_video_vae_fp16.safetensors",
+      "seconds": 60.9
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 14.61,
+      "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "seconds": 144.3
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 19.53,
+      "name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "seconds": 175.4
+    }
+  ],
+  "model_actions": {
+    "minimax_h3_audio_vae_fp32.safetensors": "downloaded",
+    "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors": "downloaded",
+    "minimax_h3_video_vae_fp16.safetensors": "downloaded",
+    "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": "downloaded",
+    "minimax_h3_fl2va_pruned_int8_convrot.safetensors": "downloaded"
+  },
+  "remote_config": {
+    "diffusion": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    "lora": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+    "lowvram": false,
+    "model_gib": {
+      "minimax_h3_audio_vae_fp32.safetensors": 0.56,
+      "minimax_h3_fl2va_pruned_int8_convrot.safetensors": 19.53,
+      "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors": 0.58,
+      "minimax_h3_video_vae_fp16.safetensors": 4.85,
+      "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": 14.61
+    },
+    "sampler": "euler",
+    "scheduler": "beta",
+    "steps": 8,
+    "text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+  },
+  "vram_peak_mib": 43342,
+  "remote_last_frame": "/content/h3_videos-20261017-130410-79a30a-1-sc02_last_frame.png",
+  "bytes": 2852585,
+  "last_frame": "D:\\AI-Image-Lab\\projects\\ai_short_drama\\story_05_another_me\\videos\\scene_02\\clip_v1.last_frame.png",
+  "ffprobe": {
+    "video_codec": "h264",
+    "width": 768,
+    "height": 1376,
+    "pix_fmt": "yuv420p",
+    "fps": 24.0,
+    "nb_frames": 192,
+    "video_duration": 8.0,
+    "audio_codec": "aac",
+    "audio_sample_rate": 32000,
+    "audio_channels": 2,
+    "format_duration": 8.0,
+    "size": 2852585
+  },
+  "cu_balance_after": 188.98,
+  "cu_used_measured": 1.06,
+  "session_seconds": 720.2,
+  "cu_estimated": 1.354,
+  "session_status": "stopped",
+  "drive_saved": null,
+  "cu_balance_settled": 188.98,
+  "cu_used_settled": 1.06
+}

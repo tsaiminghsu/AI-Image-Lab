@@ -1,0 +1,101 @@
+{
+ "batch_id": "bakery-demo-v1",
+ "jobs": [
+  {
+   "job_id": "bakery-demo-v1-sc01",
+   "scene_id": "bakery/scene_01",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\video_inputs\\scene_01\\master.png"
+   },
+   "prompt": {
+    "description": "The baker in the first frame, in her white shirt and beige apron behind the pastry counter, smiles warmly at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 歡迎光臨，麵包剛出爐喔！</d> Then she keeps smiling toward the viewer. The camera holds a steady shot.",
+    "soundscape": "Warm bakery room tone with a soft oven hum and quiet shop chatter, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\videos\\scene_01\\clip_v1.mp4"
+  },
+  {
+   "job_id": "bakery-demo-v1-sc02",
+   "scene_id": "bakery/scene_02",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\video_inputs\\scene_02\\master.png"
+   },
+   "prompt": {
+    "description": "The baker in the first frame holds up a golden croissant and smiles at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這是我們的招牌可頌。</d> Then she nods gently and keeps the croissant raised. The camera holds a steady shot.",
+    "soundscape": "Warm bakery room tone with a soft oven hum, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\videos\\scene_02\\clip_v1.mp4"
+  },
+  {
+   "job_id": "bakery-demo-v1-sc03",
+   "scene_id": "bakery/scene_03",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\video_inputs\\scene_03\\master.png"
+   },
+   "prompt": {
+    "description": "The baker in the first frame holds out a paper bag of fresh bread toward the viewer with both hands and smiles. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 幫你裝好了，趁熱吃。</d> Then she keeps holding the bag toward the viewer. The camera holds a steady shot.",
+    "soundscape": "Warm bakery room tone with a soft paper bag rustle, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\videos\\scene_03\\clip_v1.mp4"
+  },
+  {
+   "job_id": "bakery-demo-v1-sc04",
+   "scene_id": "bakery/scene_04",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\video_inputs\\scene_04\\master.png"
+   },
+   "prompt": {
+    "description": "The baker in the first frame holds a freshly baked loaf near her face with her eyes gently closed and a happy smile. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這個香氣，最讓人放鬆。</d> Then she opens her eyes and smiles at the viewer. The camera holds a steady shot.",
+    "soundscape": "Warm bakery room tone with a soft oven hum, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\videos\\scene_04\\clip_v1.mp4"
+  },
+  {
+   "job_id": "bakery-demo-v1-sc05",
+   "scene_id": "bakery/scene_05",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\video_inputs\\scene_05\\master.png"
+   },
+   "prompt": {
+    "description": "The baker in the first frame arranges loaves of bread on a wooden shelf and glances at the viewer with a smile. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 每天現做，新鮮上架。</d> Then she smiles and keeps arranging the bread. The camera holds a steady shot.",
+    "soundscape": "Warm bakery room tone with soft bread being set on a wooden shelf, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\videos\\scene_05\\clip_v1.mp4"
+  },
+  {
+   "job_id": "bakery-demo-v1-sc06",
+   "scene_id": "bakery/scene_06",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\video_inputs\\scene_06\\master.png"
+   },
+   "prompt": {
+    "description": "The baker in the first frame smiles brightly at the viewer and gives a small wave. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 下次再來，我們等你！</d> Then she keeps smiling and waving gently. The camera holds a steady shot.",
+    "soundscape": "Warm bakery room tone with a soft oven hum, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\bakery\\videos\\scene_06\\clip_v1.mp4"
+  }
+ ]
+}

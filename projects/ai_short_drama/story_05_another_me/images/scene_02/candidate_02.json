@@ -1,0 +1,29 @@
+{
+  "story_id": "story_05_another_me",
+  "scene_id": "scene_02",
+  "candidate_id": "candidate_02",
+  "prompt": "close two-shot across the aisle, the double's finger-to-lips gesture sharp and the man's anxious eyes watching him. Characters: an Asian man in his late 20s, short black hair, lean build, dark green utility jacket over a white T-shirt, black jeans, realistic cinematic appearance; his exact double: the same man twice, an Asian man in his late 20s, the same face, the same age, the same short black hair, the same dark green utility jacket over a white T-shirt, the same body proportions, only a calmer and more tired expression. The double leans slightly forward in his seat with one finger raised to his lips in a silent gesture, staring intently at the man opposite, whose shoulder and tense face are at the edge of the frame. Setting: the same modern subway carriage at night, blue and grey seats, handrails, dark tunnel windows. Lighting: bright even carriage fluorescent light, clear detail, realistic cinematic thriller still, photorealistic, natural skin texture, realistic human proportions, cinematic composition, 35mm film look, high environmental detail, realistic lighting, natural depth of field, professional film still",
+  "negative_prompt": "nsfw, nude, naked, explicit, sexual content, child, children, kid, minor, teen, teenager, underage, young girl, lowres, blurry, deformed, extra limbs, bad anatomy, watermark, text, 3d render, cgi, illustration, airbrushed, plastic skin, doll-like, smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine, anime, cartoon, painting, exaggerated fantasy, overexposed, underexposed, pitch black, crushed blacks, distorted face, malformed hands, extra fingers",
+  "seed": 5000022,
+  "width": 720,
+  "height": 1280,
+  "steps": 25,
+  "model": "qwen_image_2_1",
+  "workflow": "training/workflow_template_txt2img_zimage.json",
+  "cfg": 2.0,
+  "composition": "close two-shot across the aisle, the double's finger-to-lips gesture sharp and the man's anxious eyes watching him",
+  "candidate_letter": "B",
+  "image_model": "qwen_image_2_1",
+  "workflow_graph": "candidate_02.workflow.json",
+  "image_sha256": "2718c293f63a5aa777f3062a1ca660cda1f488d4a2cf5407ce2c83317f643252",
+  "generation_seconds": 147.4,
+  "created_at": "2026-10-17T12:51:16+08:00",
+  "sampler": "euler",
+  "scheduler": "simple",
+  "license": "qwen-research (non-commercial)",
+  "model_files": {
+    "unet": "qwen_image_2.1-Q6_K.gguf",
+    "text_encoder": "qwen3vl_8b_int8_convrot.safetensors",
+    "vae": "qwen_image_2.1_vae_bf16.safetensors"
+  }
+}

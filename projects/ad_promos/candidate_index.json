@@ -1,0 +1,383 @@
+{
+  "generated_at": "2026-10-11T02:09:25+08:00",
+  "scenes": [
+    {
+      "story_id": "promo_10_games",
+      "scene_id": "scene_01",
+      "title": "沙發上，他握著手把挑釁",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_02.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_10_games/images/scene_01/candidate_01.png",
+          "seed": 5000011,
+          "metadata": "promo_10_games/images/scene_01/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_10_games/images/scene_01/candidate_02.png",
+          "seed": 5000012,
+          "metadata": "promo_10_games/images/scene_01/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_10_games",
+      "scene_id": "scene_02",
+      "title": "他指向電視，興奮轉頭",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_01.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_10_games/images/scene_02/candidate_01.png",
+          "seed": 5000021,
+          "metadata": "promo_10_games/images/scene_02/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_10_games/images/scene_02/candidate_02.png",
+          "seed": 5000022,
+          "metadata": "promo_10_games/images/scene_02/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_10_games",
+      "scene_id": "scene_03",
+      "title": "他舉起飲料杯",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_01.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_10_games/images/scene_03/candidate_01.png",
+          "seed": 5000031,
+          "metadata": "promo_10_games/images/scene_03/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_10_games/images/scene_03/candidate_02.png",
+          "seed": 5000032,
+          "metadata": "promo_10_games/images/scene_03/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_10_games",
+      "scene_id": "scene_04",
+      "title": "他專心按手把，鬆一口氣",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_01.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_10_games/images/scene_04/candidate_01.png",
+          "seed": 5000041,
+          "metadata": "promo_10_games/images/scene_04/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_10_games/images/scene_04/candidate_02.png",
+          "seed": 5000042,
+          "metadata": "promo_10_games/images/scene_04/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_10_games",
+      "scene_id": "scene_05",
+      "title": "他放下手把，要擊掌",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_02.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_10_games/images/scene_05/candidate_01.png",
+          "seed": 5000051,
+          "metadata": "promo_10_games/images/scene_05/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_10_games/images/scene_05/candidate_02.png",
+          "seed": 5000052,
+          "metadata": "promo_10_games/images/scene_05/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_10_games",
+      "scene_id": "scene_06",
+      "title": "他癱在沙發上笑",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_01.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_10_games/images/scene_06/candidate_01.png",
+          "seed": 5000061,
+          "metadata": "promo_10_games/images/scene_06/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_10_games/images/scene_06/candidate_02.png",
+          "seed": 5000062,
+          "metadata": "promo_10_games/images/scene_06/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_11_karaoke",
+      "scene_id": "scene_01",
+      "title": "燈暗下來，他轉頭看你",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_02.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_11_karaoke/images/scene_01/candidate_01.png",
+          "seed": 5100011,
+          "metadata": "promo_11_karaoke/images/scene_01/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_11_karaoke/images/scene_01/candidate_02.png",
+          "seed": 5100012,
+          "metadata": "promo_11_karaoke/images/scene_01/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_11_karaoke",
+      "scene_id": "scene_02",
+      "title": "他放下麥克風，認真看你",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_01.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_11_karaoke/images/scene_02/candidate_01.png",
+          "seed": 5100021,
+          "metadata": "promo_11_karaoke/images/scene_02/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_11_karaoke/images/scene_02/candidate_02.png",
+          "seed": 5100022,
+          "metadata": "promo_11_karaoke/images/scene_02/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_11_karaoke",
+      "scene_id": "scene_03",
+      "title": "他拿起麥克風，遞另一支",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_01.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_11_karaoke/images/scene_03/candidate_01.png",
+          "seed": 5100031,
+          "metadata": "promo_11_karaoke/images/scene_03/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_11_karaoke/images/scene_03/candidate_02.png",
+          "seed": 5100032,
+          "metadata": "promo_11_karaoke/images/scene_03/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_11_karaoke",
+      "scene_id": "scene_04",
+      "title": "他邊笑邊拍手打節拍",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_02.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_11_karaoke/images/scene_04/candidate_01.png",
+          "seed": 5100041,
+          "metadata": "promo_11_karaoke/images/scene_04/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_11_karaoke/images/scene_04/candidate_02.png",
+          "seed": 5100042,
+          "metadata": "promo_11_karaoke/images/scene_04/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_11_karaoke",
+      "scene_id": "scene_05",
+      "title": "他往你這邊挪近，側著臉",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_02.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_11_karaoke/images/scene_05/candidate_01.png",
+          "seed": 5100051,
+          "metadata": "promo_11_karaoke/images/scene_05/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_11_karaoke/images/scene_05/candidate_02.png",
+          "seed": 5100052,
+          "metadata": "promo_11_karaoke/images/scene_05/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_11_karaoke",
+      "scene_id": "scene_06",
+      "title": "他抱著麥克風靠著沙發笑",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_02.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_11_karaoke/images/scene_06/candidate_01.png",
+          "seed": 5100061,
+          "metadata": "promo_11_karaoke/images/scene_06/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_11_karaoke/images/scene_06/candidate_02.png",
+          "seed": 5100062,
+          "metadata": "promo_11_karaoke/images/scene_06/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_12_night_market",
+      "scene_id": "scene_01",
+      "title": "夜市入口，燈籠一路亮到底",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_02.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_12_night_market/images/scene_01/candidate_01.png",
+          "seed": 5200011,
+          "metadata": "promo_12_night_market/images/scene_01/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_12_night_market/images/scene_01/candidate_02.png",
+          "seed": 5200012,
+          "metadata": "promo_12_night_market/images/scene_01/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_12_night_market",
+      "scene_id": "scene_02",
+      "title": "他拉著你往攤位走",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_01.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_12_night_market/images/scene_02/candidate_01.png",
+          "seed": 5200021,
+          "metadata": "promo_12_night_market/images/scene_02/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_12_night_market/images/scene_02/candidate_02.png",
+          "seed": 5200022,
+          "metadata": "promo_12_night_market/images/scene_02/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_12_night_market",
+      "scene_id": "scene_03",
+      "title": "他拿著剛炸好的雞排",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_02.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_12_night_market/images/scene_03/candidate_01.png",
+          "seed": 5200031,
+          "metadata": "promo_12_night_market/images/scene_03/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_12_night_market/images/scene_03/candidate_02.png",
+          "seed": 5200032,
+          "metadata": "promo_12_night_market/images/scene_03/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_12_night_market",
+      "scene_id": "scene_04",
+      "title": "他舉起玩具槍瞄準",
+      "status": "HUMAN_REVIEW",
+      "approved_candidate": null,
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_12_night_market/images/scene_04/candidate_01.png",
+          "seed": 5200041,
+          "metadata": "promo_12_night_market/images/scene_04/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_12_night_market/images/scene_04/candidate_02.png",
+          "seed": 5200042,
+          "metadata": "promo_12_night_market/images/scene_04/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_12_night_market",
+      "scene_id": "scene_05",
+      "title": "他抱著贏來的玩偶",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_01.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_12_night_market/images/scene_05/candidate_01.png",
+          "seed": 5200051,
+          "metadata": "promo_12_night_market/images/scene_05/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_12_night_market/images/scene_05/candidate_02.png",
+          "seed": 5200052,
+          "metadata": "promo_12_night_market/images/scene_05/candidate_02.json"
+        }
+      ]
+    },
+    {
+      "story_id": "promo_12_night_market",
+      "scene_id": "scene_06",
+      "title": "人少的街尾，他抱著玩偶",
+      "status": "APPROVED",
+      "approved_candidate": "candidate_02.png",
+      "candidates": [
+        {
+          "candidate_id": "candidate_01",
+          "image": "promo_12_night_market/images/scene_06/candidate_01.png",
+          "seed": 5200061,
+          "metadata": "promo_12_night_market/images/scene_06/candidate_01.json"
+        },
+        {
+          "candidate_id": "candidate_02",
+          "image": "promo_12_night_market/images/scene_06/candidate_02.png",
+          "seed": 5200062,
+          "metadata": "promo_12_night_market/images/scene_06/candidate_02.json"
+        }
+      ]
+    }
+  ]
+}

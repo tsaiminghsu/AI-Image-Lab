@@ -1,0 +1,18 @@
+{
+  "batch": "promo_12_night_market-stills-v2",
+  "story_id": "promo_12_night_market",
+  "style": "bible",
+  "identity": null,
+  "images": [
+    {
+      "scene": 4,
+      "letter": "A",
+      "seed": 5200041
+    },
+    {
+      "scene": 4,
+      "letter": "B",
+      "seed": 5200042
+    }
+  ]
+}

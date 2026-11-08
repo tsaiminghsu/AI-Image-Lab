@@ -1,0 +1,176 @@
+{
+  "job_id": "montage-gym-v1",
+  "scene_id": "montage/gym",
+  "status": "COMPLETED",
+  "started_at": "2026-10-24T13:32:59+0800",
+  "finished_at": "2026-10-24T13:42:41+0800",
+  "elapsed_seconds": 581.6,
+  "stage_seconds": {
+    "PENDING": 0.0,
+    "PREPARING": 0.1,
+    "CONNECTING_COLAB": 135.2,
+    "UPLOADING": 40.4,
+    "LOADING_MODEL": 233.0,
+    "INFERENCE": 166.1,
+    "DOWNLOADING": 4.3,
+    "VALIDATING": 0.0,
+    "COMPLETED": 2.4
+  },
+  "error_code": null,
+  "error": null,
+  "hint": null,
+  "failed_stage": null,
+  "warnings": [],
+  "log": "D:\\AI-Image-Lab\\output\\logs\\montage-gym-v1.log",
+  "batch_id": "montage-gym-bubble-v1",
+  "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\_montage_clips\\gym\\master.png",
+  "chained_from": null,
+  "image_size": [
+    720,
+    1280
+  ],
+  "duration": 5.0,
+  "frames": 124,
+  "actual_seconds": 5.167,
+  "resolution": "768x1376",
+  "seed": 91991789786606,
+  "gpu_requested": "A100",
+  "high_mem": true,
+  "timeout_seconds": 3600,
+  "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\_montage_clips\\gym\\clip_v1.mp4",
+  "prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] The trainer in the first frame, in her fitted black athletic top in the bright gym, gestures toward the equipment with one open hand while looking at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 器材齊全，歡迎來體驗。</d> Then she lowers her hand and smiles. The camera holds a steady shot.\n\noverall_soundscape: Bright gym room tone with a faint distant weight clink, her clear voice in front.\n\nnon_diegetic_music: N/A",
+  "spec": {
+    "job_id": "montage-gym-v1",
+    "scene_id": "montage/gym",
+    "chain": false,
+    "input": {
+      "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\_montage_clips\\gym\\master.png"
+    },
+    "prompt": {
+      "description": "The trainer in the first frame, in her fitted black athletic top in the bright gym, gestures toward the equipment with one open hand while looking at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 器材齊全，歡迎來體驗。</d> Then she lowers her hand and smiles. The camera holds a steady shot.",
+      "soundscape": "Bright gym room tone with a faint distant weight clink, her clear voice in front.",
+      "music": "",
+      "prompt_file": null,
+      "constraints": []
+    },
+    "settings": {
+      "mode": "first_frame",
+      "duration": 5,
+      "resolution": "auto",
+      "seed": null,
+      "gpu": null,
+      "high_mem": null,
+      "timeout": null,
+      "overwrite": false
+    },
+    "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\_montage_clips\\gym\\clip_v1.mp4"
+  },
+  "transport": "docker",
+  "session": "h3-montage-gym-bubble-v1",
+  "session_reused": false,
+  "cli_version": "Version: 0.7.4",
+  "cu_rate_per_hour": 6.77,
+  "cu_balance_before": 177.88,
+  "persistence": "ephemeral",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "gpu_info": {
+    "capability": "8.0",
+    "cuda": "13.0",
+    "free_disk_gib": 193.2,
+    "name": "NVIDIA A100-SXM4-80GB",
+    "torch": "2.11.0+cu130",
+    "vram_gib": 79.3
+  },
+  "comfyui_commit": "7cebca52227c63b4180ceed448cbd7ad22903b6d",
+  "remote_seconds": {
+    "setup": 28.1,
+    "download": 174.3,
+    "comfyui_start": 24.0,
+    "inference": 165.2,
+    "total": 396.3
+  },
+  "remote_models": [
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 0.56,
+      "name": "minimax_h3_audio_vae_fp32.safetensors",
+      "seconds": 6.8
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 0.58,
+      "name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+      "seconds": 7.9
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 4.85,
+      "name": "minimax_h3_video_vae_fp16.safetensors",
+      "seconds": 58.3
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 14.61,
+      "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "seconds": 143.9
+    },
+    {
+      "action": "downloaded",
+      "cached": false,
+      "gib": 19.53,
+      "name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "seconds": 174.3
+    }
+  ],
+  "model_actions": {
+    "minimax_h3_audio_vae_fp32.safetensors": "downloaded",
+    "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors": "downloaded",
+    "minimax_h3_video_vae_fp16.safetensors": "downloaded",
+    "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": "downloaded",
+    "minimax_h3_fl2va_pruned_int8_convrot.safetensors": "downloaded"
+  },
+  "remote_config": {
+    "diffusion": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    "lora": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors",
+    "lowvram": false,
+    "model_gib": {
+      "minimax_h3_audio_vae_fp32.safetensors": 0.56,
+      "minimax_h3_fl2va_pruned_int8_convrot.safetensors": 19.53,
+      "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors": 0.58,
+      "minimax_h3_video_vae_fp16.safetensors": 4.85,
+      "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": 14.61
+    },
+    "sampler": "euler",
+    "scheduler": "beta",
+    "steps": 8,
+    "text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+  },
+  "vram_peak_mib": 42078,
+  "remote_last_frame": "/content/h3_montage-gym-v1_last_frame.png",
+  "bytes": 1586262,
+  "last_frame": "D:\\AI-Image-Lab\\projects\\neutral_demo\\_montage_clips\\gym\\clip_v1.last_frame.png",
+  "ffprobe": {
+    "video_codec": "h264",
+    "width": 768,
+    "height": 1376,
+    "pix_fmt": "yuv420p",
+    "fps": 24.0,
+    "nb_frames": 124,
+    "video_duration": 5.166667,
+    "audio_codec": "aac",
+    "audio_sample_rate": 32000,
+    "audio_channels": 2,
+    "format_duration": 5.166667,
+    "size": 1586262
+  },
+  "cu_balance_after": 177.32,
+  "cu_used_measured": 0.56,
+  "session_seconds": 577.8,
+  "cu_estimated": 1.087,
+  "session_status": "stopped",
+  "drive_saved": null
+}

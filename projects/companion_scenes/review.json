@@ -1,0 +1,204 @@
+{
+  "shopping_street_day": {
+    "A": {
+      "verdict": "reject",
+      "note": "招牌上有亂碼字",
+      "at": "2026-11-05T22:14:31"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "沒有人；櫥窗裡的小紙條看不出字",
+      "at": "2026-11-05T22:14:31"
+    }
+  },
+  "clothing_rack": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:32"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:32"
+    }
+  },
+  "fitting_room": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:33"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:33"
+    }
+  },
+  "mountain_trail": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:34"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:34"
+    }
+  },
+  "old_street_day": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:35"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:35"
+    }
+  },
+  "mountain_dusk": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:36"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:36"
+    }
+  },
+  "old_street_lanterns": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:37"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:37"
+    }
+  },
+  "photo_booth": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:38"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:38"
+    }
+  },
+  "museum_plaza_dusk": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:39"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:39"
+    }
+  },
+  "hilltop_bench": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:40"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:40"
+    }
+  },
+  "ruoxi_train_window": {
+    "A": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:41"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:41"
+    }
+  },
+  "train_window": {
+    "A": {
+      "verdict": "ok",
+      "note": "牆上小告示糊掉看不出字",
+      "at": "2026-11-05T22:14:42"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "",
+      "at": "2026-11-05T22:14:42"
+    }
+  },
+  "cafe_storefront": {
+    "A": {
+      "verdict": "ok",
+      "note": "窗內只有燈和桌椅，沒有人",
+      "at": "2026-11-05T22:14:43"
+    },
+    "B": {
+      "verdict": "reject",
+      "note": "門上看得到 Coffee 和一排亂碼字",
+      "at": "2026-11-05T22:14:43"
+    }
+  },
+  "ruoxi_fitting_room": {
+    "A": {
+      "verdict": "ok",
+      "note": "手正常；衣架和吊牌上有很小的亂碼字，看不清",
+      "at": "2026-11-05T22:14:44"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "手正常；衣架和吊牌上有很小的亂碼字，看不清",
+      "at": "2026-11-05T22:14:44"
+    }
+  },
+  "ruoxi_photo_booth": {
+    "A": {
+      "verdict": "ok",
+      "note": "雙手各四指可見、拇指在下面",
+      "at": "2026-11-05T22:14:45"
+    },
+    "B": {
+      "verdict": "ok",
+      "note": "手指正常，手背稍大",
+      "at": "2026-11-05T22:14:45"
+    }
+  },
+  "ruoxi_old_street_lanterns": {
+    "A": {
+      "verdict": "reject",
+      "note": "背景有 3-4 個路人",
+      "at": "2026-11-05T22:14:46"
+    },
+    "B": {
+      "verdict": "reject",
+      "note": "背景有 2 個路人",
+      "at": "2026-11-05T22:14:46"
+    },
+    "C": {
+      "verdict": "ok",
+      "note": "背景只有燈籠和盆栽，沒有人；雙手正常",
+      "at": "2026-11-05T22:30:32"
+    },
+    "D": {
+      "verdict": "reject",
+      "note": "左肩後方遠處有一個模糊的深色直立形狀，可能是人影，保守淘汰",
+      "at": "2026-11-05T22:30:32"
+    }
+  }
+}

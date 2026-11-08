@@ -1,0 +1,272 @@
+{
+  "schema": 1,
+  "story_id": "promo_11_karaoke",
+  "number": 11,
+  "title": "Karaoke together",
+  "title_zh": "一起去唱歌",
+  "genre": "社群宣傳片 / 第一人稱約會",
+  "hook": "約會去哪，你來選",
+  "scene_count": 6,
+  "seed_base": 5100000,
+  "source": "Lines are copied from ai-companion backend/app/activities (outings.py fallback, choice_lines, closing_lines); a change there is not picked up here. The lines are spoken by the character (H3 dialogue), not burned in as subtitles (promo.subtitles = false). The face is a randomly picked key visual of projects/ad_keyvisuals (kv-m6-karaoke-a), picked by Claude at the user's request on 2026-10-11, not chosen by the user. The screen shows nothing (no lyrics, no real songs): only its coloured glow. He speaks, he does not sing.",
+  "characters": {
+    "man": {
+      "label": "新男6",
+      "character_key": "m6",
+      "description": "a young adult Taiwanese man in his early twenties with a youthful fresh face and smooth clear skin, curly dark hair, round face, dimples, tanned skin, medium build, a mustard shirt and blue jeans",
+      "gpt_same": "Same man as the reference image above, same face and hair.",
+      "gpt_reference": "Create a photorealistic portrait photo of {description}, for use as a consistent character reference. Natural skin texture, soft daylight, neutral background, waist-up, looking at the camera with a relaxed smile. Vertical 9:16 frame. Only one person, no text, no logos.",
+      "gpt_outfit": "mustard shirt and blue jeans"
+    }
+  },
+  "promo": {
+    "hook": "約會去哪，你來選",
+    "end_card": {
+      "label": "AI Companion",
+      "phrase": "每一步，都由你決定",
+      "translation": "16 種約會情境",
+      "note": "即將推出｜18 歲以上｜角色為虛構"
+    },
+    "gpt_suffix": "Photorealistic, natural skin texture, shallow depth of field. His face is clearly lit. Only one person in the frame, no crowd, no text or signs, no logos. Vertical 9:16.",
+    "subtitles": false,
+    "on_screen_text": false,
+    "ai_label": false,
+    "label_note": "The user chose (2026-10-04) to leave the AI label and every on-screen line off the video. The MiniMax H3 licence asks public releases to say the content is machine-generated, so the label has to be given where it is published: the platform's AI-content toggle and the post text."
+  },
+  "continuity": "Same dim karaoke room and coloured light in every shot. Same outfit in every shot: mustard shirt, blue jeans. The microphone is in shots 2-6; the tambourine only in shot 4. The screen is never in frame. Every shot ends facing the viewer.",
+  "continuity_check": {
+    "time_order": [
+      "karaoke room dim"
+    ],
+    "prop": "microphone",
+    "prop_shots": [
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "landmark_word": "glow"
+  },
+  "scenes": [
+    {
+      "scene": 1,
+      "title": "燈暗下來，他轉頭看你",
+      "beat_zh": "包廂沙發，燈暗下來，他轉頭看你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man sits on the sofa as the room lights dim, turning his head to the viewer with an eager grin, the coloured glow on the right.",
+      "setting": "a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight",
+      "lighting": "dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium shot from the waist up, the man on the left third seated on the sofa turning his head to the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "B": "first-person point of view at eye level, medium shot from the waist up, the man centred seated on the sofa turning his head to the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "C": "first-person point of view, slightly low camera angle, medium shot from the waist up, the man centred seated on the sofa turning his head to the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium shot from the waist up, the man just left of centre seated on the sofa turning his head to the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right"
+      },
+      "overlay": {
+        "caption": "燈一暗下來，就好想唱歌。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his mustard shirt and blue jeans, sits on the sofa as the room lights dim, turning his head toward the viewer with an eager grin. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 燈一暗下來，就好想唱歌。</d> Then he rubs his hands together and grins at the viewer. The camera holds a steady shot.",
+        "soundscape": "A quiet karaoke room: a faint muffled bass hum and a soft room tone, with his clear voice in front; nobody sings. Near the end, a soft low chord hum drifts in from the right.",
+        "duration": 5
+      },
+      "spoken": "燈一暗下來，就好想唱歌。",
+      "time_of_day": "karaoke room, dim, constant",
+      "props": "nothing in his hands",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the soft coloured screen glow, on the right",
+      "enters_on": "seated on the sofa, facing the viewer",
+      "exits_on": "grinning eagerly at the viewer",
+      "sound_bridge": "Near the end, a soft low chord hum drifts in from the right."
+    },
+    {
+      "scene": 2,
+      "title": "他放下麥克風，認真看你",
+      "beat_zh": "他放下麥克風，認真地看著你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man holds a black microphone down in his lap and looks at the viewer sincerely.",
+      "setting": "a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight",
+      "lighting": "dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium close-up of his face and shoulders, the man on the left third holding a microphone down in his lap, looking sincerely at the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "B": "first-person point of view at eye level, medium close-up of his face and shoulders, the man centred holding a microphone down in his lap, looking sincerely at the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "C": "first-person point of view, slightly low camera angle, medium close-up of his face and shoulders, the man centred holding a microphone down in his lap, looking sincerely at the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium close-up of his face and shoulders, the man just left of centre holding a microphone down in his lap, looking sincerely at the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right"
+      },
+      "overlay": {
+        "caption": "唱給我聽？我會好好聽。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his mustard shirt and blue jeans, holds a black microphone down in his lap and looks at the viewer sincerely. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 唱給我聽？我會好好聽。</d> Then he gives a small warm nod and a gentle smile. The camera holds a steady shot.",
+        "soundscape": "A quiet karaoke room: a faint muffled bass hum and a soft room tone, with his clear voice in front; nobody sings. Near the end, the room hum dips softly.",
+        "duration": 5
+      },
+      "spoken": "唱給我聽？我會好好聽。",
+      "time_of_day": "karaoke room, dim, constant",
+      "props": "a microphone (shots 2-6)",
+      "screen_direction": "right",
+      "framing": "close",
+      "landmark": "the soft coloured screen glow, on the right",
+      "enters_on": "grinning eagerly at the viewer",
+      "exits_on": "looking warmly at the viewer, the microphone in his lap",
+      "sound_bridge": "Near the end, the room hum dips softly."
+    },
+    {
+      "scene": 3,
+      "transition_in": "cut",
+      "title": "他拿起麥克風，遞另一支",
+      "beat_zh": "他拿起麥克風，把另一支遞向你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man lifts one microphone in his right hand and holds a second microphone out toward the viewer with his left, a bright smile.",
+      "setting": "a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight",
+      "lighting": "dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium shot from the waist up, the man on the left third holding one microphone up and offering a second toward the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "B": "first-person point of view at eye level, medium shot from the waist up, the man centred holding one microphone up and offering a second toward the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "C": "first-person point of view, slightly low camera angle, medium shot from the waist up, the man centred holding one microphone up and offering a second toward the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium shot from the waist up, the man just left of centre holding one microphone up and offering a second toward the viewer, the soft coloured glow of the screen (the screen itself out of frame) on the right"
+      },
+      "overlay": {
+        "caption": "好，我唱第一段。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his mustard shirt and blue jeans, lifts one microphone in his right hand and holds a second microphone out toward the viewer with his left, a bright smile. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 好，我唱第一段。</d> Then he lifts his own microphone near his chin and winks at the viewer. The camera holds a steady shot.",
+        "soundscape": "A quiet karaoke room: a faint muffled bass hum and a soft room tone, with his clear voice in front; nobody sings. Near the end, a soft microphone tap sounds.",
+        "duration": 5
+      },
+      "spoken": "好，我唱第一段。",
+      "time_of_day": "karaoke room, dim, constant",
+      "props": "two microphones",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the soft coloured screen glow, on the right",
+      "enters_on": "looking warmly at the viewer, the microphone in his lap",
+      "exits_on": "smiling brightly at the viewer, a microphone near his chin",
+      "sound_bridge": "Near the end, a soft microphone tap sounds."
+    },
+    {
+      "scene": 4,
+      "transition_in": "cut",
+      "title": "他邊笑邊拍手打節拍",
+      "beat_zh": "他邊笑邊拍手打節拍。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man laughs and claps along to a beat, the microphone tucked under one arm, rocking his shoulders.",
+      "setting": "a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight",
+      "lighting": "dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium shot from the waist up, the man on the left third laughing and clapping to a beat, the microphone tucked under his arm, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "B": "first-person point of view at eye level, medium shot from the waist up, the man centred laughing and clapping to a beat, the microphone tucked under his arm, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "C": "first-person point of view, slightly low camera angle, medium shot from the waist up, the man centred laughing and clapping to a beat, the microphone tucked under his arm, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium shot from the waist up, the man just left of centre laughing and clapping to a beat, the microphone tucked under his arm, the soft coloured glow of the screen (the screen itself out of frame) on the right"
+      },
+      "overlay": {
+        "caption": "鈴鼓！你搖得好有節奏。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his mustard shirt and blue jeans, laughs and claps along to a beat, the microphone tucked under one arm, rocking his shoulders. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 鈴鼓！你搖得好有節奏。</d> Then he points to the viewer with a delighted laugh, still bobbing to the beat. The camera holds a steady shot.",
+        "soundscape": "A quiet karaoke room: a faint muffled bass hum and a soft room tone, with his clear voice in front; nobody sings. Near the end, a soft tambourine shake sounds.",
+        "duration": 5
+      },
+      "spoken": "鈴鼓！你搖得好有節奏。",
+      "time_of_day": "karaoke room, dim, constant",
+      "props": "a microphone",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the soft coloured screen glow, on the right",
+      "enters_on": "smiling brightly at the viewer, a microphone near his chin",
+      "exits_on": "laughing at the viewer, bobbing to the beat",
+      "sound_bridge": "Near the end, a soft tambourine shake sounds."
+    },
+    {
+      "scene": 5,
+      "transition_in": "cut",
+      "title": "他往你這邊挪近，側著臉",
+      "beat_zh": "他往你這邊挪近一點，側著臉看你。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man slides closer along the sofa, the microphone in his hand, his face turned a little to the side toward the viewer.",
+      "setting": "a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight",
+      "lighting": "dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium close-up of his face and shoulders, the man on the left third sitting close, his face turned a little to the side, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "B": "first-person point of view at eye level, medium close-up of his face and shoulders, the man centred sitting close, his face turned a little to the side, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "C": "first-person point of view, slightly low camera angle, medium close-up of his face and shoulders, the man centred sitting close, his face turned a little to the side, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium close-up of his face and shoulders, the man just left of centre sitting close, his face turned a little to the side, the soft coloured glow of the screen (the screen itself out of frame) on the right"
+      },
+      "overlay": {
+        "caption": "近一點比較聽得到。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his mustard shirt and blue jeans, slides closer along the sofa, the microphone in his hand, his face turned a little to the side toward the viewer. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 近一點比較聽得到。</d> Then he looks straight at the viewer with a soft smile. The camera holds a steady shot.",
+        "soundscape": "A quiet karaoke room: a faint muffled bass hum and a soft room tone, with his clear voice in front; nobody sings. Near the end, the room hum swells gently.",
+        "duration": 5
+      },
+      "spoken": "近一點比較聽得到。",
+      "time_of_day": "karaoke room, dim, constant",
+      "props": "a microphone (shots 2-6)",
+      "screen_direction": "right",
+      "framing": "close",
+      "landmark": "the soft coloured screen glow, on the right",
+      "enters_on": "laughing at the viewer, bobbing to the beat",
+      "exits_on": "a soft smile at the viewer, close, the microphone in his hand",
+      "sound_bridge": "Near the end, the room hum swells gently."
+    },
+    {
+      "scene": 6,
+      "title": "他抱著麥克風靠著沙發笑",
+      "beat_zh": "他抱著麥克風靠在沙發上對你笑。",
+      "characters": [
+        "man"
+      ],
+      "action": "The man leans back on the sofa hugging the microphone against his chest, smiling contentedly at the viewer.",
+      "setting": "a private karaoke room, a leather sofa, soft pink and blue ambient lights on the walls, the screen out of frame on the right, nobody else in sight",
+      "lighting": "dim room with soft pink and blue ambient light, a soft glow from the right out of frame, his face clearly lit",
+      "on_screen_text": "",
+      "solo": true,
+      "compositions": {
+        "A": "first-person point of view at eye level, medium shot from the waist up, the man on the left third leaning back on the sofa hugging the microphone against his chest, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "B": "first-person point of view at eye level, medium shot from the waist up, the man centred leaning back on the sofa hugging the microphone against his chest, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "C": "first-person point of view, slightly low camera angle, medium shot from the waist up, the man centred leaning back on the sofa hugging the microphone against his chest, the soft coloured glow of the screen (the screen itself out of frame) on the right",
+        "D": "first-person point of view at eye level from a little further to the left, medium shot from the waist up, the man just left of centre leaning back on the sofa hugging the microphone against his chest, the soft coloured glow of the screen (the screen itself out of frame) on the right"
+      },
+      "overlay": {
+        "caption": "最後那首歌，我今晚應該會一直聽。"
+      },
+      "video": {
+        "description": "The man in the first frame, in his mustard shirt and blue jeans, leans back on the sofa hugging the microphone against his chest, smiling contentedly at the viewer. The man (S1), in a clear, warm young man's voice, spoken softly, with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 最後那首歌，我今晚應該會一直聽。</d> Then he closes his eyes for a moment with a happy sigh and opens them to look at the viewer. The camera holds a steady shot.",
+        "soundscape": "A quiet karaoke room: a faint muffled bass hum and a soft room tone, with his clear voice in front; nobody sings. Near the end, the room settles into a soft quiet hum.",
+        "duration": 5
+      },
+      "spoken": "最後那首歌，我今晚應該會一直聽。",
+      "time_of_day": "karaoke room, dim, constant",
+      "props": "a microphone (shots 2-6)",
+      "screen_direction": "right",
+      "framing": "medium",
+      "landmark": "the soft coloured screen glow, on the right",
+      "enters_on": "a soft smile at the viewer, close, the microphone in his hand",
+      "exits_on": "smiling contentedly at the viewer, hugging the microphone",
+      "sound_bridge": "Near the end, the room settles into a soft quiet hum."
+    }
+  ]
+}

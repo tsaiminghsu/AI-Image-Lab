@@ -1,0 +1,37 @@
+{
+ "batch_id": "montage-gym-bubble-v1",
+ "jobs": [
+  {
+   "job_id": "montage-gym-v1",
+   "scene_id": "montage/gym",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\_montage_clips\\gym\\master.png"
+   },
+   "prompt": {
+    "description": "The trainer in the first frame, in her fitted black athletic top in the bright gym, gestures toward the equipment with one open hand while looking at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 器材齊全，歡迎來體驗。</d> Then she lowers her hand and smiles. The camera holds a steady shot.",
+    "soundscape": "Bright gym room tone with a faint distant weight clink, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\_montage_clips\\gym\\clip_v1.mp4"
+  },
+  {
+   "job_id": "montage-bubble-v1",
+   "scene_id": "montage/bubble",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\_montage_clips\\bubble\\master.png"
+   },
+   "prompt": {
+    "description": "The shop clerk in the first frame, in her white tee and teal apron, holds out a plain clear cup of iced milk tea toward the viewer with both hands and smiles. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 冰涼好喝，快來一杯！</d> Then she keeps holding the cup toward the viewer. The camera holds a steady shot.",
+    "soundscape": "Bright bubble tea shop room tone with soft ice clinking, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\_montage_clips\\bubble\\clip_v1.mp4"
+  }
+ ]
+}

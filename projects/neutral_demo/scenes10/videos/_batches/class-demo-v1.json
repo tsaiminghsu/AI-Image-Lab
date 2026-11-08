@@ -1,0 +1,101 @@
+{
+ "batch_id": "class-demo-v1",
+ "jobs": [
+  {
+   "job_id": "class-demo-v1-sc01",
+   "scene_id": "classroom/scene_01",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\video_inputs\\scene_01\\master.png"
+   },
+   "prompt": {
+    "description": "The teacher in the first frame, in her white blouse and navy cardigan beside the whiteboard, smiles warmly and holds her marker loosely. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 歡迎來到我們的教室！</d> Then she keeps smiling toward the viewer. The camera holds a steady shot.",
+    "soundscape": "Quiet bright classroom room tone with a faint marker tap and soft distant chatter, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\videos\\scene_01\\clip_v1.mp4"
+  },
+  {
+   "job_id": "class-demo-v1-sc02",
+   "scene_id": "classroom/scene_02",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\video_inputs\\scene_02\\master.png"
+   },
+   "prompt": {
+    "description": "The teacher in the first frame holds a marker and smiles warmly at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 小班教學，老師看得到每個人。</d> Then she nods gently. The camera holds a steady shot.",
+    "soundscape": "Quiet classroom room tone with soft ambient hum, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\videos\\scene_02\\clip_v1.mp4"
+  },
+  {
+   "job_id": "class-demo-v1-sc03",
+   "scene_id": "classroom/scene_03",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\video_inputs\\scene_03\\master.png"
+   },
+   "prompt": {
+    "description": "The teacher in the first frame stands beside the whiteboard and gestures toward it with one open hand while looking at the viewer. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 重點整理在白板上，一看就懂。</d> Then she lowers her hand and smiles. The camera holds a steady shot.",
+    "soundscape": "Quiet classroom room tone with a soft sleeve rustle, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\videos\\scene_03\\clip_v1.mp4"
+  },
+  {
+   "job_id": "class-demo-v1-sc04",
+   "scene_id": "classroom/scene_04",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\video_inputs\\scene_04\\master.png"
+   },
+   "prompt": {
+    "description": "The teacher in the first frame listens attentively with an encouraging smile and a slight nod. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 有問題隨時問，我們慢慢來。</d> Then she smiles and nods again. The camera holds a steady shot.",
+    "soundscape": "Quiet classroom room tone with distant soft chatter, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\videos\\scene_04\\clip_v1.mp4"
+  },
+  {
+   "job_id": "class-demo-v1-sc05",
+   "scene_id": "classroom/scene_05",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\video_inputs\\scene_05\\master.png"
+   },
+   "prompt": {
+    "description": "The teacher in the first frame holds out a printed worksheet toward the viewer with both hands and smiles. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這是你的專屬學習講義。</d> Then she keeps holding the worksheet toward the viewer. The camera holds a steady shot.",
+    "soundscape": "Quiet classroom room tone with a soft paper rustle, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\videos\\scene_05\\clip_v1.mp4"
+  },
+  {
+   "job_id": "class-demo-v1-sc06",
+   "scene_id": "classroom/scene_06",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\video_inputs\\scene_06\\master.png"
+   },
+   "prompt": {
+    "description": "The teacher in the first frame smiles brightly at the viewer and gives a small wave. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 期待在教室見到你，下次見！</d> Then she keeps smiling and waving gently. The camera holds a steady shot.",
+    "soundscape": "Quiet bright classroom room tone with soft ambient hum, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\scenes10\\videos\\scene_06\\clip_v1.mp4"
+  }
+ ]
+}

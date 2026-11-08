@@ -1,0 +1,74 @@
+{
+  "episode": "jv_unit01_order_a_drink",
+  "note": "Chinese narration to mix over the named shot; drama.py cannot synthesise it",
+  "lines": [
+    {
+      "shot": "c_hook",
+      "text": "走進咖啡廳，店員問你想喝什麼——是不是腦袋一片空白，只擠得出一句 Coffee, please？今天 5 分鐘，學一個句型，讓你點得自然，也點得有禮貌。"
+    },
+    {
+      "shot": "u1_thatsall",
+      "text": "聽到了嗎？整段只有一個重點句。"
+    },
+    {
+      "shot": "u1_large",
+      "text": "換成別的飲料，句型完全一樣。我們來拆解它。"
+    },
+    {
+      "shot": "c_struct1",
+      "text": "句型有四塊。Can I get 是『可以給我嗎』，後面接你要的東西。"
+    },
+    {
+      "shot": "c_struct3",
+      "text": "最後加 please，放在句尾最自然。"
+    },
+    {
+      "shot": "c_an1",
+      "text": "要說一杯，前面加 a 或 an。"
+    },
+    {
+      "shot": "c_an2",
+      "text": "冰美式 iced americano 以母音開頭，所以是 an。看的是發音，不是第一個字母。"
+    },
+    {
+      "shot": "c_cmp3",
+      "text": "Can I get 在北美最常聽到，Can I have 一樣好用。想更正式一點，就說 I'd like。"
+    },
+    {
+      "shot": "c_pron",
+      "text": "說快的時候，單字會連在一起。Can I 聽起來像『肯奈』，get a 像『蓋啊』，連著唸就對了。"
+    },
+    {
+      "shot": "c_follow",
+      "text": "現在換你。看著螢幕，跟著說。"
+    },
+    {
+      "shot": "c_q1",
+      "text": "看圖，用剛學的句型說說看。"
+    },
+    {
+      "shot": "c_a3",
+      "text": "冠詞看的是緊接著的那個字。medium 是子音開頭，所以用 a。"
+    },
+    {
+      "shot": "c_rp_in",
+      "text": "接下來是情境演練。店員問你想喝什麼，你照自己想喝的來點，再對照參考答案。"
+    },
+    {
+      "shot": "c_qz1a",
+      "text": "A 缺少 a，語氣也太直接；C 太簡短。B 完整又有禮貌。"
+    },
+    {
+      "shot": "c_recap",
+      "text": "今天學會三件事：句型 Can I get a …, please?、a 和 an 怎麼選、還有 Can I get 比 I want 更有禮貌。"
+    },
+    {
+      "shot": "c_next",
+      "text": "下一個單元：店員問你 For here or to go？內用還是外帶，怎麼回答。"
+    },
+    {
+      "shot": "c12",
+      "text": "想把這些情境跟真人老師實際演一次，可以到 JV Tutor Corner 預約一對一口說。"
+    }
+  ]
+}

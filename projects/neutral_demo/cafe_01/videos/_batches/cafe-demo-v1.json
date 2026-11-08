@@ -1,0 +1,101 @@
+{
+ "batch_id": "cafe-demo-v1",
+ "jobs": [
+  {
+   "job_id": "cafe-demo-v1-sc01",
+   "scene_id": "cafe_01/scene_01",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\images\\scene_01\\master.png"
+   },
+   "prompt": {
+    "description": "The barista in the first frame, in her white collared shirt and dark brown apron behind the wooden counter, smiles warmly and raises one hand in a friendly wave. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 歡迎光臨，今天想喝點什麼？</d> Then she lowers her hand and keeps her face toward the viewer. The camera holds a steady shot.",
+    "soundscape": "Cafe room tone with the soft hum of an espresso machine and quiet cups clinking, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_01\\clip_v1.mp4"
+  },
+  {
+   "job_id": "cafe-demo-v1-sc02",
+   "scene_id": "cafe_01/scene_02",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\images\\scene_02\\master.png"
+   },
+   "prompt": {
+    "description": "The barista in the first frame looks down at the latte with gentle steam on the counter in front of her, then lifts her eyes to the viewer with a soft smile. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 這杯是我們的招牌拿鐵。</d> Then she smiles and the steam keeps rising from the cup. The camera holds a steady shot.",
+    "soundscape": "Cafe room tone with a soft espresso machine hiss and a cup set down gently on wood, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_02\\clip_v1.mp4"
+  },
+  {
+   "job_id": "cafe-demo-v1-sc03",
+   "scene_id": "cafe_01/scene_03",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\images\\scene_03\\master.png"
+   },
+   "prompt": {
+    "description": "The barista in the first frame holds out a paper takeaway cup toward the viewer with both hands and smiles. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 好了，小心燙喔。</d> Then she nods and keeps holding the cup toward the viewer. The camera holds a steady shot.",
+    "soundscape": "Cafe room tone with quiet background chatter and a soft clink of a cup lid, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_03\\clip_v1.mp4"
+  },
+  {
+   "job_id": "cafe-demo-v1-sc04",
+   "scene_id": "cafe_01/scene_04",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\images\\scene_04\\master.png"
+   },
+   "prompt": {
+    "description": "The barista in the first frame holds the ceramic cup near her face with her eyes gently closed and a content smile. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 現磨的香氣，最療癒了。</d> Then she opens her eyes and smiles at the viewer. The camera holds a steady shot.",
+    "soundscape": "Cafe room tone with a soft espresso machine hum and a quiet ceramic cup touching a saucer, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_04\\clip_v1.mp4"
+  },
+  {
+   "job_id": "cafe-demo-v1-sc05",
+   "scene_id": "cafe_01/scene_05",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\images\\scene_05\\master.png"
+   },
+   "prompt": {
+    "description": "The barista in the first frame places a slice of cake on a white plate on the counter and glances up at the viewer with a smile. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 搭配今天的手作蛋糕剛剛好。</d> Then she smiles and leaves the plate on the counter. The camera holds a steady shot.",
+    "soundscape": "Cafe room tone with a soft plate set down on a wooden counter and quiet background chatter, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_05\\clip_v1.mp4"
+  },
+  {
+   "job_id": "cafe-demo-v1-sc06",
+   "scene_id": "cafe_01/scene_06",
+   "input": {
+    "image": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\images\\scene_06\\master.png"
+   },
+   "prompt": {
+    "description": "The barista in the first frame smiles brightly at the viewer and gives a small wave. Right away The woman (S1), in a clear, warm voice with a natural Taiwanese Mandarin accent, says: <d>[Chinese] 我們在這裡等你，下次見！</d> Then she keeps smiling and waving gently. The camera holds a steady shot.",
+    "soundscape": "Cafe room tone with a soft espresso machine hum and light background chatter, her clear voice in front.",
+    "constraints": []
+   },
+   "settings": {
+    "duration": 5
+   },
+   "output": "D:\\AI-Image-Lab\\projects\\neutral_demo\\cafe_01\\videos\\scene_06\\clip_v1.mp4"
+  }
+ ]
+}
