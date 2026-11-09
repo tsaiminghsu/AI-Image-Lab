@@ -17,6 +17,7 @@ MIN_STRENGTH, MAX_STRENGTH, DEFAULT_STRENGTH = 0.1, 1.0, 0.5
 
 OPS = {
     "sharpen": "unsharp mask: crisper edges and texture",
+    "deblur": "Richardson-Lucy deconvolution on lightness, assumes a Gaussian blur: recovers a soft or out-of-focus picture",
     "denoise": "remove colour noise and grain, keeps edges",
     "contrast": "local contrast (CLAHE on lightness): more depth in flat or hazy pictures",
     "auto_levels": "stretch the tonal range: fixes a dull, washed-out picture",
@@ -77,7 +78,9 @@ def measure(path):
 def advice(m):
     """Which operations the numbers suggest, in the order they should run. An empty list means leave it alone."""
     ops = []
-    if m["sharpness"] < 60:
+    if m["sharpness"] < 25:
+        ops.append("deblur")  # very soft: deconvolution, then the unsharp mask is rarely needed
+    elif m["sharpness"] < 60:
         ops.append("sharpen")
     if m["contrast"] < 45 or m["brightness"] < 70 or m["brightness"] > 185:
         ops.append("auto_levels")
@@ -94,6 +97,53 @@ def _sharpen(image, s):
     cv2, _ = _libs()
     blur = cv2.GaussianBlur(image, (0, 0), 1.6)
     return cv2.addWeighted(image, 1 + 1.5 * s, blur, -1.5 * s, 0)
+
+
+def gaussian_psf(sigma):
+    cv2, _ = _libs()
+    size = int(2 * round(3 * sigma) + 1)
+    k = cv2.getGaussianKernel(size, sigma)
+    return k @ k.T
+
+
+def richardson_lucy(channel, psf, iterations=20):
+    """RL deconvolution of one float32 channel in 0..1. Edge pixels are reflected so the border does not ring."""
+    cv2, np = _libs()
+    flipped = psf[::-1, ::-1]
+    estimate = np.full_like(channel, 0.5)
+    for _ in range(iterations):
+        blurred = cv2.filter2D(estimate, -1, psf, borderType=cv2.BORDER_REFLECT)
+        ratio = channel / np.maximum(blurred, 1e-4)
+        estimate = estimate * cv2.filter2D(ratio, -1, flipped, borderType=cv2.BORDER_REFLECT)
+    return np.clip(estimate, 0, 1)
+
+
+def wiener(channel, psf, k=0.01):
+    """Frequency-domain Wiener deconvolution of one float32 channel in 0..1; k is the noise-to-signal ratio."""
+    cv2, np = _libs()
+    pad = 16  # reflect-pad so the circular convolution does not wrap the picture's opposite edges
+    padded = cv2.copyMakeBorder(channel, pad, pad, pad, pad, cv2.BORDER_REFLECT)
+    ph, pw = padded.shape
+    kernel_p = np.zeros((ph, pw), np.float32)
+    kernel_p[: psf.shape[0], : psf.shape[1]] = psf
+    kernel_p = np.roll(kernel_p, (-(psf.shape[0] // 2), -(psf.shape[1] // 2)), axis=(0, 1))
+    transfer = np.fft.fft2(kernel_p)
+    restored = np.fft.ifft2(np.fft.fft2(padded) * np.conj(transfer) / (np.abs(transfer) ** 2 + k)).real
+    return np.clip(restored[pad:-pad, pad:-pad], 0, 1).astype(np.float32)
+
+
+def deconvolve_lightness(image, restore):
+    """Run restore(channel 0..1) on the lightness only and keep the colour: three channels would triple the cost and shift hues."""
+    cv2, np = _libs()
+    ycc = cv2.cvtColor(image, cv2.COLOR_BGR2YCrCb)
+    y = restore(ycc[..., 0].astype(np.float32) / 255.0)
+    ycc[..., 0] = np.clip(y * 255.0, 0, 255).astype(np.uint8)
+    return cv2.cvtColor(ycc, cv2.COLOR_YCrCb2BGR)
+
+
+def _deblur(image, s):
+    psf = gaussian_psf(0.8 + 2.2 * s)
+    return deconvolve_lightness(image, lambda y: richardson_lucy(y, psf, 20))
 
 
 def _denoise(image, s):
@@ -168,7 +218,7 @@ def _upscale(image, s):
 
 
 FUNCS = {
-    "sharpen": _sharpen, "denoise": _denoise, "contrast": _contrast, "auto_levels": _auto_levels, "warm": _warm,
+    "sharpen": _sharpen, "deblur": _deblur, "denoise": _denoise, "contrast": _contrast, "auto_levels": _auto_levels, "warm": _warm,
     "cool": _cool, "vibrance": _vibrance, "vignette": _vignette, "grain": _grain, "upscale": _upscale,
 }  # fmt: skip
 

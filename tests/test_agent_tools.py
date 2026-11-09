@@ -594,12 +594,16 @@ def test_opencv_tools_need_a_picture_of_this_task_and_spend_no_picture(monkeypat
     with pytest.raises(gc.UsageError, match="not made"):
         call(box(), "enhance_picture", ops="sharpen")
     monkeypatch.setattr(cv, "apply", lambda path, ops, strength: "p1_cv.png")
-    monkeypatch.setattr(cv, "measure", lambda path: dict(width=8, height=8, brightness=40, contrast=20, sharpness=5, saturation=30, warmth=0))
+    monkeypatch.setattr(
+        cv,
+        "measure",
+        lambda path: dict(width=8, height=8, brightness=40, contrast=20, sharpness=5, saturation=30, warmth=0),
+    )
     host = Host()
     tools = _with_pictures(host, 1)
     assert "sharpen, denoise" in call(tools, "enhance_picture", ops="sharpen, denoise", strength=1)
     assert ("accept", "p1_cv.png") in host.calls and len(tools.pictures) == 2 and tools.budget.used == 0
-    assert "sharpen, auto_levels, vibrance" in call(tools, "measure_picture")
+    assert "deblur, auto_levels, vibrance" in call(tools, "measure_picture")
 
 
 def test_opencv_tools_check_their_arguments():
@@ -642,3 +646,23 @@ def test_opencv_operations_change_pixels_and_keep_the_original(tmp_path):
         assert name == "upscale" or not np.array_equal(image, cv.read(src))
     assert open(src, "rb").read() == before
     assert set(cv.measure(src)) == {"width", "height", "brightness", "contrast", "sharpness", "saturation", "warmth"}
+
+
+def test_deblur_moves_a_gaussian_blurred_picture_toward_the_original(tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    import opencv_enhance as cv
+
+    rng = np.random.default_rng(3)
+    original = cv2.GaussianBlur(
+        rng.integers(0, 255, (96, 96, 3), dtype=np.uint8), (0, 0), 1.0
+    )  # some structure to recover
+    blurred = cv2.filter2D(original, -1, cv.gaussian_psf(2.0), borderType=cv2.BORDER_REFLECT)
+
+    def mse(a):
+        return float(np.mean((a.astype(np.float32) - original.astype(np.float32)) ** 2))
+
+    assert mse(cv._deblur(blurred, 0.4)) < mse(blurred)  # blind RL at the default-ish strength helps
+    psf = cv.gaussian_psf(2.0)
+    assert mse(cv.deconvolve_lightness(blurred, lambda y: cv.wiener(y, psf, 0.001))) < mse(blurred)
+    assert cv.advice({"sharpness": 10, "contrast": 60, "brightness": 120, "saturation": 90}) == ["deblur"]
