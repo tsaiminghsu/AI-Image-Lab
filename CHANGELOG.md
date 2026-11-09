@@ -22,8 +22,9 @@
 - 決定：`gpu_topology.LLM_NUM_CTX = 8192`，所有 Qwen 呼叫（聊天、改寫、看圖、Agent、挑模型…）都用 `llm_num_ctx()`，測試禁止再寫死數字（換數字會讓 Ollama 重載模型）；本工具開的 Ollama 一律加 `OLLAMA_FLASH_ATTENTION=1`、`OLLAMA_KV_CACHE_TYPE=q8_0`（`LLM_SERVER_ENV`）。Agent 的提示長度維持 3300（11-04 的結論不變）。
 - `prompt_chat.fit_history`：預算＝num_ctx − 回覆保留 1024 − 每張附圖 1300；從最舊的一問一答開始丟；被丟掉的部分有 ```prompt 區塊、留下的沒有時，把最後那個區塊附在系統提示後面。有丟東西時泡泡下多一行「📜 對話較長：最早的 N 則這次沒有送給 Qwen…」，這行不會回送模型。
 - token 估算（`estimate_tokens`）沒改：實際是估計的 0.68～0.83 倍（中位 0.76），偏保守但從沒低估；校準版只多 10% 而且最多會低估 11%，不划算。
-- 實機（真的 GUI 路徑，2070 釘卡伺服器）：2.6 萬 token 的對話丟掉最早 42 則、送 4955 tokens、6／6 設定都在、中文區塊、📜 那行有出現；接著 `prompt_rewrite` 2.7 秒、再聊天 2.8 秒，沒有重載；`/api/ps` 顯示 context 8192、100% 在顯存。**沒測**：GUI 畫面上的泡泡（只測了函式回傳的文字）；2070 上 q8 KV 對品質的影響只有 n=18 的比較（17／18 對 5060 Ti f16 的 18／18）。
+- 實機（真的 GUI 路徑，2070 釘卡伺服器）：2.6 萬 token 的對話丟掉最早 42 則、送 4955 tokens、6／6 設定都在、中文區塊、📜 那行有出現；接著 `prompt_rewrite` 2.7 秒、再聊天 2.8 秒，沒有重載；`/api/ps` 顯示 context 8192、100% 在顯存。重開 GUI（埠改 7961，見下）在 Qwen 面板實測：第一則講定 6 個設定，接著 4 則 1400 字的長訊息，第 3 則起泡泡下出現「📜 最早的 4／6 則沒有送給 Qwen」，最後要整理 prompt 時 6／6 都在，每則回覆約 6 秒，2070 39°C、6.37 GB、`/api/ps` context 8192。**沒測**：2070 上 q8 KV 對品質的影響只有 n=18 的比較（17／18 對 5060 Ti f16 的 18／18）。
 - 使用建議寫在 `training/PROMPT_TOOLS.md`「Qwen 助手的上下文與使用建議」。離線測試 +17。
+- Windows 這次把 7821–7920 整段保留起來，GUI 開不了 7861：`gui.py` 現在讀 `GRADIO_SERVER_PORT`（預設仍是 7861），`.claude/launch.json` 多一個 `ai-image-lab-gui-7961`。
 
 ## 2026-11-08
 

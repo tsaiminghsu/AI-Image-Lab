@@ -18,6 +18,17 @@
       ],
       "port": 7861,
       "url": "http://127.0.0.1:7861"
+    },
+    {
+      "name": "ai-image-lab-gui-7961",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": [
+        "/c",
+        "set GRADIO_SERVER_PORT=7961&& ComfyUI\\.venv\\Scripts\\python.exe training\\gui.py"
+      ],
+      "port": 7961,
+      "url": "http://127.0.0.1:7961",
+      "autoPort": false
     }
   ]
 }

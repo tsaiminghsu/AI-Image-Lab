@@ -6503,9 +6503,11 @@ if __name__ == "__main__":
     # The picture / video tab writes under <repo>/outputs/h3_local, outside the working directory when the GUI is started
     # from training/ (the documented way): Gradio refuses to show files outside the cwd and the temp dir unless the
     # folder is allowed (2026-10-18: InvalidPathError after a successful render). Only that one folder is opened up.
+    # GRADIO_SERVER_PORT moves it when Windows has reserved a range around 7861 (2026-11-09: 7821-7920 was excluded, the
+    # same dynamic reservation that moves Ollama's 11434 and ComfyUI's 8188 on this machine).
     demo.launch(
         server_name="127.0.0.1",
-        server_port=7861,
+        server_port=int(os.environ.get("GRADIO_SERVER_PORT") or 7861),
         share=False,
         # the output setting can add more while the GUI runs (_allow_output_dir); the face-swap tab shows <repo>/outputs/face_swap
         allowed_paths=[od.current(), face_swap.OUT_DIR, os.path.abspath(os.path.join(AGENT_ROOT, "runs")),  # runs: the agent's previews
