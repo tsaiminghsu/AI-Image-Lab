@@ -112,14 +112,16 @@ def test_chat_attaches_the_pictures_to_this_message_only_and_trims_the_history()
         seen.append(json)
         return Reply()
 
-    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(10)]
-    kw = dict(model="m", post=post, get=lambda *a, **k: Tags(), starter=None)
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i} " + "字" * 120} for i in range(10)]
+    kw = dict(model="m", post=post, get=lambda *a, **k: Tags(), starter=None, num_ctx=4096)
     pc.chat(history, "看圖", images=["AAA"], **kw)
     pc.chat(history, "不看圖", **kw)
     with_image, without = seen
     assert with_image["messages"][-1] == {"role": "user", "content": "看圖", "images": ["AAA"]}
-    assert len(with_image["messages"]) == 1 + pc.IMAGE_HISTORY_MESSAGES + 1  # system + short history + the message
     assert "images" not in without["messages"][-1] and len(without["messages"]) == 1 + 10 + 1
+    # the picture's share of the context is taken from the history: fewer, and the newest, messages go along
+    sent = with_image["messages"][1:-1]
+    assert 0 < len(sent) < 10 and sent[-1]["content"].startswith("msg 9")
 
 
 def test_the_attach_mark_is_not_sent_back_as_history():

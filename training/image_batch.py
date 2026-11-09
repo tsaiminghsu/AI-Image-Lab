@@ -38,9 +38,6 @@ MAX_IMAGES = 30  # the default for "most pictures per run"
 HARD_MAX_IMAGES = 200  # the most the setting can be raised to (one run is Qwen + a face model per picture)
 DISPLAY_CAP = 300  # pictures shown in the picker
 MAX_SCENE_CHARS = 300
-VISION_NUM_CTX = (
-    auto_inpaint.VISION_NUM_CTX
-)  # one context length for every Qwen call, so Ollama never reloads the model
 TYPE_LABELS = {
     "closeup": "特寫（頭肩）",
     "half": "半身（腰以上）",
@@ -317,7 +314,7 @@ def describe_with_qwen(
             "think": False,
             "format": "json",
             "keep_alive": gpu_topology.llm_keep_alive(),
-            "options": {"temperature": 0, "seed": 0, "num_ctx": VISION_NUM_CTX},
+            "options": {"temperature": 0, "seed": 0, "num_ctx": gpu_topology.llm_num_ctx()},
             "messages": [
                 {"role": "system", "content": DESCRIBE_SYSTEM_PHOTOREAL if allow_photoreal else DESCRIBE_SYSTEM},
                 {"role": "user", "content": "Judge and describe this picture.", "images": [encode(image_path)]},

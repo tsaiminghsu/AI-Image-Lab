@@ -138,7 +138,9 @@ def test_an_unsuitable_reply_never_keeps_a_scene():
     out = ib.parse_description(json.dumps({"unsuitable": True, "reason": "screenshot", "scene": "不該留下"}))
     assert out == {"unsuitable": True, "reason": "screenshot", "scene": ""}
     odd = ib.parse_description(json.dumps({"unsuitable": True, "reason": "whatever", "scene": ""}))
-    assert odd["unsuitable"] is True and odd["reason"] == ib.UNKNOWN_REASON  # still refused, and not called a real person
+    assert (
+        odd["unsuitable"] is True and odd["reason"] == ib.UNKNOWN_REASON
+    )  # still refused, and not called a real person
 
 
 @pytest.mark.parametrize(
@@ -394,19 +396,27 @@ def test_the_gui_picks_a_folder_with_the_system_dialog_and_scans_nothing_up_fron
 
 def test_every_qwen_call_asks_ollama_for_the_same_context_length():
     """Ollama reloads the model when a request asks for another num_ctx: the picture call used 8192 against the chat's
-    4096 and cost the chat about 17 s twice (21 s while the picture was read, 17 s for the first chat after it)."""
+    4096 and cost the chat about 17 s twice (21 s while the picture was read, 17 s for the first chat after it). So every
+    Qwen call takes gpu_topology.llm_num_ctx(), and no file outside the benches writes a number of its own."""
+    import glob
     import re
 
     training = os.path.join(os.path.dirname(__file__), "..", "training")
-    found = {}
-    for name in ("prompt_chat", "prompt_rewrite", "prompt_tune", "h3_idea", "auto_inpaint", "image_batch"):
-        src = open(os.path.join(training, f"{name}.py"), encoding="utf-8").read()
-        found[name] = re.findall(r'"num_ctx": ([A-Za-z_0-9]+)', src)
-        assert found[name], name  # the call is still there, so this check is still looking at something
-    assert ib.VISION_NUM_CTX == 4096
-    for name, values in found.items():
-        for value in values:
-            assert (4096 if value == "VISION_NUM_CTX" else int(value)) == 4096, (name, value)
+    # the benches measure other sizes on purpose; gpu_topology is where the one value is set
+    benches = {"qwen_speed.py", "qwen_context.py", "public_bench.py", "gpu_topology.py"}
+    callers = {"prompt_chat", "prompt_rewrite", "persona_rewrite", "prompt_tune", "h3_idea", "desk_plan",
+               "auto_inpaint", "image_batch", "model_picker", "qwen_agent", "qwen_bench"}  # fmt: skip
+    seen = set()
+    for path in glob.glob(os.path.join(training, "*.py")):
+        name = os.path.basename(path)
+        if name in benches:
+            continue
+        src = open(path, encoding="utf-8").read()
+        numbers = re.findall(r"num_ctx\W{1,4}(\d{3,})", src) + re.findall(r"OLLAMA_CONTEXT_LENGTH=\W?(\d{3,})", src)
+        assert not numbers, (name, numbers)
+        if re.search(r'"num_ctx": ', src):
+            seen.add(name[:-3])
+    assert callers <= seen, callers - seen  # the calls are still there, so this check is still looking at something
 
 
 def test_a_refusal_keeps_qwens_own_words_in_the_log(tmp_path, monkeypatch):

@@ -28,12 +28,23 @@ import threading
 import time
 from dataclasses import dataclass
 
-# build -> the smallest card that holds it whole at num_ctx 4096. Measured 2026-11-01 (tok/s of the reply, pinned server):
+# build -> the smallest card that holds it whole (at num_ctx 4096 when measured, 2026-11-01; 8192 with LLM_SERVER_ENV
+# takes the same memory on the 2070, see LLM_NUM_CTX) (tok/s of the reply, pinned server):
 #   Q4_K_M  RTX 2070 whole, 58.7 tok/s
 #   Q6_K    RTX 2070 only 5.6 of 8.0 GB, the rest on the CPU, 12.9 tok/s; RTX 5060 Ti whole, 55.0 tok/s, 7.9 GB by nvidia-smi
 #   Q8_0    RTX 2070 only 5.7 of 10.2 GB, 6.2 tok/s; RTX 5060 Ti whole, 43.8 tok/s, 9.7 GB by nvidia-smi
 LLM_BUILDS = {"Q4_K_M": 7500, "Q6_K": 8400, "Q8_0": 10200}
 DEFAULT_BUILD = "Q4_K_M"
+# The num_ctx of every Qwen call and the settings of every Ollama server this tool starts. Measured 2026-11-09 with
+# training/qwen_context.py (outputs/qwen_context/20261109_210135.json and _212331.json): on the RTX 2070, Q4_K_M above
+# 4096 no longer fit whole (8192: 88% in VRAM, reply 57 -> 44 tok/s; 32768: 78%, 11 tok/s) until flash attention and a
+# q8_0 KV cache were switched on: then 8192 is 100% in VRAM (6.35 GB), reply 55 tok/s, first word 5 s with the context
+# 90% full; 16384 still spills. On the RTX 5060 Ti 8192 costs Q4 +0.2 GB and Q8 +0.25 GB against 4096. Of the facts said
+# in a 10k-token chat Qwen recalled none at 4096 and 39-61% at 8192; the ```prompt block prompt_chat carries kept the
+# settled picture (17-18 of 18 facts) at every size. Bigger was not better: at 16384 and 32768 the ```prompt block came back in
+# English more often (Q8 12 of 19 Chinese, against 17-20 of 20 up to 8192) and the first word waits 4-10 s.
+LLM_NUM_CTX = 8192
+LLM_SERVER_ENV = {"OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "q8_0"}
 BUILD_FILE = os.environ.get(
     "QWEN_BUILD_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings", "qwen_build.json")
 )
@@ -266,6 +277,11 @@ def llm_env():
     Vulkan is switched off for this server so the CUDA card named above is the only one it can use."""
     p = plan()
     return {**_pin(p.llm), "OLLAMA_VULKAN": "0"} if p and (p.split or p.pinned) else {}
+
+
+def llm_num_ctx():
+    """The num_ctx of every Qwen call. One value for all callers: Ollama reloads the model when a call asks for another."""
+    return LLM_NUM_CTX
 
 
 def llm_keep_alive(get=None):

@@ -409,7 +409,7 @@ def suite_native():
     def one(message, wanted, n):
         def call(base):
             body = {"model": h3_idea.current_model(), "stream": False, "think": False, "tools": NATIVE_TOOLS, "keep_alive": gpu_topology.llm_keep_alive(),
-                    "options": {"temperature": 0.2, "seed": n, "num_ctx": 4096},
+                    "options": {"temperature": 0.2, "seed": n, "num_ctx": gpu_topology.llm_num_ctx()},
                     "messages": [{"role": "system", "content": system}, {"role": "user", "content": message}]}  # fmt: skip
             r = requests.post(f"{base}/api/chat", json=body, timeout=300)
             r.raise_for_status()

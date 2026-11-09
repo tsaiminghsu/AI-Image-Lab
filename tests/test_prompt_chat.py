@@ -59,7 +59,7 @@ def test_the_system_prompt_comes_first_and_pins_adults_and_the_two_block_kinds()
 
 
 def test_history_is_trimmed_flattened_and_cleaned():
-    history = [{"role": "user", "content": f"q{i}"} for i in range(30)]
+    history = [{"role": "user", "content": f"q{i}"} for i in range(pc.MAX_HISTORY_MESSAGES + 10)]
     history.insert(0, {"role": "system", "content": "ignored"})
     history.append(
         {"role": "assistant", "content": [{"type": "text", "text": "部分"}, {"type": "text", "text": "文字"}]}
@@ -157,3 +157,93 @@ def test_the_assistant_is_told_to_give_the_block_instead_of_asking_about_details
 def test_a_plain_question_gets_no_block():
     """Told only to give the block at once, the assistant added an unasked prompt to 逆光是什麼意思？ (live, 2026-11-01)."""
     assert "no suggested prompt" in " ".join(pc.SYSTEM.split())
+
+
+def _turns(n, chars=300):
+    out = []
+    for i in range(n):
+        out.append({"role": "user", "content": f"問題 {i} " + "字" * chars})
+        out.append({"role": "assistant", "content": f"回答 {i} " + "字" * chars})
+    return out
+
+
+def test_a_history_inside_the_budget_is_sent_whole():
+    history = _turns(3)
+    kept, system, dropped = pc.fit_history(history, system="規則", message="再一題", num_ctx=8192)
+    assert kept == history and system == "規則" and dropped == 0
+
+
+def test_a_long_history_loses_its_oldest_turns_first_and_fits_the_budget():
+    history = _turns(20)
+    kept, system, dropped = pc.fit_history(history, system="規則", message="再一題", num_ctx=4096, keep_block=False)
+    assert dropped > 0 and kept == history[dropped:]
+    assert kept[0]["role"] == "user"  # whole turns go: a reply is never left without its question
+    used = (
+        pc.estimate_tokens(system) + sum(pc.estimate_tokens(m["content"]) for m in kept) + pc.estimate_tokens("再一題")
+    )
+    assert used <= 4096 - pc.REPLY_TOKENS
+
+
+def test_a_bigger_context_keeps_more_of_the_same_chat():
+    history = _turns(20)
+    small = pc.fit_history(history, system="規則", message="再一題", num_ctx=4096)[0]
+    big = pc.fit_history(history, system="規則", message="再一題", num_ctx=16384)[0]
+    assert len(big) > len(small)
+
+
+def test_pictures_take_their_share_of_the_budget():
+    history = _turns(6)
+    plain = pc.fit_history(history, system="規則", message="看圖", num_ctx=4096)[0]
+    with_two = pc.fit_history(history, system="規則", message="看圖", num_ctx=4096, images=2)[0]
+    assert len(with_two) < len(plain)
+
+
+def test_the_settled_prompt_block_is_carried_when_its_turn_is_dropped():
+    history = [{"role": "user", "content": "銀灰短髮的女生在倉庫"},
+               {"role": "assistant", "content": "好\n```prompt\n銀灰短髮的女生站在舊倉庫裡\n```"}] + _turns(20)  # fmt: skip
+    kept, system, dropped = pc.fit_history(history, system="規則", message="整理成 prompt", num_ctx=4096)
+    assert dropped >= 2 and "銀灰短髮的女生站在舊倉庫裡" not in "".join(m["content"] for m in kept)
+    assert (
+        system.startswith("規則")
+        and pc.SETTLED_HEAD in system
+        and "```prompt\n銀灰短髮的女生站在舊倉庫裡\n```" in system
+    )
+    off = pc.fit_history(history, system="規則", message="整理成 prompt", num_ctx=4096, keep_block=False)[1]
+    assert off == "規則"
+
+
+def test_no_block_is_carried_when_a_kept_turn_already_has_one():
+    history = [{"role": "user", "content": "舊"}, {"role": "assistant", "content": "```prompt\n舊的畫面\n```"}]
+    history += _turns(20) + [
+        {"role": "user", "content": "新"},
+        {"role": "assistant", "content": "```prompt\n新的畫面\n```"},
+    ]
+    kept, system, _ = pc.fit_history(history, system="規則", message="?", num_ctx=4096)
+    assert system == "規則" and kept[-1]["content"].endswith("新的畫面\n```")
+
+
+def test_chat_sends_the_fitted_history_and_reports_what_was_dropped():
+    info = {}
+    _, post = ask(history=_turns(20), num_ctx=4096, info=info)
+    body = post.bodies[0]
+    assert body["options"]["num_ctx"] == 4096
+    assert info["dropped"] > 0 and info["num_ctx"] == 4096
+    assert len(body["messages"]) == 1 + 40 - info["dropped"] + 1
+    note = pc.context_note(info)
+    assert note.startswith(pc.CONTEXT_NOTE) and str(info["dropped"]) in note
+    assert pc.context_note({"dropped": 0}) == ""
+
+
+def test_the_context_note_is_never_sent_back_to_the_model():
+    note = pc.context_note({"dropped": 4, "num_ctx": 4096})
+    assert pc.clean_history([{"role": "assistant", "content": "好的" + note}]) == [
+        {"role": "assistant", "content": "好的"}
+    ]
+
+
+def test_the_chat_uses_the_one_project_wide_context_by_default(monkeypatch):
+    import gpu_topology
+
+    monkeypatch.setattr(gpu_topology, "llm_num_ctx", lambda: 12345)
+    _, post = ask()
+    assert post.bodies[0]["options"]["num_ctx"] == 12345

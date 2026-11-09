@@ -140,7 +140,7 @@ def _chat(messages, seed, *, model=None, post=requests.post, get=requests.get):
     def call(base):
         body = {"model": model, "stream": False, "think": False, "format": "json", "messages": messages,
                 "keep_alive": gpu_topology.llm_keep_alive(),
-                "options": {"temperature": 0, "seed": int(seed), "num_ctx": 4096, "num_predict": PREDICT}}  # fmt: skip
+                "options": {"temperature": 0, "seed": int(seed), "num_ctx": gpu_topology.llm_num_ctx(), "num_predict": PREDICT}}  # fmt: skip
         r = post(f"{base}/api/chat", json=body, timeout=300)
         r.raise_for_status()
         return r.json()["message"]["content"]

@@ -20,9 +20,12 @@ import generate_character as gc
 import gpu_topology
 import h3_idea
 
-MAX_HISTORY_MESSAGES = 12
+MAX_HISTORY_MESSAGES = 60  # an upper bound on the work only: what is sent is decided by fit_history's token budget
 MAX_MESSAGE_CHARS = 1500
-IMAGE_HISTORY_MESSAGES = 4  # a picture takes about 1300 of the 4096 tokens, so a turn with one carries less history
+REPLY_TOKENS = 1024  # of num_ctx, kept free for the answer
+IMAGE_TOKENS = 1300  # what one attached picture takes of the context
+KEEP_LAST_BLOCK = True  # when old turns are dropped, the latest ```prompt block still goes along (see fit_history)
+CONTEXT_NOTE = "\n\n📜"  # under a reply the GUI adds "📜 較早的 N 則…": a notice of the tool, not the model's words
 BLOCK_KINDS = ("prompt", "motion")
 THINKING_MARK = "💭"  # the animated "Qwen is thinking" bubble the GUI shows while waiting; never sent to the model
 BLOCKED_MARK = "⛔"  # a chat bubble that starts with this is a notice from the tool, never sent back to the model
@@ -90,11 +93,70 @@ def clean_history(history):
         if role == "user" and text.startswith(ATTACH_MARK):
             text = text[len(ATTACH_MARK) :].strip()  # the picture is only sent with its own turn, not repeated from history
         if role == "assistant":
-            text = text.split(SETTINGS_NOTE, 1)[0].split(TUNE_NOTE, 1)[0].split(AGENT_NOTE, 1)[0]  # the tool's notes ...
+            for note in (SETTINGS_NOTE, TUNE_NOTE, AGENT_NOTE, CONTEXT_NOTE):  # the tool's notes ...
+                text = text.split(note, 1)[0]
             text = TUNE_BLOCK.sub("", SETTINGS_BLOCK.sub("", text)).strip()  # ... and old blocks
         if role in ("user", "assistant") and text:
             out.append({"role": role, "content": text[:MAX_MESSAGE_CHARS]})
     return out[-MAX_HISTORY_MESSAGES:]
+
+
+def estimate_tokens(text):
+    """A pessimistic count: about 3 ASCII characters to a token and 1.5 tokens to a CJK character. Exact counts only come
+    back from the model, too late to fit the prompt that produced them."""
+    wide = sum(1 for c in text if ord(c) > 127)
+    return (len(text) - wide) // 3 + wide * 3 // 2 + 4
+
+
+def fit_history(history, *, system, message, num_ctx, images=0, keep_block=KEEP_LAST_BLOCK):
+    """(history, system, dropped): the end of a cleaned history that fits num_ctx together with the system prompt, this
+    message, its pictures and REPLY_TOKENS for the answer. The oldest turns go first, a user message with the reply to it.
+
+    Without this the GUI sent up to MAX_HISTORY_MESSAGES whole and Ollama cut the front itself, without saying so.
+    keep_block: when the turns that are dropped hold a ```prompt block and the kept ones do not, the latest such block is
+    added to the system prompt, so the picture that was already settled is not forgotten with the talk around it."""
+    budget = num_ctx - REPLY_TOKENS - images * IMAGE_TOKENS - estimate_tokens(message)
+    full = list(history)
+
+    def size(hist, sys_text):
+        return estimate_tokens(sys_text) + sum(estimate_tokens(m["content"]) for m in hist)
+
+    def trim(hist, sys_text):
+        while hist and size(hist, sys_text) > budget:
+            hist = hist[2:] if hist[0]["role"] == "user" and len(hist) > 1 else hist[1:]
+        return hist
+
+    kept, sent = trim(full, system), system
+    for _ in range(3):  # carrying a block makes the system longer, which can drop a turn that holds a newer block
+        if not keep_block or _last_prompt_block(kept):
+            break
+        settled = _last_prompt_block(full[: len(full) - len(kept)])
+        carried = f"{system}\n\n{SETTLED_HEAD}\n```prompt\n{settled}\n```" if settled else sent
+        if carried == sent:
+            break
+        kept, sent = trim(full, carried), carried
+    return kept, sent, len(full) - len(kept)
+
+
+SETTLED_HEAD = "Earlier in this chat (no longer shown) the picture was settled as:"
+
+
+def context_note(info):
+    """The line the GUI puts under a reply when older messages were not sent ("" when nothing was dropped)."""
+    dropped = (info or {}).get("dropped") or 0
+    if not dropped:
+        return ""
+    return (f"{CONTEXT_NOTE} 對話較長：最早的 {dropped} 則這次沒有送給 Qwen（上下文 {info.get('num_ctx')} tokens）。"
+            "它最後給過的 prompt 區塊會自動帶著；其他要它記得的事請在新訊息裡重講一次，換主題時清空對話。")  # fmt: skip
+
+
+def _last_prompt_block(messages):
+    for m in reversed(messages):
+        if m["role"] == "assistant":
+            block = extract_block(m["content"], "prompt")
+            if block:
+                return block
+    return None
 
 
 def extract_block(text, kind="prompt"):
@@ -117,13 +179,19 @@ def chat(
     system_extra="",
     format_text=None,
     images=None,
+    num_ctx=None,
+    keep_block=KEEP_LAST_BLOCK,
+    info=None,
 ):
     """The assistant's reply to `message` after `history` (a list of {role, content}). Raises ChatError for an empty
     or when Ollama or the model cannot be reached; ChatBlocked (a ChatError) when the content gate stopped the message or the reply.
     system_extra is appended to the system prompt (the GUI uses it to tell the model which settings it may change).
     format_text replaces BLOCK_FORMAT (the director desk's chat has its own blocks). images are base64 JPEGs for THIS
-    message only (chat_images makes them): the history never carries a picture, so a later turn does not see it."""
+    message only (chat_images makes them): the history never carries a picture, so a later turn does not see it.
+    The history is cut to num_ctx (default gpu_topology.llm_num_ctx()) by fit_history; a dict passed as info gets
+    "dropped" (older messages not sent), "num_ctx" and "prompt_tokens" (Ollama's own count)."""
     model = model or h3_idea.current_model()
+    num_ctx = int(num_ctx or gpu_topology.llm_num_ctx())
     message = (message or "").strip()
     if not message:
         raise ChatError("請先輸入要問的內容")
@@ -148,22 +216,28 @@ def chat(
                 raise ChatError(str(exc)) from exc
             base = h3_idea.own_url()
         fmt = format_text if format_text is not None else ("" if "```prompt" in SYSTEM else BLOCK_FORMAT)
+        system = "\n\n".join(p for p in (SYSTEM, fmt, system_extra) if p)
+        sent, system, dropped = fit_history(clean_history(history), system=system, message=message, num_ctx=num_ctx,
+                                            images=len(images or ()), keep_block=keep_block)  # fmt: skip
         body = {
             "model": model,
             "stream": False,
             "think": False,
             "keep_alive": gpu_topology.llm_keep_alive(),
-            "options": {"temperature": 0.6, "num_ctx": 4096},
+            "options": {"temperature": 0.6, "num_ctx": num_ctx},
             "messages": [
-                {"role": "system", "content": "\n\n".join(p for p in (SYSTEM, fmt, system_extra) if p)},
-                *(clean_history(history)[-IMAGE_HISTORY_MESSAGES:] if images else clean_history(history)),
+                {"role": "system", "content": system},
+                *sent,
                 {"role": "user", "content": message, **({"images": list(images)} if images else {})},
             ],
         }
         try:
             r = post(f"{base}/api/chat", json=body, timeout=300)
             r.raise_for_status()
-            reply = (r.json()["message"]["content"] or "").strip()
+            data = r.json()
+            reply = (data["message"]["content"] or "").strip()
+            if info is not None:
+                info.update(dropped=dropped, num_ctx=num_ctx, prompt_tokens=data.get("prompt_eval_count"))
         except (requests.RequestException, KeyError, ValueError) as exc:
             raise ChatError(f"Qwen 沒有回應（{exc}）") from exc
     finally:

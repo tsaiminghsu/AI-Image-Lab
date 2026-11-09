@@ -41,7 +41,6 @@ MAX_PROMPT_CHARS = 200
 # The same context length as the chat and the rewrite (4096): Ollama reloads the model when a request asks for another one,
 # and an 8192 request for the picture cost the chat about 17 s twice (measured 2026-10-31: 21 s while the picture was read,
 # 17 s for the first chat after it). The reply says how many tokens the picture took (prompt_eval_count); see ask_qwen.
-VISION_NUM_CTX = 4096
 
 SYSTEM = (
     "You inspect one finished picture of a person and list the body parts that were drawn wrongly: hands with a wrong "
@@ -141,7 +140,7 @@ def ask_qwen(
             "think": False,
             "format": "json",
             "keep_alive": gpu_topology.llm_keep_alive(),
-            "options": {"temperature": 0, "seed": 0, "num_ctx": VISION_NUM_CTX},
+            "options": {"temperature": 0, "seed": 0, "num_ctx": gpu_topology.llm_num_ctx()},
             "messages": [
                 {"role": "system", "content": SYSTEM},
                 {

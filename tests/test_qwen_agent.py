@@ -342,7 +342,11 @@ def test_ask_qwen_uses_the_context_length_of_every_other_call(monkeypatch):
 
     monkeypatch.setattr(qa.prompt_rewrite, "with_ollama", lambda fn, **kw: fn("http://x"))
     assert qa.ask_qwen([{"role": "user", "content": "hi"}], 3, post=post) == ("{}", 77)
-    assert seen["options"]["num_ctx"] == 4096 and seen["format"] == "json" and seen["options"]["seed"] == 3
+    assert (
+        seen["options"]["num_ctx"] == qa.gpu_topology.llm_num_ctx()
+        and seen["format"] == "json"
+        and seen["options"]["seed"] == 3
+    )
 
 
 def test_the_run_is_logged(tmp_path):
@@ -388,12 +392,14 @@ def test_code_mode_asks_q8_at_the_same_context_length():
         return "{}", 1
 
     qa.ask_in(qa.CODE, [], 0, ask=fake)
-    assert seen == {"num_ctx": 4096, "build": "Q8_0"}
+    import gpu_topology
+
+    assert seen == {"num_ctx": gpu_topology.llm_num_ctx(), "build": "Q8_0"}
 
 
 def test_a_context_leaves_room_for_the_answer():
     for context in (qa.CODE, qa.NORMAL):
-        assert context.prompt_tokens + qa.NUM_PREDICT < context.num_ctx
+        assert context.prompt_tokens + qa.NUM_PREDICT < context.ctx()
         assert context.read_chars < context.observation_chars
 
 

@@ -142,7 +142,7 @@ def _ask(messages, *, images_of=None, temperature=0.0, seed=0, predict=None, mod
     def call(base):
         if images_of is not None and not auto_inpaint.has_vision(model, base=base, post=post):
             raise PickError(f"模型 {model} 沒有視覺能力，看不了圖")
-        options = {"temperature": temperature, "seed": int(seed), "num_ctx": auto_inpaint.VISION_NUM_CTX}
+        options = {"temperature": temperature, "seed": int(seed), "num_ctx": gpu_topology.llm_num_ctx()}
         if predict:
             options["num_predict"] = predict
         body = {"model": model, "stream": False, "think": False, "format": "json",

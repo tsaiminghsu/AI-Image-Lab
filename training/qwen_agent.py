@@ -23,7 +23,7 @@ AGE_SAFETY_NEGATIVE: narrowing content_gate does not narrow what this loop refus
 shown to the model again, so it cannot learn from what was refused (the rule prompt_tune follows). Code tools are the one
 exception: their arguments are Python that only ever reaches a sandbox, and words like "child" or "minor" are ordinary there.
 
-The context stays at 4096 like every other Qwen call (another num_ctx makes Ollama reload the model): the latest
+The context is gpu_topology.llm_num_ctx() like every other Qwen call (another num_ctx makes Ollama reload the model): the latest
 FULL_OBSERVATIONS results are sent in full, older steps as one line each, and fit() cuts the rest to MAX_PROMPT_TOKENS.
 Code mode (CODE, chosen by the toolbox once the code tools are open) only changes the build: Q8, on the picture card,
 taking turns with the pictures. Measured on the same 20 hard-bug runs (2026-11-04): Q4 9/20, Q8 13/20, Q8 with a 16k context
@@ -56,7 +56,7 @@ FULL_OBSERVATIONS = 3
 MAX_OBSERVATION_CHARS = 1800
 MAX_THOUGHT_CHARS = 200
 MAX_REPLY_CHARS = 1500
-MAX_PROMPT_TOKENS = 3300  # of the 4096: the rest is left for the answer (NUM_PREDICT)
+MAX_PROMPT_TOKENS = 3300  # the agent's prompts measured 900-2800 tokens; NUM_PREDICT is left for the answer
 NUM_PREDICT = 700
 HISTORY_MESSAGES = 4
 FINISH = "finish"
@@ -67,7 +67,7 @@ FINISH = "finish"
 class Context:
     """How much one ask may hold, and which build answers it."""
 
-    num_ctx: int
+    num_ctx: int  # None: gpu_topology.llm_num_ctx(), the one every Qwen call uses
     prompt_tokens: int
     observation_chars: int
     read_lines: int  # code_read's window
@@ -76,9 +76,12 @@ class Context:
     keep_alive: str = None
     label: str = ""
 
+    def ctx(self):
+        return self.num_ctx or gpu_topology.llm_num_ctx()
 
-NORMAL = Context(4096, MAX_PROMPT_TOKENS, MAX_OBSERVATION_CHARS, 60, 1600)
-CODE = Context(4096, MAX_PROMPT_TOKENS, MAX_OBSERVATION_CHARS, 60, 1600, "Q8_0", "3m", "修程式模式：改用 Q8，跑在圖片用的卡上")
+
+NORMAL = Context(None, MAX_PROMPT_TOKENS, MAX_OBSERVATION_CHARS, 60, 1600)
+CODE = Context(None, MAX_PROMPT_TOKENS, MAX_OBSERVATION_CHARS, 60, 1600, "Q8_0", "3m", "修程式模式：改用 Q8，跑在圖片用的卡上")
 
 # How far the picture budget slider goes and where it starts.
 DEFAULT_PICTURES = 6
@@ -182,11 +185,7 @@ def check_text(*texts):
             raise gc.UsageError(content_gate.MESSAGE.format(found="、".join(hits[:5])))
 
 
-def estimate_tokens(text):
-    """A pessimistic count: about 3 ASCII characters to a token and 1.5 tokens to a CJK character. Exact counts only come
-    back from the model, too late to fit the prompt that produced them."""
-    wide = sum(1 for c in text if ord(c) > 127)
-    return (len(text) - wide) // 3 + wide * 3 // 2 + 4
+estimate_tokens = prompt_chat.estimate_tokens  # the chat panel fits its history with the same count
 
 
 def parse_action(text, names):
@@ -268,7 +267,7 @@ def fit(system, task, steps, history, footer, limit=MAX_PROMPT_TOKENS, keep=MAX_
 
 
 def ask_qwen(messages, seed, *, model=None, url=None, post=requests.post, get=requests.get,
-             starter=h3_idea.start_own_ollama, num_ctx=NORMAL.num_ctx):  # fmt: skip
+             starter=h3_idea.start_own_ollama, num_ctx=None):  # fmt: skip
     """One model call: (text, prompt tokens). A low temperature, and the step as the seed, so asking again after a
     refused reply gets a different answer."""
     model = model or h3_idea.current_model()
@@ -280,7 +279,7 @@ def ask_qwen(messages, seed, *, model=None, url=None, post=requests.post, get=re
             "think": False,
             "format": "json",
             "keep_alive": gpu_topology.llm_keep_alive(),
-            "options": {"temperature": 0.2, "seed": int(seed), "num_ctx": num_ctx, "num_predict": NUM_PREDICT},
+            "options": {"temperature": 0.2, "seed": int(seed), "num_ctx": num_ctx or gpu_topology.llm_num_ctx(), "num_predict": NUM_PREDICT},
             "messages": messages,
         }
         r = post(f"{base}/api/chat", json=body, timeout=300)
@@ -294,7 +293,7 @@ def ask_qwen(messages, seed, *, model=None, url=None, post=requests.post, get=re
 def ask_in(context, messages, seed, ask=None):
     """One model call with this context: its build (for this thread only) and its num_ctx."""
     with gpu_topology.use_build(context.build, context.keep_alive):
-        return (ask or ask_qwen)(messages, seed, num_ctx=context.num_ctx)
+        return (ask or ask_qwen)(messages, seed, num_ctx=context.ctx())
 
 
 def context_of(tools):

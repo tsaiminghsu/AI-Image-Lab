@@ -172,6 +172,10 @@ def test_the_private_ollama_gets_the_right_folder_and_port(tmp_path, monkeypatch
     proc = hi.start_own_ollama("qwen3.5:9b", popen=popen, get=lambda u, timeout=None: Resp({}), folders=[str(folder)])
     assert isinstance(proc, Proc) and seen["cmd"] == ["ollama.exe", "serve"]
     assert seen["env"]["OLLAMA_HOST"] == f"127.0.0.1:{hi.OWN_PORT}" and seen["env"]["OLLAMA_MODELS"] == str(folder)
+    # the server is sized for the one num_ctx every call asks for; on the 8 GB card 8192 only fits whole with flash
+    # attention and a q8_0 KV cache (qwen_context, 2026-11-09)
+    assert seen["env"]["OLLAMA_CONTEXT_LENGTH"] == str(hi.gpu_topology.llm_num_ctx())
+    assert seen["env"]["OLLAMA_FLASH_ATTENTION"] == "1" and seen["env"]["OLLAMA_KV_CACHE_TYPE"] == "q8_0"
     with pytest.raises(hi.IdeaError, match="找不到"):
         hi.start_own_ollama("qwen3.5:9b", popen=popen, folders=[str(tmp_path / "nope")])
 

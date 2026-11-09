@@ -2201,10 +2201,12 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
     if chat_tune.wants_tune(text):  # a run is only PROPOSED: the button under the reply is what starts it
         extra = "\n\n".join(p for p in (extra, chat_tune.system_extra()) if p)
 
+    fit = {}
+
     def ask():
         # the picture is checked by the model first (chat_images) and only then sent, with this turn only
         images = chat_images.prepare(picture_paths, allow_photoreal=bool(photoreal)) if picture_paths else None
-        return prompt_chat.chat(history, text, system_extra=extra, images=images)
+        return prompt_chat.chat(history, text, system_extra=extra, images=images, info=fit)
 
     reply = yield from _mapped(_chat_frames(shown, ask), _chat_yield)
     if reply is None:  # the content gate stopped it: the reason is already in the chat
@@ -2213,7 +2215,7 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
     proposal, tune_notes = chat_tune.parse_tune(reply)
     changed = chat_settings.diff(changes, current)
     if not (changes or notes or proposal or tune_notes):
-        yield _chat_yield(shown + [{"role": "assistant", "content": reply}])
+        yield _chat_yield(shown + [{"role": "assistant", "content": reply + prompt_chat.context_note(fit)}])
         return
     apply_now = bool(auto_apply) and bool(changed)
     parts = []
@@ -2221,7 +2223,7 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
         parts.append(chat_settings.summary(changed, notes, applied=apply_now))
     if proposal or tune_notes:
         parts.append(chat_tune.summary(proposal, tune_notes))
-    bubble = {"role": "assistant", "content": f"{reply}\n\n" + "\n\n".join(parts)}
+    bubble = {"role": "assistant", "content": f"{reply}\n\n" + "\n\n".join(parts) + prompt_chat.context_note(fit)}
     if apply_now:
         yield _chat_yield(shown + [bubble], "", _chat_setting_updates({k: new for k, _, new in changed}), current)
     else:

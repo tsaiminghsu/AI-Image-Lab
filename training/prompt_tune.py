@@ -146,7 +146,7 @@ def ask_qwen(goal, framing, history, attempt, *, model=None, url=None, post=requ
             "think": False,
             "format": "json",
             "keep_alive": gpu_topology.llm_keep_alive(),
-            "options": {"temperature": 0.7, "seed": int(attempt), "num_ctx": 4096},
+            "options": {"temperature": 0.7, "seed": int(attempt), "num_ctx": gpu_topology.llm_num_ctx()},
             "messages": [
                 {"role": "system", "content": prompt_rewrite.SYSTEM + TUNE_RULES},
                 {"role": "user", "content": user_message(goal, framing, history)},

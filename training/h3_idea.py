@@ -171,7 +171,8 @@ def start_own_ollama(model, *, popen=subprocess.Popen, get=requests.get, folders
         raise IdeaError(
             f"找不到 {model}（檢查過的資料夾：{', '.join(f for f in folders if f)}）或 ollama 指令。先 ollama pull {model}"
         )
-    env = dict(os.environ, OLLAMA_HOST=f"127.0.0.1:{port}", OLLAMA_MODELS=folder, OLLAMA_CONTEXT_LENGTH="4096")
+    env = dict(os.environ, OLLAMA_HOST=f"127.0.0.1:{port}", OLLAMA_MODELS=folder,
+               OLLAMA_CONTEXT_LENGTH=str(gpu_topology.llm_num_ctx()), **gpu_topology.LLM_SERVER_ENV)  # fmt: skip
     if pinned:
         env.update(gpu_topology.llm_env())  # only the Qwen card is visible to this server
     proc = popen([exe, "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -299,7 +300,7 @@ def _ask(idea, line, gender, model, base, post, line2=None, people="single"):
         "think": False,
         "format": "json",
         "keep_alive": gpu_topology.llm_keep_alive(),
-        "options": {"temperature": 0.4, "num_ctx": 4096},
+        "options": {"temperature": 0.4, "num_ctx": gpu_topology.llm_num_ctx()},
         "messages": [
             {"role": "system", "content": _system_for(gender, people)},
             {
