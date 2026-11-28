@@ -1260,6 +1260,19 @@ def gen_reference_img2img(prompt, extra_negative, tier, trigger, init_image_path
     return img_path
 
 
+def _face_boxes(image_path):
+    """Face boxes in the picture for the skin colour match of a repaint; [] when InsightFace cannot run here or finds
+    none (the match then recognises skin by a fixed colour range)."""
+    try:
+        import face_similarity as fs
+
+        return [tuple(float(v) for v in f.bbox) for f in fs._get_app().get(fs._read_image_bgr(image_path))
+                if f.det_score >= 0.5]
+    except Exception as exc:
+        print(f"膚色校正：臉部偵測無法執行（{type(exc).__name__}），改用固定膚色範圍", flush=True)
+        return []
+
+
 def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, out_dir, seed, filename,
                 denoise=0.75, grow=12, checkpoint=None, style_positive=None, style_negative=None,
                 lora_strength=None, steps=None, cfg=None, feather=8, soften=1, adaptive=True, report=None, reshape=False,
@@ -1306,12 +1319,14 @@ def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, ou
         import inpaint_blend
 
         with Image.open(image_path) as original, Image.open(raw_path) as result, Image.open(mask_path) as mask:
-            blended, info = inpaint_blend.adapt(original, result, mask, grow=grow)
+            blended, info = inpaint_blend.adapt(original, result, mask, grow=grow, faces=_face_boxes(image_path))
             blended.save(img_path)
         ai_label.stamp_file(img_path)  # the PIL re-save dropped the label the download added
         os.remove(raw_path)
         tone = ("、梯度融合（顏色從邊緣自然過渡）" if info.get("tone") == "seamless"
                 else f"、膚色校正 {info['tone']}" if info.get("tone") else "")
+        if info.get("skin") is not None:
+            tone += "、膚色對齊原圖"
         text = (f"自適應：重畫部分柔化 {info['sigma']:g}、接縫 {info['feather']} px{tone}"
                 f"（重畫處細節 {info['patch_detail']}，周圍 {info['ring_detail']}）")
         print(text, flush=True)

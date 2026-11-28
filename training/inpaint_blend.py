@@ -23,6 +23,17 @@ TONE_MIN_SHARE = 0.15
 TONE_MIN_PIXELS = 64
 TONE_MIN_SHIFT = 3
 MAX_TONE_SHIFT = 40
+# match_skin (Lab units as OpenCV stores them): the largest correction per channel (L, a, b), and the share of the
+# repainted area the original skin must cover before the ring around it is needed as a reference as well.
+SKIN_CAP = (45.0, 25.0, 25.0)
+SKIN_REF_SHARE = 0.1
+# With a face in the picture, "skin" means a chroma close to that person's own cheeks and nose, whatever the tone:
+# within SKIN_NEAR spreads (SKIN_NEAR_REPAINT for the repainted pixels, which may have drifted). The spread is never
+# taken below SKIN_SPREAD_FLOOR (Cr / Cb units) so an evenly lit cheek does not exclude the hands.
+SKIN_NEAR = 3.0
+SKIN_NEAR_REPAINT = 4.0
+SKIN_SPREAD_FLOOR = 4.0
+SKIN_MIN_CR = 129  # grey and blue are not skin even when a very dark complexion sits close to neutral
 
 
 def detail(image, mask=None):
@@ -124,7 +135,117 @@ def seamless(patch, original, mask):
     return Image.fromarray(np.ascontiguousarray(out[pad:-pad, pad:-pad, ::-1]))
 
 
-def adapt(original, result, mask, grow=12, use_seamless=True, match_detail=True):
+def _complexions(ycc, faces):
+    """[(median Cr/Cb, spread Cr/Cb)] sampled from the cheeks-and-nose band of each face box (away from hair, eyes and
+    background). ycc is the original picture in YCrCb."""
+    import numpy as np
+
+    height, width = ycc.shape[:2]
+    found = []
+    for x1, y1, x2, y2 in faces:
+        w, h = x2 - x1, y2 - y1
+        left, right = max(0, int(x1 + 0.2 * w)), min(width, int(x2 - 0.2 * w))
+        top, bottom = max(0, int(y1 + 0.45 * h)), min(height, int(y1 + 0.75 * h))
+        sample = ycc[top:bottom, left:right].reshape(-1, 3).astype(np.float32)
+        sample = sample[sample[:, 0] > 15]
+        if len(sample) < TONE_MIN_PIXELS:
+            continue
+        middle = np.median(sample[:, 1:], axis=0)
+        spread = np.maximum(1.4826 * np.median(np.abs(sample[:, 1:] - middle), axis=0), SKIN_SPREAD_FLOOR)
+        found.append((middle, spread))
+    return found
+
+
+def match_skin(original, image, region, ring, faces=(), fade=None):
+    """(image, shift) with the skin inside `region` brought to the colour of the skin that was there before, or
+    (image, None) when there is not enough skin to compare or OpenCV is missing.
+
+    faces = [(x1, y1, x2, y2)] in the original: skin is then recognised by those people's own complexion, which
+    follows any skin tone. Without a face, or when the complexion finds too little to compare, a fixed colour range
+    is used.
+
+    fade = the 'L' mask the repaint was pasted with: the correction fades out with it. Without it the correction would
+    reach pixels that are still the original and stop in a hard edge at the border of `region`.
+
+    Only skin-coloured pixels of `image` move, so clothes and background stay as repainted. The correction follows
+    the light: it is the difference between the blurred skin colour of the original and of the repaint around each
+    pixel, falling back to the difference of the two medians where one side has no skin nearby. The reference is the
+    original under the repainted area (the same body part in the same light); the ring around it joins only when that
+    area held little skin, because the ring is often a table or a sleeve. shift is the median (L, a, b) difference."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return image, None
+
+    complexions = []
+    if faces:
+        complexions = _complexions(cv2.cvtColor(np.array(original.convert("RGB")), cv2.COLOR_RGB2YCrCb), faces)
+
+    def lab_and_skin(picture, loose=False):
+        bgr = np.array(picture.convert("RGB"))[:, :, ::-1].copy()
+        ycc = cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb)
+        y, cr, cb = ycc[..., 0], ycc[..., 1], ycc[..., 2]
+        if complexions:
+            near = SKIN_NEAR_REPAINT if loose else SKIN_NEAR
+            skin = np.zeros(y.shape, dtype=bool)
+            for middle, spread in complexions:
+                distance = ((cr - middle[0]) / spread[0]) ** 2 + ((cb - middle[1]) / spread[1]) ** 2
+                skin |= distance <= near**2
+            skin &= (y > 15) & (cr >= SKIN_MIN_CR)
+        else:
+            skin = (y > 40) & (cr >= 134) & (cr <= 180) & (cb >= 80) & (cb <= 133)
+            if loose:  # a repaint that came out too dark or grey falls outside the strict range, yet must be corrected
+                skin = (y > 20) & (cr >= 130) & (cr <= 185) & (cb >= 72) & (cb <= 142)
+        skin = cv2.morphologyEx(skin.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+        return bgr, cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32), skin
+
+    _, old, old_skin = lab_and_skin(original)
+    bgr, new, new_skin = lab_and_skin(image)
+    new_skin = new_skin | (old_skin & lab_and_skin(image, loose=True)[2])
+    area = np.array(region) > 127
+    ref = old_skin & area
+    if ref.sum() < max(TONE_MIN_PIXELS, SKIN_REF_SHARE * area.sum()):
+        ref = old_skin & (area | (np.array(ring) > 127))
+    now = new_skin & area
+    if ref.sum() < TONE_MIN_PIXELS or now.sum() < TONE_MIN_PIXELS:
+        return match_skin(original, image, region, ring, fade=fade) if complexions else (image, None)
+    cap = np.array(SKIN_CAP, dtype=np.float32)
+    overall = np.median(old[ref], axis=0) - np.median(new[now], axis=0)
+    sigma = max(6.0, float(area.sum()) ** 0.5 * 0.15)
+
+    small = max(1, int(sigma // 4))  # a blur this wide loses nothing at a lower resolution and is far faster
+
+    def nearby(values, weight):
+        height, width = weight.shape
+        size = (max(1, width // small), max(1, height // small))
+
+        def blur(a):
+            a = cv2.resize(a, size, interpolation=cv2.INTER_AREA)
+            a = cv2.GaussianBlur(a, (0, 0), sigma / small)
+            return cv2.resize(a, (width, height), interpolation=cv2.INTER_LINEAR)
+
+        weight = weight.astype(np.float32)
+        share = blur(weight)
+        return blur(values * weight[..., None]) / np.maximum(share, 1e-6)[..., None], share
+
+    old_low, old_share = nearby(old, ref)
+    new_low, new_share = nearby(new, now)
+    trust = np.clip(np.minimum(old_share, new_share) / 0.2, 0.0, 1.0)[..., None]
+    shift = np.clip(trust * (old_low - new_low) + (1.0 - trust) * overall, -cap, cap)
+    # soft inside the skin, nothing outside the repainted area
+    weight = cv2.GaussianBlur(now.astype(np.float32), (0, 0), 2.0)
+    weight = np.where(area, np.clip(weight * 1.5, 0.0, 1.0), 0.0).astype(np.float32)
+    if fade is not None:
+        weight *= np.array(fade.convert("L"), dtype=np.float32) / 255.0
+    moved = np.clip(new + shift * weight[..., None], 0, 255).round().astype(np.uint8)
+    fixed = cv2.cvtColor(moved, cv2.COLOR_LAB2BGR)
+    out = np.where(weight[..., None] > 0.004, fixed, bgr)  # untouched pixels skip the colour round trip
+    median = tuple(int(round(float(v))) for v in np.clip(overall, -cap, cap))
+    return Image.fromarray(np.ascontiguousarray(out[:, :, ::-1])), median
+
+
+def adapt(original, result, mask, grow=12, use_seamless=True, match_detail=True, faces=()):
     """Return (image, info). original = the picture that was inpainted, result = the workflow output
     (original outside the grown mask), mask = the painted mask (white = repainted).
 
@@ -132,6 +253,8 @@ def adapt(original, result, mask, grow=12, use_seamless=True, match_detail=True)
     the seam width first, so the step the workflow's own hard paste leaves at the grown mask's edge is not part of
     the area (that step is a strong gradient that would be copied along). info["tone"] is "seamless" then.
     Without OpenCV the patch only gets the skin-tone shift of tone_shift.
+
+    faces = face boxes found in the original, passed to match_skin.
 
     match_detail=False keeps the patch's own fine detail: the face realism pass exists to ADD skin texture, so blurring
     the patch down to the (smooth) picture around it would undo it."""
@@ -142,7 +265,14 @@ def adapt(original, result, mask, grow=12, use_seamless=True, match_detail=True)
     painted = _binary(mask.resize(original.size))
     region = _grow(painted, grow + 2)  # everything the workflow may have changed
     ring = ImageChops.subtract(_grow(region, max(8, feather_for(painted))), region)
-    info = {"sigma": 0.0, "feather": feather_for(painted), "patch_detail": None, "ring_detail": None, "tone": None}
+    info = {
+        "sigma": 0.0,
+        "feather": feather_for(painted),
+        "patch_detail": None,
+        "ring_detail": None,
+        "tone": None,
+        "skin": None,
+    }
     if ring.getbbox() is None or region.getbbox() is None:
         return result, info
     ring_detail, patch_detail = detail(original, ring), detail(result, painted)
@@ -164,12 +294,20 @@ def adapt(original, result, mask, grow=12, use_seamless=True, match_detail=True)
         cloned = seamless(patch, original, inner)
         if cloned is not None:
             info["tone"] = "seamless"
-            return Image.composite(cloned, original, inner.filter(ImageFilter.GaussianBlur(info["feather"] / 2))), info
+            paste = inner.filter(ImageFilter.GaussianBlur(info["feather"] / 2))
+            blended = Image.composite(cloned, original, paste)
+            # Poisson blending takes its colour from the mask edge, which can be anything: set the skin afterwards
+            blended, info["skin"] = match_skin(original, blended, region, ring, faces, paste)
+            return blended, info
+
+    soft = region.filter(ImageFilter.GaussianBlur(info["feather"] / 2))
+    blended, info["skin"] = match_skin(original, Image.composite(patch, original, soft), region, ring, faces, soft)
+    if info["skin"] is not None:
+        return blended, info
 
     shift = tone_shift(original, result, painted, ring)
     if shift is not None:
         patch = _apply_shift(patch, shift)
         info["tone"] = shift
 
-    soft = region.filter(ImageFilter.GaussianBlur(info["feather"] / 2))
     return Image.composite(patch, original, soft), info

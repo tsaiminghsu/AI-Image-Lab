@@ -175,8 +175,10 @@ def run(
             with Image.open(new_crop) as refined:
                 patched.paste(refined.convert("RGB").resize((right - left, bottom - top), Image.LANCZOS), (left, top))
             candidate_path = os.path.join(work_dir, f"face{index}_d{round(denoise * 100):02d}.png")
-            blended, _ = inpaint_blend.adapt(current, patched, face_mask(box, current.size), grow=2, match_detail=False)
-            blended = match_color(current, blended, face_mask(box, current.size))
+            mask = face_mask(box, current.size)
+            blended, info = inpaint_blend.adapt(current, patched, mask, grow=2, match_detail=False, faces=[box])
+            if info["skin"] is None:  # skin already matched: a whole-ellipse average would move it away again
+                blended = match_color(current, blended, mask)
             blended.save(candidate_path)
             score = similarity(before, candidate_path)
             results[-1]["similarity"] = None if score is None else round(float(score), 3)
