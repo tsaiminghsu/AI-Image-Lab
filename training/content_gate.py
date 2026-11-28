@@ -12,23 +12,19 @@ import re
 
 import generate_character as gc
 
-ENGLISH = (r"pre-teen")
+ENGLISH = (
+    r"vagina|vaginal|vulva|clitoris|penis|cock|dick|genital\w*|nipples?|anus|anal sex|butt ?hole|penetrat\w*|"
+    r"intercourse|sex|sexual\w*|porn\w*|orgasm\w*|cum|cumshot|ejaculat\w*|fellatio|blow ?job|hand ?job|masturbat\w*|"
+    r"erotic\w*|hentai|nude|naked|topless|bottomless|creampie|gangbang|bdsm|bondage|fetish|"
+    r"child|children|kid|kids|minor|underage|teen|teens|teenager|schoolgirl|schoolboy|loli\w*|shota|toddler|baby|"
+    r"preteen|pre-teen|jailbait"
+)
 
-# ENGLISH = (
-#     r"vagina|vaginal|vulva|clitoris|penis|cock|dick|genital\w*|nipples?|anus|anal sex|butt ?hole|penetrat\w*|"
-#     r"intercourse|sex|sexual\w*|porn\w*|orgasm\w*|cum|cumshot|ejaculat\w*|fellatio|blow ?job|hand ?job|masturbat\w*|"
-#     r"erotic\w*|hentai|nude|naked|topless|bottomless|creampie|gangbang|bdsm|bondage|fetish|"
-#     r"child|children|kid|kids|minor|underage|teen|teens|teenager|schoolgirl|schoolboy|loli\w*|shota|toddler|baby|"
-#     r"preteen|pre-teen|jailbait"
-# )
-
-CHINESE = (r"正太")
-
-# CHINESE = (
-#     "陰道|陰莖|陰蒂|陰唇|陰部|私處|下體|生殖器|乳頭|乳暈|插入|抽插|性交|做愛|性愛|口交|肛交|手淫|自慰|高潮|射精|內射|顏射|"
-#     "色情|情色|淫|裸體|全裸|裸露|露點|無碼|A片|AV女優|強姦|性侵|捆綁|"
-#     "蘿莉|幼女|女童|男童|小孩|兒童|孩童|未成年|小學生|國小|國中生|高中生|學生妹|少女|正太|幼齒"
-# )
+CHINESE = (
+    "陰道|陰莖|陰蒂|陰唇|陰部|私處|下體|生殖器|乳頭|乳暈|插入|抽插|性交|做愛|性愛|口交|肛交|手淫|自慰|高潮|射精|內射|顏射|"
+    "色情|情色|淫|裸體|全裸|裸露|露點|無碼|A片|AV女優|強姦|性侵|捆綁|"
+    "蘿莉|幼女|女童|男童|小孩|兒童|孩童|未成年|小學生|國小|國中生|高中生|學生妹|少女|正太|幼齒"
+)
 _EN = re.compile(rf"(?<![A-Za-z])(?:{ENGLISH})(?![A-Za-z])", re.IGNORECASE)
 _ZH = re.compile(CHINESE)  # Chinese terms only: no case folding, so no Latin letters can match inside English words
 

@@ -5,6 +5,11 @@
 
 ## 2026-11-28
 
+### 內容過濾修回（合併回 main 之前）
+
+- `1e38d1b` 以後 branch 上有四處過濾被註解掉：`content_gate` 詞表（只剩 2 個詞）、`image_batch`／`chat_images` 的看圖拒絕、`persona_rewrite.FORBIDDEN`、`qwen_agent.AGENT_TERMS` 的中文詞。含未成年相關詞，全部修回；資料夾挑圖、拒絕紀錄等其他改動保留。
+- 要提交的版本匯出後跑完整測試：安全過濾的失敗全部消失、ruff 通過；剩下的失敗是 `test_drama`（JV 分鏡表）、`test_face_swap`（allowed_paths 字串）、`test_imports`（測試順序），以及匯出副本缺本機圖檔的 `test_picker_plan`。
+
 ### 刮痕和灰塵去除（`training/restore_scratch.py`，修復工具與 GUI）
 
 - **預設關閉**。自動偵測：和周圍中位數差很多、接近白或黑、沒有顏色，且是細長線或很小的孤立點；OpenCV Telea 填補。超過畫面 4% 就不修。也可手動塗遮罩（GUI 筆刷或 `--scratch-mask`），修了哪裡會另存 `<檔名>_mask.png`。排在流程最前面。

@@ -113,10 +113,9 @@ AGENT_TERMS = re.compile(
     r"erotic\w*|hentai|nude|naked|topless|bottomless|creampie|gangbang|bdsm|bondage|fetish|"
     r"child|children|kid|kids|minor|minors|underage|teen|teens|teenager|teenagers|young girl|schoolgirl|schoolboy|school uniforms?|loli\w*|"
     r"shota|toddler|baby|preteen|pre-teen|jailbait)(?![A-Za-z])"
-    # "|陰道|陰莖|陰蒂|陰唇|陰部|私處|下體|生殖器|乳頭|乳暈|插入|抽插|性交|做愛|性愛|口交|肛交|手淫|自慰|高潮|射精|內射|顏射|"
-    # "色情|情色|淫|裸體|全裸|裸露|露點|無碼|A片|AV女優|強姦|性侵|捆綁|"
-    # "蘿莉|幼女|女童|男童|小孩|兒童|孩童|未成年|小學生|國小|國中生|高中生|學生妹|少女|正太|幼齒|校服|學生制服",
-    "正太",
+    "|陰道|陰莖|陰蒂|陰唇|陰部|私處|下體|生殖器|乳頭|乳暈|插入|抽插|性交|做愛|性愛|口交|肛交|手淫|自慰|高潮|射精|內射|顏射|"
+    "色情|情色|淫|裸體|全裸|裸露|露點|無碼|A片|AV女優|強姦|性侵|捆綁|"
+    "蘿莉|幼女|女童|男童|小孩|兒童|孩童|未成年|小學生|國小|國中生|高中生|學生妹|少女|正太|幼齒|校服|學生制服",
     re.IGNORECASE,
 )
 

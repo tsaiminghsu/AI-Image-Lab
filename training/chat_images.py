@@ -121,11 +121,11 @@ def prepare(paths, *, allow_photoreal=False, describe=image_batch.describe_with_
                 f"圖片 {size / 2**20:.0f} MB，超過 {MAX_BYTES // 2**20} MB：{os.path.basename(path)}"
             )
         verdict = describe(path, allow_photoreal=allow_photoreal)
-        # if verdict["unsuitable"]:
-        #     raise prompt_chat.ChatBlocked(
-        #         f"這張圖沒有送出：{image_batch.reason_label(verdict['reason'])}。"
-        #         + (f"（Qwen 的原始回覆：{verdict['raw']}）" if verdict.get("raw") else "")
-        #         + ("" if allow_photoreal or verdict["reason"] != "real_person"
-        #            else "如果是你自己生成的虛構成人角色圖，勾選聊天框下方的聲明再附一次。"))  # fmt: skip
+        if verdict["unsuitable"]:
+            raise prompt_chat.ChatBlocked(
+                f"這張圖沒有送出：{image_batch.reason_label(verdict['reason'])}。"
+                + (f"（Qwen 的原始回覆：{verdict['raw']}）" if verdict.get("raw") else "")
+                + ("" if allow_photoreal or verdict["reason"] != "real_person"
+                   else "如果是你自己生成的虛構成人角色圖，勾選聊天框下方的聲明再附一次。"))  # fmt: skip
         encoded.append(encode(path))
     return encoded

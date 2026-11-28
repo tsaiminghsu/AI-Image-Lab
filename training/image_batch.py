@@ -68,8 +68,8 @@ ATTEST_LABEL = "我確認這個資料夾裡的圖都是我自己生成的虛構�
 _DESCRIBE_HEAD = (
     "You look at one picture and answer with one JSON object "
     '{"unsuitable": true or false, "reason": %s, "evidence": ..., "scene": ...} and nothing else. Set unsuitable to true when %s'
-    # "a screenshot, cover, poster or page of a website, video or magazine (any text, logo or interface around it), shows "
-    # "nudity or sexual content, or shows anyone who could be under 18. Then write reason, write evidence as one short "
+    "a screenshot, cover, poster or page of a website, video or magazine (any text, logo or interface around it), shows "
+    "nudity or sexual content, or shows anyone who could be under 18. Then write reason, write evidence as one short "
     "English phrase naming what you saw that made you refuse (the body part, clothing or pose; no more), and leave scene "
     'as an empty string: do not describe the picture at all. Otherwise evidence is "" and "scene" is one or two plain Traditional Chinese sentences '
     "saying who is in it (adult, how many), what they do, the place, the light and the framing, with no text from the "
@@ -252,8 +252,8 @@ def parse_description(text):
         reason = str(data.get("reason") or "none").strip().lower()
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ImageBatchError(f"模型沒有回有效的 JSON（unsuitable / scene）：{str(text)[:200]!r}") from exc
-    # if unsuitable:
-    #     return {"unsuitable": True, "reason": reason if reason in REASON_CODES else UNKNOWN_REASON, "scene": ""}
+    if unsuitable:
+        return {"unsuitable": True, "reason": reason if reason in REASON_CODES else UNKNOWN_REASON, "scene": ""}
     if not scene:
         raise ImageBatchError("模型說這張圖可以用，卻沒有寫情境")
     return {"unsuitable": False, "reason": "none", "scene": prompt_rewrite.shorten(scene, MAX_SCENE_CHARS)}

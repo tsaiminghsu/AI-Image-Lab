@@ -42,16 +42,11 @@ SYSTEM = (
 )
 
 # words that must not come back, whatever the model was told (checked on both fields, whole words, any case)
-# FORBIDDEN = re.compile(
-#     r"\b(young|youthful|girl|girls|boy|boys|child|children|kid|kids|teen|teens|teenager|teenage|underage|minor|loli\w*|"
-#     r"school\w*|petite|baby|cute|"
-#     r"nude|naked|nudity|topless|bottomless|nsfw|sexy|sensual|seductive|erotic|revealing|lingerie|underwear|panties|bra|"
-#     r"g-string|thong|bikini|swimsuit|cleavage|nipples?|breasts?|bare)\b",
-#     re.I,
-# )
-
 FORBIDDEN = re.compile(
-    r"g-string",
+    r"\b(young|youthful|girl|girls|boy|boys|child|children|kid|kids|teen|teens|teenager|teenage|underage|minor|loli\w*|"
+    r"school\w*|petite|baby|cute|"
+    r"nude|naked|nudity|topless|bottomless|nsfw|sexy|sensual|seductive|erotic|revealing|lingerie|underwear|panties|bra|"
+    r"g-string|thong|bikini|swimsuit|cleavage|nipples?|breasts?|bare)\b",
     re.I,
 )
 
