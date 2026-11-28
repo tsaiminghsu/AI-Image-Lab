@@ -47,6 +47,7 @@ import image_batch
 import model_picker
 import cloud_video
 import face_realism
+import restore_photo
 import colab_panel
 import comfyui_client as client
 import gallery_log
@@ -1188,6 +1189,29 @@ def face_realism_run(image_path, strength, tier, negative_prompt, seed, style_po
         else:
             lines.append(f"臉 {i}：{face['note'] or '沒有處理'}")
     return out_path, "\n\n".join(lines) + f"\n\n每個階段的圖在 `{work_dir}`"
+
+
+@_show_usage_errors
+def restore_photo_run(image_path, color, scale, face, face_strength, brighten, small_faces, scratches, editor,
+                      progress=gr.Progress()):
+    """Old / poor quality picture -> restored copy (restore_photo.py, all on the CPU, so no GPU routing). A picture
+    painted on in `editor` is used instead of image_path, and exactly the painted part is repaired. Returns
+    (restored picture, repair mask or None, notes)."""
+    mask_path = None
+    if editor and any(editor.get("layers") or []):
+        painted = _editor_to_image_and_mask(editor, os.path.join(os.path.dirname(__file__), "reference_candidates"))
+        image_path, mask_path = painted
+    if not image_path:
+        raise gr.Error("先放一張要修復的舊照片")
+    progress(0.05, desc="修復中（用 CPU，放大要一點時間）…")
+    target, notes = restore_photo.restore_file(
+        image_path, os.path.join(od.current(), "restored"), scale=int(scale), color=color, face=face,
+        face_strength=float(face_strength), exposure="auto" if brighten else "off",
+        min_face=0 if small_faces else restore_photo.MIN_FACE_PX, scratches=scratches, scratch_mask_path=mask_path,
+        log=lambda text: progress(0.5, desc=text))
+    mask_out = restore_photo.mask_path_for(target)
+    return (target, mask_out if os.path.isfile(mask_out) else None,
+            "\n\n".join(notes) + f"\n\n存在 `{target}`，原圖沒有改動。")
 
 
 def _free_comfyui_models():
@@ -5944,6 +5968,37 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 fr_btn = gr.Button("修正臉的質感", variant="primary")
                                 fr_output = gr.Image(label="結果", type="filepath")
                                 fr_status = gr.Markdown()
+                            with gr.Accordion("舊照片／低畫質修復（含色彩修正，選填）", open=False):
+                                gr.Markdown(
+                                    "修復褪色、泛黃、偏暗、模糊或解析度低的照片：提亮 → 色彩修正 → EDSR 放大 → 臉部修復，全部在 CPU 上跑，不佔顯卡，"
+                                    "放大可能要幾分鐘。原圖不會被改。**修出來的細節是模型推測的**，臉可能和本人有些差異。\n\n"
+                                    "只是解析度低的照片，臉部修復建議選「不修」（實測加了反而比較不像）。黑白照片修完仍是黑白。\n\n"
+                                    "**刮痕和灰塵**：自動偵測只抓得到一部分，也可能誤把電線、髮絲當成刮痕，請看右下的修補範圍；"
+                                    "手動塗最可靠。大面積破損、撕裂不適合。")
+                                rs_image = gr.Image(label="舊照片", type="filepath")
+                                rs_color = gr.Radio([("不改顏色", "off"), ("自動（偵測到褪色才改）", "auto"), ("強（一定改）", "strong")],
+                                                    value="auto", label="色彩修正")
+                                rs_scale = gr.Radio([("不放大", 1), ("2 倍", 2), ("4 倍", 4)], value=2,
+                                                    label=f"放大（長邊超過 {restore_photo.MAX_UPSCALE_SIDE} 像素的圖不放大）")
+                                rs_face = gr.Radio([("不修", "none"), ("GFPGAN（可商用）", "gfpgan"),
+                                                    ("CodeFormer（限非商用）", "codeformer")], value="gfpgan", label="臉部修復")
+                                rs_strength = gr.Slider(0.1, 1.0, value=0.7, step=0.05, label="臉部修復強度（越低越像原圖）")
+                                rs_brighten = gr.Checkbox(label="曝光不足時自動提亮", value=True)
+                                rs_small = gr.Checkbox(
+                                    label=f"太小的臉也照樣修（原圖寬度不到 {restore_photo.MIN_FACE_PX} 像素；容易變成別人）",
+                                    value=False)
+                                rs_scratches = gr.Radio([("不去除", "off"), ("輕（誤判最少）", "light"), ("一般", "normal"),
+                                                         ("強（誤判較多）", "strong")], value="off", label="刮痕和灰塵（自動偵測）")
+                                with gr.Accordion("或：手動塗要修的地方（比自動偵測可靠）", open=False):
+                                    rs_editor = gr.ImageEditor(
+                                        type="filepath", label="上傳照片後用筆刷塗刮痕；有塗的話會用這張圖",
+                                        brush=gr.Brush(colors=["#ffffff"], default_color="#ffffff", color_mode="fixed"),
+                                        sources=["upload", "clipboard"], layers=True, height=520,
+                                    )
+                                rs_btn = gr.Button("修復照片", variant="primary")
+                                rs_output = gr.Image(label="修復結果", type="filepath")
+                                rs_mask = gr.Image(label="修補範圍（白色是被修掉的地方）", type="filepath")
+                                rs_status = gr.Markdown()
                             with gr.Accordion("骨架姿勢控制（ControlNet，選填）", open=False):
                                 pose_library = gr.Dropdown(
                                     [POSE_NONE] + pose_skeletons.list_names(), value=POSE_NONE,
@@ -6109,6 +6164,10 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     fr_btn.click(face_realism_run, inputs=[fr_image, fr_strength, tier, negative_prompt, seed, style_positive, style_negative, custom_force_local], outputs=[fr_output, fr_status], concurrency_id="gpu")
                     ai_btn.click(auto_inpaint_run, inputs=[ai_image, ai_variants, ai_denoise, ai_grow, ai_fooocus, tier, negative_prompt, seed, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=[ai_wall, ai_paths, ai_status, ai_log], concurrency_id="gpu")
                     ai_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ai_status)
+                    rs_btn.click(restore_photo_run,
+                                 inputs=[rs_image, rs_color, rs_scale, rs_face, rs_strength, rs_brighten, rs_small,
+                                         rs_scratches, rs_editor],
+                                 outputs=[rs_output, rs_mask, rs_status])
                     ib_btn.click(image_batch_run, inputs=[ib_cwd, ib_selected, ib_max, ib_attest, ib_prompts, ib_photoreal],
                                  outputs=[ib_table, ib_status, ib_log, ib_gallery], concurrency_id="gpu")
                     ib_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ib_status)
