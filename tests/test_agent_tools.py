@@ -91,6 +91,20 @@ class Host:
         self.calls.append(("swap", target, source))
         return {"output": "swapped.png", "similarity": 0.62}
 
+    def make_local_first_frame(self, prompt, size, people, model="z_image"):
+        self.calls.append(("local_first_frame", prompt, size, people, model))
+        w, h = map(int, size.split("x"))
+        return {"output": f"still_{len(self.calls)}.png", "width": w, "height": h}
+
+    def make_local_video(self, path, description, soundscape):
+        self.calls.append(("local_image_to_video", path, description, soundscape))
+        return {"output": "clip.mp4", "width": 384, "height": 672, "frames": 124, "seconds_taken": 275}
+
+    def make_local_wan_video(self, path, description, size="704x1248", seconds=5.0):
+        self.calls.append(("local_wan_video", path, description, size, seconds))
+        w, h = map(int, size.split("x"))
+        return {"output": "wan_clip.mp4", "width": w, "height": h, "frames": 121, "seconds_taken": 241}
+
     def auto_tune(self, plan, accept, spend):
         spend(1)
         accept("t.png", plan["goal"])
@@ -111,11 +125,42 @@ def test_the_list_of_tools_is_exactly_this():
     """The sign-off point: a new capability for the model has to be added here on purpose."""
     assert set(at.ALL_TOOLS) == {
         "status", "last_error", "pick_model", "inspect_picture", "score_framing", "set_settings", "set_prompt", "best_picture", "generate_picture",
-        "run_auto_tune", "fix_bad_parts", "swap_face", "measure_picture", "enhance_picture", "start_comfyui", "free_comfyui_memory", "restart_comfyui", "wait_cool",
+        "run_auto_tune", "fix_bad_parts", "swap_face", "local_first_frame", "local_image_to_video", "local_wan_video", "measure_picture", "enhance_picture",
+        "start_comfyui", "free_comfyui_memory", "restart_comfyui", "wait_cool",
         "code_search", "code_read", "code_edit", "code_test", "code_propose",
     }  # fmt: skip
     assert {t.name for t in box(code=lambda: None, code_open=True).visible()} == set(at.ALL_TOOLS)
     assert set(at.LABELS) == set(at.ALL_TOOLS)
+
+
+def test_local_first_frame_and_video_tools_validate_and_chain():
+    host = Host()
+    tools = box(host, pictures=4, task="生成首幀圖並轉成影片")
+    out = call(
+        tools, "local_first_frame", prompt="full-body woman in park", size="384x672", people=1, model="pony_zimage"
+    )
+    assert "384x672" in out and "still_1.png" in out
+    assert host.calls[0] == ("local_first_frame", "full-body woman in park", "384x672", 1, "pony_zimage")
+    vout = call(tools, "local_image_to_video", description="She smiles and waves.", soundscape="gentle breeze")
+    assert "clip.mp4" in vout and "384x672" in vout
+    assert ("local_image_to_video", "still_1.png", "She smiles and waves.", "gentle breeze") in host.calls
+    assert ("accept", "still_1.png") in host.calls
+    with pytest.raises(gc.UsageError, match="size"):
+        call(tools, "local_first_frame", prompt="a cup", size="100x100")
+    with pytest.raises(gc.UsageError, match="people"):
+        call(tools, "local_first_frame", prompt="a cup", people=9)
+    with pytest.raises(gc.UsageError, match="model"):
+        call(tools, "local_first_frame", prompt="a cup", model="bad_model")
+    wout = call(tools, "local_wan_video", description="She smiles and waves.", size="480x864", seconds=5.0)
+    assert "wan_clip.mp4" in wout and "480x864" in wout
+    assert ("local_wan_video", "still_1.png", "She smiles and waves.", "480x864", 5.0) in host.calls
+    with pytest.raises(gc.UsageError, match="size"):
+        call(tools, "local_wan_video", description="She smiles.", size="100x100")
+    with pytest.raises(gc.UsageError, match="seconds"):
+        call(tools, "local_wan_video", description="She smiles.", seconds=12.0)
+    assert at.wants_drawing("幫我生成一張 384x672 首幀圖")
+    assert at.wants_drawing("把這張圖轉成影片")
+    assert at.wants_drawing("用 Wan 2.2 生成影片")
 
 
 @pytest.mark.parametrize(
@@ -325,9 +370,71 @@ def test_a_question_about_models_gets_no_picture_tools(task):
     assert tools.get("pick_model").ends()
 
 
-@pytest.mark.parametrize("task", ["幫我畫一杯拿鐵，用什麼模型比較好你決定", "用哪個模型都可以，畫一隻貓", "畫一杯拿鐵"])
+@pytest.mark.parametrize(
+    "task",
+    [
+        "幫我畫一杯拿鐵，用什麼模型比較好你決定",
+        "用哪個模型都可以，畫一隻貓",
+        "畫一杯拿鐵",
+        "可以幫我畫一張海邊夕陽嗎？",
+        "重新生成",
+        "開始生成",
+        "幫我跑自動調整全身構圖",
+        "幫我修這張圖的手腳",
+        "draw a cat on a windowsill",
+        "generate a portrait",
+    ],
+)
 def test_a_request_for_a_picture_keeps_them(task):
     assert "best_picture" in {t.name for t in box(pictures=6, task=task).visible()}
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "請看這張圖，說明它的畫面。",
+        "這張圖裡有什麼？",
+        "幫我分析這張圖的畫風和光線",
+        "這張圖的畫質如何",
+        "看圖",
+        "現在局部重繪是用甚麼方式修復",
+        "姿勢怎麼沒有按照我上傳的圖片來顯示",
+        "幫我從圖片集裡面找出有馬賽克要修復的圖片，尤其是有人體部位的",
+        "把重畫強度調成 0.3，畫布改成直向",
+        "幫我生成一組這張圖的英文提示詞",
+        "幫我生成一個關於這張圖的詳細英文 prompt",
+        "幫我寫一個海邊的 prompt",
+        "怎麼生成比較快？",
+        "怎麼生成圖片比較快？",
+        "好",
+        "好，謝謝",
+        "幫這張圖換臉",
+        "幫這張圖調亮一點",
+        "現在 ComfyUI 和顯示卡的狀態如何？",
+        "What is in this picture?",
+        "Explain how inpainting works",
+    ],
+)
+def test_questions_and_multimodal_tasks_hide_picture_generation_tools(task):
+    tools = box(pictures=6, task=task)
+    names = {t.name for t in tools.visible()}
+    assert not tools.allows_drawing()
+    assert not names & {"best_picture", "generate_picture", "run_auto_tune", "fix_bad_parts"}
+    assert "status" in names
+    # Without an attached picture and with drawing off, picture-inspection/edit tools stay hidden so the model cannot loop on them
+    assert not names & {"inspect_picture", "score_framing", "swap_face", "measure_picture", "enhance_picture"}
+    # Once a picture IS attached, inspection and CPU finishing tools appear while drawing tools stay hidden
+    tools.add_picture("upload.png")
+    with_pic = {t.name for t in tools.visible()}
+    assert not with_pic & {"best_picture", "generate_picture", "run_auto_tune", "fix_bad_parts"}
+    assert {"inspect_picture", "swap_face", "measure_picture", "enhance_picture"} <= with_pic
+
+
+def test_attached_pictures_are_labelled_as_attached_in_state():
+    tools = box(pictures=6, task="這張圖裡有什麼？")
+    tools.add_picture("upload.png")
+    state = tools.state()
+    assert "attached by user" in state and "一位成人站在窗邊" not in state
 
 
 def test_the_answer_to_a_question_about_models_ends_the_task():

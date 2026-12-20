@@ -77,11 +77,47 @@ def test_the_last_block_of_the_asked_kind_is_extracted_with_whitespace_collapsed
     text = "先看這個\n```prompt\n一位女性\n在咖啡廳\n```\n再改一下\n```prompt\n一位女性在咖啡廳看書，\n窗邊的自然光\n```\n```motion\n她轉頭微笑\n```"
     assert pc.extract_block(text, "prompt") == "一位女性在咖啡廳看書， 窗邊的自然光"
     assert pc.extract_block(text, "motion") == "她轉頭微笑"
+    assert pc.extract_block('```prompt\n"A man in a kitchen"', "prompt") == '"A man in a kitchen"'
+    assert pc.extract_block("```prompt A cafe at sunset```", "prompt") == "A cafe at sunset"
     assert pc.extract_block("沒有區塊", "prompt") is None
     assert pc.extract_block(None, "prompt") is None
     assert pc.extract_block("```python\nprint(1)\n```", "prompt") is None
     with pytest.raises(ValueError):
         pc.extract_block(text, "other")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "幫我寫給 Pony 用的 prompt：雨後台北街頭的成年女性，半身",
+        "幫我把這張圖寫成給 Z-Image 用的英文提示詞",
+        "幫我生成這張圖的英文 prompt",
+        "給 sdxl 用：咖啡廳窗邊看書的三十歲女性，特寫",
+        "給 H3 做影片：他轉頭看向窗外微笑",
+        "幫我寫一段適合生圖的詳細中文提示詞：海邊夕陽",
+        "Write an English prompt for this image",
+    ],
+)
+def test_wants_prompt_only_recognises_prompt_and_motion_writing_requests(text):
+    assert pc.wants_prompt_only(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "請看這張圖，說明它的畫面。",
+        "這張圖裡有什麼？",
+        "畫一張穿紅色洋裝的女人",
+        "一杯拿鐵的產品照用什麼模型比較好？",
+        "把重畫強度調成 0.3，畫布改成直向",
+        "現在 ComfyUI 和顯示卡的狀態如何？",
+        "什麼是 prompt？",
+        "怎麼寫 prompt 比較好？",
+        "幫這張圖換臉",
+    ],
+)
+def test_wants_prompt_only_leaves_agent_and_qa_turns_alone(text):
+    assert not pc.wants_prompt_only(text)
 
 
 def test_empty_and_overlong_messages_are_refused():
@@ -186,9 +222,17 @@ def test_a_long_history_loses_its_oldest_turns_first_and_fits_the_budget():
 
 def test_a_bigger_context_keeps_more_of_the_same_chat():
     history = _turns(20)
-    small = pc.fit_history(history, system="規則", message="再一題", num_ctx=4096)[0]
-    big = pc.fit_history(history, system="規則", message="再一題", num_ctx=16384)[0]
+    small = pc.fit_history(history, system="規則", message="再一題", num_ctx=4096, memory=None)[0]
+    big = pc.fit_history(history, system="規則", message="再一題", num_ctx=16384, memory=None)[0]
     assert len(big) > len(small)
+
+
+def test_only_the_last_few_messages_are_remembered_even_when_more_would_fit():
+    history = _turns(20)
+    kept, _, dropped = pc.fit_history(history, system="規則", message="再一題", num_ctx=16384)
+    assert len(kept) <= pc.MEMORY_MESSAGES and kept[0]["role"] == "user"
+    assert dropped == len(history) - len(kept) > 0
+    assert kept == history[-len(kept) :]
 
 
 def test_pictures_take_their_share_of_the_budget():

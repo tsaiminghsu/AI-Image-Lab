@@ -24,9 +24,10 @@ FORMAT = (
     "briefly (under 120 words outside blocks). You help with: on-screen text lines (one short line, at most about 14 "
     "Chinese characters), the title card (one or two short lines), the ending card (one or two short lines), and, in "
     "words only, the order, pacing and what to trim. You cannot edit the timeline yourself: the user presses buttons "
-    "that copy your wording into the fields. Put exactly the wording to use in ONE fenced block: ```text with a single "
-    "line for the text track, ```title with one or two lines for the title card, ```ending with one or two lines for "
-    "the ending card. Put nothing but the wording inside a block, and talk normally outside it."
+    "that copy your wording into the fields. Put exactly the wording to use in ONE fenced block using the EXACT tag "
+    "matching what the user asks for: ```text with a single line for the text track (on-screen subtitle), ```title "
+    "with one or two lines for the title card, or ```ending with one or two lines for the ending card. Put nothing "
+    "but the wording inside a block, and talk normally outside it."
 )
 
 

@@ -45,6 +45,12 @@ def test_a_fit_picture_is_encoded(tmp_path):
     assert ci.prepare([_file(tmp_path)], describe=_fit, encode=_enc) == ["BASE64:a.png"]
 
 
+def test_a_png_with_non_image_extension_is_accepted_by_magic_bytes(tmp_path):
+    renamed = tmp_path / "pasted.bin"
+    renamed.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+    assert ci.prepare([str(renamed)], describe=_fit, encode=_enc) == ["BASE64:pasted.bin"]
+
+
 def test_only_one_picture_per_message(tmp_path):
     with pytest.raises(pc.ChatError, match="最多附 1 張"):
         ci.prepare([_file(tmp_path, "a.png"), _file(tmp_path, "b.png")], describe=_fit, encode=_enc)
@@ -118,7 +124,7 @@ def test_chat_attaches_the_pictures_to_this_message_only_and_trims_the_history()
     pc.chat(history, "不看圖", **kw)
     with_image, without = seen
     assert with_image["messages"][-1] == {"role": "user", "content": "看圖", "images": ["AAA"]}
-    assert "images" not in without["messages"][-1] and len(without["messages"]) == 1 + 10 + 1
+    assert "images" not in without["messages"][-1] and len(without["messages"]) == 1 + pc.MEMORY_MESSAGES + 1
     # the picture's share of the context is taken from the history: fewer, and the newest, messages go along
     sent = with_image["messages"][1:-1]
     assert 0 < len(sent) < 10 and sent[-1]["content"].startswith("msg 9")
@@ -205,3 +211,13 @@ def test_the_folder_of_the_agents_pictures_is_served_so_their_previews_can_show(
         'os.path.abspath(os.path.join(AGENT_ROOT, "runs"))'
         in flat.split("allowed_paths=[", 1)[1].split("]", 1)[0] + "]"
     )
+
+
+def test_agent_turn_encodes_checked_attachments_and_passes_images_to_qa_run():
+    path = os.path.join(os.path.dirname(__file__), "..", "training", "gui.py")
+    flat = " ".join(open(path, encoding="utf-8").read().split())
+    body = flat.split("def _agent_turn(", 1)[1].split("def agent_stop", 1)[0]
+    add_pos = body.index("tools.add_picture(path)")
+    enc_pos = body.index("auto_inpaint._small_jpeg(path)")
+    assert add_pos < enc_pos  # picture must pass the check before it is encoded
+    assert "images=encoded_images or None" in body

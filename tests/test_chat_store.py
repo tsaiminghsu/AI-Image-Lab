@@ -1,6 +1,7 @@
 """chat_store: the Qwen panel's chat survives a page reload and a GUI restart - saved after every turn, loaded back in the
 shape the page takes, its pictures kept outside Gradio's temp cache, and a broken file never breaks the page."""
 
+import datetime
 import json
 import os
 import sys
@@ -145,3 +146,83 @@ def test_the_list_shows_the_newest_first_with_the_first_question(root):
     assert "…（2 則）" in rows[1][0]
     data = json.loads((root / f"{older}.json").read_text(encoding="utf-8"))
     assert data["id"] == older and data["created"] == data["updated"]
+
+
+def test_agent_and_chat_modes_keep_separate_current_and_lists(root):
+    agent_id = cs.new_id(lambda: 1_700_000_000)
+    chat_id = cs.new_id(lambda: 1_700_000_100)
+    cs.save(agent_id, [_gradio("user", "幫我查狀態")], mode="agent", now=lambda: 1_700_000_000)
+    cs.save(chat_id, [_gradio("user", "寫一個海邊夕陽 prompt")], mode="chat", now=lambda: 1_700_000_100)
+
+    assert cs.current(mode="agent") == agent_id
+    assert cs.current(mode="chat") == chat_id
+    assert cs.chat_mode(agent_id) == "agent"
+    assert cs.chat_mode(chat_id) == "chat"
+
+    assert [e["id"] for e in cs.list_entries(mode="agent")] == [agent_id]
+    assert [e["id"] for e in cs.list_entries(mode="chat")] == [chat_id]
+    assert [e["id"] for e in cs.list_entries()] == [chat_id, agent_id]
+
+    # Starting a new chat in pure chat mode must leave agent's current chat untouched.
+    cs.set_current(None, mode="chat")
+    assert cs.current(mode="chat") is None
+    assert cs.current(mode="agent") == agent_id
+
+
+def test_legacy_files_without_mode_and_old_current_json_upgrade_safely(root):
+    root.mkdir(parents=True)
+    legacy_id = cs.new_id(lambda: 1_700_000_000)
+    (root / f"{legacy_id}.json").write_text(
+        json.dumps(
+            {
+                "id": legacy_id,
+                "created": "2026-12-20 09:00:00",
+                "updated": "2026-12-20 09:00:00",
+                "messages": [{"role": "user", "content": "舊對話"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (root / "current.json").write_text(json.dumps({"id": legacy_id}), encoding="utf-8")
+
+    assert cs.chat_mode(legacy_id) is None
+    assert cs.current(mode="agent") == legacy_id
+    assert cs.current(mode="chat") is None
+    assert cs.list_entries(mode="agent") == []
+    assert [e["id"] for e in cs.list_entries(mode="agent", include_legacy=True)] == [legacy_id]
+    assert [e["id"] for e in cs.list_entries(mode="chat", include_legacy=True)] == [legacy_id]
+    assert cs.list_entries(mode="chat") == []
+
+
+def test_delete_removes_chat_and_clears_only_its_pointers(root):
+    agent_id = cs.new_id(lambda: 1_700_000_000)
+    chat_id = cs.new_id(lambda: 1_700_000_100)
+    cs.save(agent_id, [_gradio("user", "agent msg")], mode="agent", now=lambda: 1_700_000_000)
+    cs.save(chat_id, [_gradio("user", "chat msg")], mode="chat", now=lambda: 1_700_000_100)
+
+    assert cs.delete(chat_id) is True
+    assert cs.delete(chat_id) is False
+    assert cs.current(mode="chat") is None
+    assert cs.current(mode="agent") == agent_id
+    with pytest.raises(ValueError):
+        cs.delete("../escape")
+
+
+def test_group_entries_buckets_dates_like_modern_ai_sidebars():
+    today = datetime.date(2026, 12, 20)
+    entries = [
+        {"id": "a", "date": "2026-12-20"},
+        {"id": "b", "date": "2026-12-19"},
+        {"id": "c", "date": "2026-12-15"},
+        {"id": "d", "date": "2026-12-01"},
+        {"id": "e", "date": "2026-10-01"},
+    ]
+    grouped = cs.group_entries(entries, today=today)
+    assert [(label, [x["id"] for x in items]) for label, items in grouped] == [
+        ("今天", ["a"]),
+        ("昨天", ["b"]),
+        ("最近 7 天", ["c"]),
+        ("最近 30 天", ["d"]),
+        ("更早", ["e"]),
+    ]

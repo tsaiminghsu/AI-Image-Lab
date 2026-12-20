@@ -101,6 +101,14 @@ def document_note(documents):
     return "\n".join(f"📄 {name}（{len(body)} 字）" for name, body in documents)
 
 
+def _has_image_magic(path):
+    try:
+        with open(path, "rb") as f:
+            return _is_image(f.read(16))
+    except OSError:
+        return False
+
+
 def prepare(paths, *, allow_photoreal=False, describe=image_batch.describe_with_qwen, encode=auto_inpaint._small_jpeg):
     """The base64 JPEGs to send with the message ([] for no picture). Raises prompt_chat.ChatError for a file that cannot
     be used and prompt_chat.ChatBlocked for a picture the check refuses."""
@@ -110,7 +118,7 @@ def prepare(paths, *, allow_photoreal=False, describe=image_batch.describe_with_
         raise prompt_chat.ChatError(f"一則訊息最多附 {MAX_ATTACHMENTS} 張圖，現在是 {len(paths)} 張")
     encoded = []
     for path in paths:
-        if not path.lower().endswith(EXTS):
+        if not path.lower().endswith(EXTS) and not _has_image_magic(path):
             raise prompt_chat.ChatError(f"只能附圖片（{', '.join(EXTS)}）：{os.path.basename(path)}")
         try:
             size = os.path.getsize(path)

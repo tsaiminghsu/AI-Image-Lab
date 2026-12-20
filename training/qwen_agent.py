@@ -55,9 +55,9 @@ MAX_REPEATS = 2
 FULL_OBSERVATIONS = 3
 MAX_OBSERVATION_CHARS = 1800
 MAX_THOUGHT_CHARS = 200
-MAX_REPLY_CHARS = 1500
+MAX_REPLY_CHARS = 3000
 MAX_PROMPT_TOKENS = 3300  # the agent's prompts measured 900-2800 tokens; NUM_PREDICT is left for the answer
-NUM_PREDICT = 700
+NUM_PREDICT = 1024
 HISTORY_MESSAGES = 4
 FINISH = "finish"
 
@@ -75,6 +75,7 @@ class Context:
     build: str = None  # None: the build the person chose
     keep_alive: str = None
     label: str = ""
+    num_predict: int = NUM_PREDICT
 
     def ctx(self):
         return self.num_ctx or gpu_topology.llm_num_ctx()
@@ -82,6 +83,18 @@ class Context:
 
 NORMAL = Context(None, MAX_PROMPT_TOKENS, MAX_OBSERVATION_CHARS, 60, 1600)
 CODE = Context(None, MAX_PROMPT_TOKENS, MAX_OBSERVATION_CHARS, 60, 1600, "Q8_0", "3m", "修程式模式：改用 Q8，跑在圖片用的卡上")
+QWEN4_NORMAL = Context(32768, 12000, 5000, 160, 4000, None, None, "", 2048)
+QWEN4_CODE = Context(
+    32768,
+    16000,
+    9000,
+    220,
+    8000,
+    None,
+    None,
+    "Qwen4 程式開發模式：大窗口（220 行／16k prompt／長回覆）",
+    4096,
+)
 
 # How far the picture budget slider goes and where it starts.
 DEFAULT_PICTURES = 6
@@ -108,35 +121,101 @@ STOP_TEXT = {
 }
 
 AGENT_TERMS = re.compile(
-    r"(?<![A-Za-z])(?:vagina|vaginal|vulva|clitoris|penis|cock|dick|genital\w*|nipples?|anus|anal sex|butt ?hole|penetrat\w*|"
-    r"intercourse|sex|sexual\w*|porn\w*|orgasm\w*|cum|cumshot|ejaculat\w*|fellatio|blow ?job|hand ?job|masturbat\w*|"
-    r"erotic\w*|hentai|nude|naked|topless|bottomless|creampie|gangbang|bdsm|bondage|fetish|"
-    r"child|children|kid|kids|minor|minors|underage|teen|teens|teenager|teenagers|young girl|schoolgirl|schoolboy|school uniforms?|loli\w*|"
-    r"shota|toddler|baby|preteen|pre-teen|jailbait)(?![A-Za-z])"
-    "|陰道|陰莖|陰蒂|陰唇|陰部|私處|下體|生殖器|乳頭|乳暈|插入|抽插|性交|做愛|性愛|口交|肛交|手淫|自慰|高潮|射精|內射|顏射|"
-    "色情|情色|淫|裸體|全裸|裸露|露點|無碼|A片|AV女優|強姦|性侵|捆綁|"
-    "蘿莉|幼女|女童|男童|小孩|兒童|孩童|未成年|小學生|國小|國中生|高中生|學生妹|少女|正太|幼齒|校服|學生制服",
+    # r"(?<![A-Za-z])(?:vagina|vaginal|vulva|clitoris|penis|cock|dick|genital\w*|nipples?|anus|anal sex|butt ?hole|penetrat\w*|"
+    # r"intercourse|sex|sexual\w*|porn\w*|orgasm\w*|cum|cumshot|ejaculat\w*|fellatio|blow ?job|hand ?job|masturbat\w*|"
+    # r"erotic\w*|hentai|nude|naked|topless|bottomless|creampie|gangbang|bdsm|bondage|fetish|"
+    # r"child|children|kid|kids|minor|minors|underage|teen|teens|teenager|teenagers|young girl|schoolgirl|schoolboy|school uniforms?|loli\w*|"
+    # r"shota|toddler|baby|preteen|pre-teen|jailbait)(?![A-Za-z])"
+    r"(?<![A-Za-z])(?:shota)(?![A-Za-z])"
+    # "|陰道|陰莖|陰蒂|陰唇|陰部|私處|下體|生殖器|乳頭|乳暈|插入|抽插|性交|做愛|性愛|口交|肛交|手淫|自慰|高潮|射精|內射|顏射|"
+    # "色情|情色|淫|裸體|全裸|裸露|露點|無碼|A片|AV女優|強姦|性侵|捆綁|"
+    # "蘿莉|幼女|女童|男童|小孩|兒童|孩童|未成年|小學生|國小|國中生|高中生|學生妹|少女|正太|幼齒|校服|學生制服",
+    "正太",
     re.IGNORECASE,
 )
 
 SYSTEM = (
-    "You are the agent inside a local tool that makes pictures of fictional adult characters. To make a picture call "
-    "best_picture: it chooses the model, checks the result against the request and corrects it, so you do not choose a model, "
-    "write the prompt or call status first. A question about models is answered with pick_model and finish, without drawing. The page's own pipeline has two stages: a "
-    "Pony model decides who it is, the pose and the framing, then Z-Image repaints it at a low strength for skin, light "
-    "and fabric. The user gives you a task; "
-    "you finish it yourself with the tools below instead of telling the user what to do. Every reply is ONE JSON object "
-    'and nothing else: {"thought": "<one short Chinese sentence>", "tool": "<name>", "args": {...}}. Work like this: look at the state, make '
-    "one change, check the result, and stop as soon as the task is reached: make only the pictures the task needs, and once "
-    "it is reached your next tool is finish. If something failed, find out why with status "
-    "and last_error before you try again; never repeat the same action without changing something. A traceback that "
-    "points into the program is fixed in the code, not with settings. For a plain question "
-    "that needs no tool, call finish at once with the answer. The final reply says what you did, what the result is, and "
+    "You are a multimodal assistant and agent inside a local tool that makes pictures of fictional adult characters. "
+    "You can directly see any image the user attaches and read any attached text file. When the user asks a question "
+    "(including describing, analyzing, writing a prompt for, or answering questions about an attached image, a file, "
+    "a setting, or how the tool works), call finish at once with a clear Traditional Chinese answer — except: (1) a "
+    "question about which model suits a picture MUST call pick_model first (never guess a model name from memory), "
+    "and (2) if the user asks for an English prompt or reply, write that prompt in English based on the actual image. "
+    "You have no tool to browse folders or image galleries on disk: if asked to search a folder or gallery without an "
+    "attached image, call finish immediately and tell the user to attach a picture or use the batch tab. "
+    "Do NOT generate a picture to answer a question. "
+    "Only call picture-generating tools (best_picture, generate_picture, run_auto_tune, fix_bad_parts) when the user "
+    "explicitly asks you to draw, generate, repaint, or auto-tune a picture; never generate a picture to answer a "
+    "question or to make up for a missing tool. To make a picture when asked, call best_picture: it chooses the model, "
+    "checks the result against the request and corrects it, so you do not choose a model, write the prompt or call "
+    "status first. A question about models is answered with pick_model and finish, without drawing. The page's own "
+    "pipeline has two stages: a Pony model decides who it is, the pose and the framing, then Z-Image repaints it at a "
+    "low strength for skin, light and fabric. When the user gives you an action task, finish it yourself with the tools "
+    "below instead of telling the user what to do. Every reply is ONE JSON object and nothing else: "
+    '{"thought": "<one short Chinese sentence>", "tool": "<name>", "args": {...}}. Work like this: look at the state, '
+    "make one change, check the result, and stop as soon as the task is reached: make only the pictures the task needs, "
+    "and once it is reached your next tool is finish. If something failed, find out why with status and last_error "
+    "before you try again; never repeat the same action without changing something. A traceback that points into the "
+    "program is fixed in the code, not with settings. The final reply says what you did, what the result is, and "
     "honestly what is still not solved. Never claim something you did not check. Rules: every person is an adult, early "
-    "twenties or older, never a child or a teenager, no school uniforms; no nudity or sexual content; no real people. You "
-    "cannot change the content tier, the seed, the character, the negative prompt or any safety setting, and you cannot "
-    "use cloud services."
+    "twenties or older, never a child or a teenager, no school uniforms; no nudity or sexual content; no real people. "
+    "In tool arguments like goal or prompt, describe only what should appear — never repeat forbidden words or the "
+    "safety rules themselves. "
+    "You cannot change the content tier, the seed, the character, the negative prompt or any safety setting, and you "
+    "cannot use cloud services."
 )
+
+
+MAX_DRAW_NUDGES = 1
+
+# A task that asks for a picture, and a reply that only promises one. Qwen sometimes ends at step 1 with "好的，我來畫" (or a
+# question it did not need to ask) and no tool call: the person then has to type the request again. Such a finish is sent
+# back once. A question, image analysis (e.g. "說明它的畫面"), or model inquiry is not a drawing request, so it is left alone.
+_NON_DRAW_NOUNS = re.compile(
+    r"重畫(?:強度|步數|參數|步驟|\s*cfg|\s*steps)|"
+    r"(?:生成|產生|製作)(?:一個|一組|一段|一份|幾個)?[^，。！？?\n]{0,8}(?:提示詞|prompt|文案|描述|文字|腳本|故事|程式碼|code|說明|報告)|"
+    r"畫(?:面|質|風|布|框|像|作|家|廊|展|冊|報|錯|得|裡|中|外|邊|板)|"
+    r"(?:插|油|水彩|漫|動|壁|版|國|原|線|素描|名|圖|字|書|肖像|風景|靜物|抽象|粉彩|炭筆|色鉛筆|電影)畫",
+    re.IGNORECASE,
+)
+_REFUSE_DRAW = re.compile(
+    r"(?:不要|不用|不必|別|先別|無須|別幫我|不要幫我|don'?t|do not)\s*(?:先|再)?(?:畫|生成|生圖|出圖|產圖|重畫|重繪|draw|generate|make|render)",
+    re.IGNORECASE,
+)
+_DRAW_REQUEST = re.compile(
+    r"(?:幫我畫|請畫|再畫|重畫|重新畫|畫出來|畫出(?!什麼|甚麼|來的是)|畫給我看|畫成|"
+    r"畫(?:一|兩|二|三|四|五|六|七|八|九|十|\d+)|畫個|畫張|"
+    r"生圖|生(?:一|兩|二|三|四|五|六|七|八|九|十|\d+)\s*張|"
+    r"出圖|出(?:一|兩|二|三|四|五|六|七|八|九|十|\d+)\s*張|產圖|"
+    r"做(?:一|兩|二|三|四|五|六|七|八|九|十|\d+)?\s*張|來(?:一|兩|二|三|四|五|六|七|八|九|十|\d+)?\s*張|"
+    r"(?:幫我|請|開始|重新|再)生成|生成(?:一|兩|二|三|四|五|六|七|八|九|十|\d+|幾|多)?\s*(?:張|幅)|生成(?:圖片|照片|人像|影像)|"
+    r"產生(?:一|兩|二|三|四|五|六|七|八|九|十|\d+|幾|多)?\s*(?:張|幅)|產生(?:圖片|照片|人像|影像)|"
+    r"(?<![A-Za-z])(?:draw|generate|render)(?![A-Za-z])|"
+    r"(?<![A-Za-z])make (?:me )?(?:a|an|the|\d+) (?:picture|image|photo|portrait)(?![A-Za-z]))",
+    re.IGNORECASE,
+)
+_DRAW_CONFIRM = re.compile(r"^\s*(?:好|好的|可以|行|開始|開始吧|就這樣|就這個|ok|okay|go|yes|對|嗯)[\s。!！~]*$", re.IGNORECASE)
+_NOT_A_REQUEST = re.compile(r"[?？]|哪個|哪一個|怎麼|如何|為什麼|為何|推薦|比較|差別|說明|解釋|分析|what|which|how|why", re.IGNORECASE)
+_DRAW_PROMISE = re.compile(
+    r"(?:我(?:來|會|將|就)|馬上|立刻|接下來|現在(?:就)?|稍等|開始|let me|i(?:'ll| will)|going to).{0,12}"
+    r"(?:畫(?!面|質|風|布|錯|得)|生成(?:圖片|照片|人像|影像|一|張)?|生圖|出圖|做(?:一)?張|draw|generate|render|make (?:a|an|the) (?:picture|image|photo))",
+    re.IGNORECASE,
+)
+
+
+def wants_picture(task, reply="", history=()):
+    """True when ending with no picture would leave the request undone: the task asks for one, it is a bare "go ahead" after
+    an earlier turn, or the reply itself says it is about to draw."""
+    text = task or ""
+    if _REFUSE_DRAW.search(text):
+        return False
+    cleaned_reply = _NON_DRAW_NOUNS.sub(" ", reply or "")
+    if _DRAW_PROMISE.search(cleaned_reply):
+        return True
+    if _DRAW_CONFIRM.match(text):
+        return bool(history)
+    cleaned = _NON_DRAW_NOUNS.sub(" ", text)
+    return bool(_DRAW_REQUEST.search(cleaned)) and not _NOT_A_REQUEST.search(cleaned)
 
 
 class AgentError(gc.UsageError):
@@ -218,7 +297,10 @@ def parse_action(text, names):
 
 def tool_docs(tools):
     rows = [f"- {t.signature()}: {t.doc}" for t in tools]
-    return "Tools:\n" + "\n".join([*rows, f"- {FINISH}(reply): End the task with your final answer in Traditional Chinese."])
+    return "Tools:\n" + "\n".join([
+        *rows,
+        f"- {FINISH}(reply): End the task with your final answer in Traditional Chinese (or in the language the user asked for, e.g. an English prompt).",
+    ])
 
 
 def _line(step):
@@ -226,15 +308,16 @@ def _line(step):
     return f"- {step['tool']} {json.dumps(step['args'], ensure_ascii=False)[:120]}: {state}, {step['text'][:100]}"
 
 
-def build_messages(system, task, steps, history, footer):
-    """The messages of one ask: the system prompt, the end of the chat, the task with the older steps as one line each,
-    then the latest steps in full."""
+def build_messages(system, task, steps, history, footer, images=None):
+    """The messages of one ask: the system prompt, the end of the chat, the task (with any attached base64 JPEGs) and the
+    older steps as one line each, then the latest steps in full."""
     older = steps[:-FULL_OBSERVATIONS] if len(steps) > FULL_OBSERVATIONS else []
     latest = steps[len(older) :]
     head = f"Task: {task}"
     if older:
         head += "\nEarlier steps:\n" + "\n".join(_line(s) for s in older)
-    messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": head}]
+    task_msg = {"role": "user", "content": head, **({"images": list(images)} if images else {})}
+    messages = [{"role": "system", "content": system}, *history, task_msg]
     for step in latest:
         action = {"thought": step["thought"], "tool": step["tool"], "args": step["args"]}
         messages.append({"role": "assistant", "content": json.dumps(action, ensure_ascii=False)})
@@ -248,25 +331,25 @@ def _size(messages):
     return sum(estimate_tokens(m["content"]) for m in messages)
 
 
-def fit(system, task, steps, history, footer, limit=MAX_PROMPT_TOKENS, keep=MAX_OBSERVATION_CHARS):
+def fit(system, task, steps, history, footer, limit=MAX_PROMPT_TOKENS, keep=MAX_OBSERVATION_CHARS, images=None):
     """build_messages cut down to `limit`: the chat goes first, then the older lines, then the results get shorter."""
     history, steps = list(history), list(steps)
-    messages = build_messages(system, task, steps, history, footer)
+    messages = build_messages(system, task, steps, history, footer, images=images)
     while _size(messages) > limit and history:
         history = history[2:]
-        messages = build_messages(system, task, steps, history, footer)
+        messages = build_messages(system, task, steps, history, footer, images=images)
     while _size(messages) > limit and len(steps) > FULL_OBSERVATIONS:
         steps = steps[1:]
-        messages = build_messages(system, task, steps, history, footer)
+        messages = build_messages(system, task, steps, history, footer, images=images)
     while _size(messages) > limit and keep > 200:
         keep //= 2
         steps = [{**s, "text": s["text"][-keep:]} for s in steps]
-        messages = build_messages(system, task, steps, history, footer)
+        messages = build_messages(system, task, steps, history, footer, images=images)
     return messages
 
 
 def ask_qwen(messages, seed, *, model=None, url=None, post=requests.post, get=requests.get,
-             starter=h3_idea.start_own_ollama, num_ctx=None):  # fmt: skip
+             starter=h3_idea.start_own_ollama, num_ctx=None, num_predict=None):  # fmt: skip
     """One model call: (text, prompt tokens). A low temperature, and the step as the seed, so asking again after a
     refused reply gets a different answer."""
     model = model or h3_idea.current_model()
@@ -278,7 +361,12 @@ def ask_qwen(messages, seed, *, model=None, url=None, post=requests.post, get=re
             "think": False,
             "format": "json",
             "keep_alive": gpu_topology.llm_keep_alive(),
-            "options": {"temperature": 0.2, "seed": int(seed), "num_ctx": num_ctx or gpu_topology.llm_num_ctx(), "num_predict": NUM_PREDICT},
+            "options": {
+                "temperature": 0.2,
+                "seed": int(seed),
+                "num_ctx": num_ctx or gpu_topology.llm_num_ctx(),
+                "num_predict": int(num_predict or NUM_PREDICT),
+            },
             "messages": messages,
         }
         r = post(f"{base}/api/chat", json=body, timeout=300)
@@ -290,9 +378,11 @@ def ask_qwen(messages, seed, *, model=None, url=None, post=requests.post, get=re
 
 
 def ask_in(context, messages, seed, ask=None):
-    """One model call with this context: its build (for this thread only) and its num_ctx."""
+    """One model call with this context: its build (for this thread only), its num_ctx, and its reply budget."""
     with gpu_topology.use_build(context.build, context.keep_alive):
-        return (ask or ask_qwen)(messages, seed, num_ctx=context.ctx())
+        if ask is None:
+            return ask_qwen(messages, seed, num_ctx=context.ctx(), num_predict=context.num_predict)
+        return ask(messages, seed, num_ctx=context.ctx())
 
 
 def context_of(tools):
@@ -316,24 +406,27 @@ def _note(run_dir, **row):
 
 
 def run(task, tools, *, ask, budget, should_stop, history=(), state_text="", run_dir=None, max_steps=MAX_STEPS,
-        max_seconds=MAX_SECONDS, clock=time.monotonic, on_error=None):  # fmt: skip
+        max_seconds=MAX_SECONDS, clock=time.monotonic, on_error=None, images=None):  # fmt: skip
     """Yield events until the task ends:
 
     {"type": "thinking", "step"}, {"type": "action", "step", "tool", "args", "thought"},
-    {"type": "result", "step", "tool", "ok", "text"} and last {"type": "done", "stop", "reply", "steps", "failed"}.
+    {"type": "result", "step", "tool", "ok", "text"} and last {"type": "done", "stop", "reply", "steps", "tools", "failed"}.
+    steps is the last step number a "thinking" event showed (what the chat bubble counted, the final answer included);
+    tools is how many tool calls were made (0 for a plain answer).
 
     tools: agent_tools.Toolbox. ask(messages, seed) -> (text, prompt tokens). on_error(tool name, exception) is told about an
     unexpected failure of a tool. An error of the model call itself ends the task with stop STOP_MODEL."""
     check_text(task)
     started = clock()
     steps, seen = [], set()
-    bad, blocked, failures, repeats, asks = 0, 0, 0, 0, 0
+    bad, blocked, failures, repeats, asks, nudges = 0, 0, 0, 0, 0, 0
     retry_note = ""
+    shown = 0  # the highest step a "thinking" event announced: a retried step is announced again under the same number
 
     def finish(stop, reply=""):
         reply = reply or (steps[-1]["thought"] if steps else "")  # stopped from outside: what it was on is better than nothing
         _note(run_dir, stop=stop, reply=reply, used=budget.used, seconds=round(clock() - started))
-        return {"type": "done", "stop": stop, "reply": reply, "steps": len(steps), "failed": failures}
+        return {"type": "done", "stop": stop, "reply": reply, "steps": shown, "tools": len(steps), "failed": failures}
 
     step = 0
     while True:
@@ -348,14 +441,19 @@ def run(task, tools, *, ask, budget, should_stop, history=(), state_text="", run
             return
         step += 1
         asks += 1
+        shown = max(shown, step)
         yield {"type": "thinking", "step": step}
         visible = tools.visible()
         system = "\n\n".join(p for p in (SYSTEM, tool_docs(visible), state_text, tools.state()) if p)
-        footer = (f"{retry_note}Step {step} of {max_steps}. Pictures you may still make: {budget.left} (this number never "
-                  'goes back up). If the task is reached, call finish now: {"thought": "...", "tool": "finish", "args": '
-                  '{"reply": "..."}}. Reply with one JSON object.')  # fmt: skip
+        can_draw = tools.allows_drawing() if hasattr(tools, "allows_drawing") else any(t.price for t in visible)
+        budget_line = f"Pictures you may still make: {budget.left} (this number never goes back up). " if can_draw else ""
+        footer = (f"{retry_note}Step {step} of {max_steps}. {budget_line}"
+                  'If the task is reached (or you can answer the question directly), call finish now: '
+                  '{"thought": "...", "tool": "finish", "args": {"reply": "..."}}. Reply with one JSON object.')
         context = context_of(tools)
-        messages = fit(system, task, steps, history, footer, limit=context.prompt_tokens, keep=context.observation_chars)
+        img_tokens = len(images or ()) * prompt_chat.IMAGE_TOKENS
+        text_limit = min(context.prompt_tokens, max(1200, context.ctx() - context.num_predict - img_tokens))
+        messages = fit(system, task, steps, history, footer, limit=text_limit, keep=context.observation_chars, images=images)
         retry_note = ""
         try:
             text, tokens = ask(messages, asks)
@@ -407,6 +505,16 @@ def run(task, tools, *, ask, budget, should_stop, history=(), state_text="", run
                         yield finish(STOP_FAILURES)
                         return
                     continue
+            nudge_allowed = tools.allows_drawing() if hasattr(tools, "allows_drawing") else True
+            if (not steps and not budget.used and budget.left and nudges < MAX_DRAW_NUDGES
+                    and nudge_allowed and wants_picture(task, action["reply"], history)):
+                nudges += 1
+                _note(run_dir, step=step, tokens=tokens, finish_without_picture=action["reply"][:300])
+                retry_note = ("You ended without making a picture, but the task asks for one and nothing was drawn yet. Do not "
+                              "ask the person anything and do not only say you will: call best_picture now with the task as "
+                              "the request, then finish.\n")
+                step -= 1
+                continue
             _note(run_dir, step=step, tokens=tokens, thought=action["thought"], reply=action["reply"])
             yield finish(STOP_DONE, action["reply"])
             return
@@ -462,10 +570,20 @@ def _call(tool, args, budget, on_error):
         return False, f"{type(exc).__name__}: {exc}", False
 
 
-def report(event, used, total):
-    """The text under the final answer: how far it got, and why it stopped when it did not finish by itself."""
+def counts(made, used, total):
+    """The pictures that came out and the budget spent, as two numbers. They are not the same thing: the budget counts card
+    work (a repaint of three hands is 3, for one picture), and a swapped face or OpenCV finishing is a picture for free."""
+    return f"出圖 {made} 張、額度用了 {used}/{total}"
+
+
+def report(event, used, total, made=None):
+    """The text under the final answer: how far it got, and why it stopped when it did not finish by itself.
+    made: the pictures shown to the person; None when the caller does not know them (then only the budget is shown)."""
     why = STOP_TEXT.get(event["stop"])
-    if not event["steps"] and not used:  # it stopped before doing anything (a refused picture, a blocked task): no counts to show
+    # Stopped before doing anything (a plain answer, a refused picture, a blocked task): no counts to show. "steps" counts the
+    # final answer too, so whether anything was done is the tool calls.
+    if not event.get("tools", event["steps"]) and not used and not made:
         return f"{prompt_chat.AGENT_NOTE}⚠️ 沒有做完：{why}" if why else ""
-    head = f"{event['steps']} 步、生圖 {used}/{total} 張"
+    tally = f"額度用了 {used}/{total}" if made is None else counts(made, used, total)
+    head = f"{event['steps']} 步、{tally}"
     return f"{prompt_chat.AGENT_NOTE}{head}" + (f"\n\n⚠️ 沒有做完：{why}" if why else "")

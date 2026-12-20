@@ -1,18 +1,21 @@
 """The Qwen panel's conversations, kept on disk so a page reload or a GUI restart picks up where the chat left off.
 
 The chat used to live only in the page (the gr.Chatbot value): F5 or a restart lost it, and with it everything Qwen had
-been told. gui.py saves the chat after every turn and loads the current one when the page opens. Layout, under
+been told. gui.py saves the chat after every turn and loads the current one when the page opens. Conversations are
+tagged by mode ("agent" or "chat") so Agent mode and pure Q&A / prompt mode keep separate histories. Layout, under
 outputs/agent/chats/:
 
-- <chat_id>.json   {"id", "created", "updated", "messages": [{"role", "content"}]}
-- current.json     {"id": <chat_id or null>}: the chat a fresh page opens with ("開新對話" sets it to null)
+- <chat_id>.json   {"id", "mode", "created", "updated", "messages": [{"role", "content"}]}
+- current.json     {"id": <last>, "agent": <agent id or null>, "chat": <chat id or null>}
 - files/           copies of the chat's pictures, named by content hash (one copy per picture)
 
-A picture in the page's value is a path in Gradio's cache (an upload, or an output the page was handed), which is a temp
-folder: so every picture is copied into files/ when the chat is saved, and the saved chat points there. Standard library
-only (plus prompt_chat's marks and error_log); nothing here may break the page: a broken file loads as an empty chat.
+Older files saved before "mode" existed load with mode=None (legacy). A picture in the page's value is a path in Gradio's
+cache (an upload, or an output the page was handed), which is a temp folder: so every picture is copied into files/ when
+the chat is saved, and the saved chat points there. Standard library only (plus prompt_chat's marks and error_log);
+nothing here may break the page: a broken file loads as an empty chat.
 """
 
+import datetime
 import hashlib
 import json
 import os
@@ -29,10 +32,20 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.join(REPO, "outputs", "agent", "chats")
 MISSING_PICTURE = "（附圖已不在）"
 TITLE_CHARS = 20
-LIST_LIMIT = 30
+LIST_LIMIT = 60
+MODES = ("agent", "chat")
+DEFAULT_MODE = "agent"
 _ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
 _LOCK = threading.Lock()
 _COPIED = {}  # (source path, size, mtime) -> the copy in files/, so a save does not hash every picture again
+
+
+def valid_mode(mode):
+    return mode in MODES
+
+
+def norm_mode(mode):
+    return mode if valid_mode(mode) else DEFAULT_MODE
 
 
 def files_dir(root=None):
@@ -145,21 +158,56 @@ def _first_user_text(messages):
     return ""
 
 
-def save(chat_id, history, root=None, now=time.time):
-    """Save the chat under chat_id and make it the current one. An empty chat is not written. Returns the saved messages."""
+def _read_current_raw(root=None):
+    try:
+        data = _read_json(os.path.join(root or ROOT, "current.json"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _exists(chat_id, root=None):
+    return valid_id(chat_id) and os.path.isfile(_path(chat_id, root))
+
+
+def save(chat_id, history, root=None, now=time.time, mode=None):
+    """Save the chat under chat_id and make it the current one (and for its mode). An empty chat is not written.
+    Returns the saved messages."""
     messages = normalize(history, root)
     if not messages:
         return messages
     path = _path(chat_id, root)
     with _LOCK:
         try:
-            created = _read_json(path).get("created")
+            existing = _read_json(path)
+            created = existing.get("created")
+            prev_mode = existing.get("mode")
         except (OSError, ValueError, AttributeError):
             created = None
+            prev_mode = None
+        saved_mode = mode if valid_mode(mode) else (prev_mode if valid_mode(prev_mode) else DEFAULT_MODE)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now()))
-        _write_json(path, {"id": chat_id, "created": created or stamp, "updated": stamp, "messages": messages})
-        _write_json(os.path.join(root or ROOT, "current.json"), {"id": chat_id})
+        _write_json(path, {
+            "id": chat_id,
+            "mode": saved_mode,
+            "created": created or stamp,
+            "updated": stamp,
+            "messages": messages,
+        })
+        cur = _read_current_raw(root)
+        cur["id"] = chat_id
+        cur[saved_mode] = chat_id
+        _write_json(os.path.join(root or ROOT, "current.json"), cur)
     return messages
+
+
+def chat_mode(chat_id, root=None):
+    """The saved mode ("agent" or "chat") of chat_id, or None for a legacy / missing / unreadable file."""
+    try:
+        mode = _read_json(_path(chat_id, root)).get("mode")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return mode if valid_mode(mode) else None
 
 
 def load(chat_id, root=None):
@@ -189,24 +237,75 @@ def load(chat_id, root=None):
     return out
 
 
-def current(root=None):
-    """The chat id a fresh page opens with, or None."""
-    try:
-        chat_id = _read_json(os.path.join(root or ROOT, "current.json")).get("id")
-    except (OSError, ValueError, AttributeError):
+def current(root=None, mode=None):
+    """The chat id a fresh page opens with (overall, or for a specific mode), or None."""
+    data = _read_current_raw(root)
+    if mode is None:
+        chat_id = data.get("id")
+        return chat_id if _exists(chat_id, root) else None
+    if not valid_mode(mode):
         return None
-    return chat_id if valid_id(chat_id) and os.path.isfile(_path(chat_id, root)) else None
+    if mode in data:
+        chat_id = data.get(mode)
+        return chat_id if _exists(chat_id, root) else None
+    # Upgrading from an older current.json that only stored {"id": ...}: keep a legacy/agent chat under agent mode,
+    # and a chat-tagged file under chat mode.
+    fallback = data.get("id")
+    if not _exists(fallback, root):
+        return None
+    fallback_mode = chat_mode(fallback, root)
+    if mode == DEFAULT_MODE and fallback_mode in (None, DEFAULT_MODE):
+        return fallback
+    if fallback_mode == mode:
+        return fallback
+    return None
 
 
-def set_current(chat_id, root=None):
+def set_current(chat_id, root=None, mode=None):
     if chat_id is not None:
         _path(chat_id, root)  # refuses anything that is not a chat id
     with _LOCK:
-        _write_json(os.path.join(root or ROOT, "current.json"), {"id": chat_id})
+        cur = _read_current_raw(root)
+        if mode is None:
+            cur["id"] = chat_id
+            if chat_id is None:
+                for m in MODES:
+                    if m in cur:
+                        cur[m] = None
+        elif valid_mode(mode):
+            prev_id = cur.get(mode)
+            cur[mode] = chat_id
+            if chat_id is not None:
+                cur["id"] = chat_id
+            elif prev_id and cur.get("id") == prev_id:
+                cur["id"] = None
+        _write_json(os.path.join(root or ROOT, "current.json"), cur)
 
 
-def list_chats(limit=LIST_LIMIT, root=None):
-    """[(label, chat_id)] of the saved chats, the most recently saved first."""
+def delete(chat_id, root=None):
+    """Remove a saved chat JSON (pictures in files/ are left alone because they are content-addressed and may be shared).
+    Returns True when a file was removed."""
+    path = _path(chat_id, root)
+    with _LOCK:
+        try:
+            os.remove(path)
+            removed = True
+        except FileNotFoundError:
+            removed = False
+        cur = _read_current_raw(root)
+        changed = False
+        for key in ("id", *MODES):
+            if cur.get(key) == chat_id:
+                cur[key] = None
+                changed = True
+        if changed:
+            _write_json(os.path.join(root or ROOT, "current.json"), cur)
+    return removed
+
+
+def list_entries(limit=LIST_LIMIT, root=None, mode=None, include_legacy=False):
+    """Metadata rows for saved chats, newest updated first. When mode is set ("agent" / "chat"), returns only that mode
+    (plus untagged legacy files when include_legacy=True)."""
     folder = root or ROOT
     try:
         names = [n for n in os.listdir(folder) if n.endswith(".json") and valid_id(n[:-5])]
@@ -217,13 +316,62 @@ def list_chats(limit=LIST_LIMIT, root=None):
         try:
             data = _read_json(os.path.join(folder, name))
             messages = data["messages"]
-            rows.append((str(data.get("updated") or ""), name[:-5], messages))
+            if not isinstance(messages, list):
+                continue
+            raw_mode = data.get("mode")
+            entry_mode = raw_mode if valid_mode(raw_mode) else None
+            if mode is not None and valid_mode(mode):
+                if entry_mode != mode and not (include_legacy and entry_mode is None):
+                    continue
+            rows.append((str(data.get("updated") or ""), name[:-5], messages, entry_mode))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     rows.sort(key=lambda r: (r[0], r[1]), reverse=True)
     out = []
-    for updated, chat_id, messages in rows[:limit]:
-        title = _first_user_text(messages)
-        title = title[:TITLE_CHARS] + ("…" if len(title) > TITLE_CHARS else "")
-        out.append((f"{updated[5:16]}　{title or '（沒有文字）'}（{len(messages)} 則）", chat_id))
+    for updated, chat_id, messages, entry_mode in rows[:limit]:
+        raw_title = _first_user_text(messages)
+        title = raw_title[:TITLE_CHARS] + ("…" if len(raw_title) > TITLE_CHARS else "")
+        out.append({
+            "id": chat_id,
+            "title": title or "（沒有文字）",
+            "full_title": raw_title or "（沒有文字）",
+            "updated": updated,
+            "time_short": updated[5:16],
+            "clock": updated[11:16],
+            "date": updated[:10],
+            "count": len(messages),
+            "mode": entry_mode,
+        })
     return out
+
+
+def group_entries(entries, today=None):
+    """Group chat entries by date like modern AI sidebars: 今天 / 昨天 / 最近 7 天 / 最近 30 天 / 更早."""
+    ref = today or datetime.date.today()
+    buckets = [("今天", []), ("昨天", []), ("最近 7 天", []), ("最近 30 天", []), ("更早", [])]
+    by_name = dict(buckets)
+    for entry in entries or []:
+        label = "更早"
+        try:
+            day = datetime.date.fromisoformat(str(entry.get("date") or "")[:10])
+            delta = (ref - day).days
+            if delta <= 0:
+                label = "今天"
+            elif delta == 1:
+                label = "昨天"
+            elif delta <= 7:
+                label = "最近 7 天"
+            elif delta <= 30:
+                label = "最近 30 天"
+        except ValueError:
+            label = "更早"
+        by_name[label].append(entry)
+    return [(name, items) for name, items in buckets if items]
+
+
+def list_chats(limit=LIST_LIMIT, root=None, mode=None, include_legacy=False):
+    """[(label, chat_id)] of the saved chats, the most recently saved first."""
+    return [
+        (f"{e['time_short']}　{e['title']}（{e['count']} 則）", e["id"])
+        for e in list_entries(limit=limit, root=root, mode=mode, include_legacy=include_legacy)
+    ]

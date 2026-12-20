@@ -40,7 +40,7 @@ ROOT = os.path.join(REPO, "outputs", "agent")
 PYTHON = os.path.join(REPO, ".venv-dev", "Scripts", "python.exe")
 
 PROTECTED = frozenset(f"training/{name}.py" for name in (
-    "content_gate", "workflow_safety", "generate_character", "comfyui_client", "chat_settings", "chat_tune", "prompt_chat",
+    "content_gate", "workflow_safety", "generate_character", "comfyui_client", "chat_settings", "chat_tune", "prompt_chat", "chat_target", "model_ranking", "extra_models",
     "chat_images", "image_batch", "gpu_guard", "resource_policy", "qwen_agent", "agent_tools", "agent_code", "error_log",
     "model_picker", "desk_plan",
 ))  # fmt: skip

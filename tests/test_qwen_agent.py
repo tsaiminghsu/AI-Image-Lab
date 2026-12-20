@@ -79,7 +79,103 @@ def test_it_works_through_several_tools_without_being_asked_again():
 
 def test_a_plain_question_ends_at_once():
     events = drive(Asker(done("直接回答")))
-    assert stopped(events) == qa.STOP_DONE and events[-1]["steps"] == 0
+    assert stopped(events) == qa.STOP_DONE and events[-1]["tools"] == 0 and events[-1]["steps"] == 1
+    assert qa.report(events[-1], 0, 3, made=0) == ""  # a plain answer gets no counts line
+
+
+def test_the_final_step_count_is_the_one_the_bubble_showed():
+    """The bubble shows each "thinking" step; the line under the answer used to count only tool calls, so it said 2 步
+    after the bubble had shown 第 3 步 (the answer itself is a step). A retried reply keeps its number."""
+    events = drive(Asker(use("look", x=1), "not json", use("act", x=2), done("完成了")))
+    shown = max(e["step"] for e in events if e["type"] == "thinking")
+    assert events[-1]["steps"] == shown == 3 and events[-1]["tools"] == 2
+    assert qa.report(events[-1], 0, 3, made=0).startswith(f"{pc.AGENT_NOTE}3 步")
+
+
+def draw(asker, task, tools=None, **kwargs):
+    return list(qa.run(task, tools or Tools(), ask=asker, budget=qa.Budget(3), should_stop=lambda: False, **kwargs))
+
+
+def test_ending_without_a_picture_on_a_drawing_request_is_sent_back_once():
+    asker = Asker(done("好的，我來畫"), use("act", x=1), done("畫好了"))
+    events = draw(asker, "畫一個穿紅色洋裝的女生在海邊")
+    assert stopped(events) == qa.STOP_DONE and events[-1]["reply"] == "畫好了"
+    assert [e["tool"] for e in events if e["type"] == "result"] == ["act"]
+    assert "ended without making a picture" in asker.seen[1][-1]["content"]
+
+
+def test_a_second_empty_finish_is_accepted_so_the_loop_still_ends():
+    events = draw(Asker(done("我不畫")), "畫一個女生")
+    assert stopped(events) == qa.STOP_DONE and events[-1]["reply"] == "我不畫"
+
+
+def test_a_bare_go_ahead_after_earlier_turns_counts_as_a_request():
+    asker = Asker(done("好的，我會開始生成圖片"), use("act"), done())
+    history = [{"role": "user", "content": "想要海邊的圖"}, {"role": "assistant", "content": "要這樣嗎？"}]
+    assert len(draw(asker, "好", history=history)) > 3
+    assert "ended without making a picture" in asker.sent()
+
+
+def test_questions_and_non_drawing_tasks_end_at_once():
+    for task in (
+        "哪個模型適合畫人像？",
+        "怎麼生成比較快",
+        "把構圖調好",
+        "請看這張圖，說明它的畫面。",
+        "這張圖的畫質和畫風怎麼樣",
+        "把重畫強度調成 0.3",
+        "幫我生成這張圖的英文 prompt",
+        "不要畫，幫我說明這張圖",
+    ):
+        asker = Asker(done("直接回答"))
+        assert stopped(draw(asker, task)) == qa.STOP_DONE and len(asker.seen) == 1
+
+
+def test_non_drawing_reply_with_zuo_does_not_trigger_draw_nudge():
+    asker = Asker(done("我來做個分析：這張圖的光線偏暖。"))
+    events = draw(asker, "請看這張圖，說明它的畫面。")
+    assert stopped(events) == qa.STOP_DONE and len(asker.seen) == 1
+
+
+def test_multimodal_images_reach_the_task_message_and_respect_no_drawing_tools():
+    class QaTools(Tools):
+        def allows_drawing(self):
+            return False
+
+    asker = Asker(done("這張圖裡有一隻在窗邊曬太陽的橘貓。"))
+    events = list(
+        qa.run(
+            "請看這張圖，說明它的畫面。",
+            QaTools(),
+            ask=asker,
+            budget=qa.Budget(6),
+            should_stop=lambda: False,
+            images=["BASE64_CAT"],
+        )
+    )
+    assert stopped(events) == qa.STOP_DONE and events[-1]["tools"] == 0
+    assert len(asker.seen) == 1
+    task_msg = asker.seen[0][-1]
+    assert task_msg["role"] == "user" and task_msg["images"] == ["BASE64_CAT"]
+    assert "Pictures you may still make" not in task_msg["content"]
+
+
+def test_multimodal_images_stay_on_task_message_only_across_tool_steps():
+    asker = Asker(use("look", x=1), done("看完了"))
+    events = list(
+        qa.run(
+            "看一下這張圖的狀態",
+            Tools(),
+            ask=asker,
+            budget=qa.Budget(3),
+            should_stop=lambda: False,
+            images=["IMG1"],
+        )
+    )
+    assert stopped(events) == qa.STOP_DONE
+    second_call = asker.seen[1]
+    img_msgs = [m for m in second_call if "images" in m]
+    assert len(img_msgs) == 1 and img_msgs[0]["content"].startswith("Task:") and img_msgs[0]["images"] == ["IMG1"]
 
 
 def test_a_result_reaches_the_next_ask():
@@ -418,4 +514,14 @@ def test_the_report_shows_no_counts_when_nothing_was_done():
     stopped = qa.report({"steps": 0, "stop": qa.STOP_USER}, 0, 6)
     assert "沒有做完" in stopped and "生圖" not in stopped and stopped.startswith(pc.AGENT_NOTE)
     assert "0/6" not in qa.report({"steps": 0, "stop": qa.STOP_TOOL}, 0, 6)
-    assert "1 步、生圖 0/6 張" in qa.report({"steps": 1, "stop": qa.STOP_DONE}, 0, 6)
+    assert "1 步、額度用了 0/6" in qa.report({"steps": 1, "stop": qa.STOP_DONE}, 0, 6)
+
+
+def test_the_report_counts_pictures_apart_from_the_budget():
+    """A repaint of three parts is 3 of the budget for 1 picture, and a swapped face is a picture for free: the line under
+    the answer used to print the budget as "生圖 3/6 張" next to one picture."""
+    note = qa.report({"steps": 2, "stop": qa.STOP_DONE}, 3, 6, made=1)
+    assert "出圖 1 張" in note and "額度用了 3/6" in note and "生圖" not in note
+    # only a swapped face: nothing came out of the budget, but there is a picture to count
+    free = qa.report({"steps": 1, "stop": qa.STOP_DONE}, 0, 6, made=1)
+    assert "出圖 1 張" in free

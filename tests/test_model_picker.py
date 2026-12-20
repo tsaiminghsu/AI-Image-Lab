@@ -436,6 +436,15 @@ def test_the_summary_says_what_is_not_solved():
     assert "沒有完成" in mp.summary({"best": None, "tried": [], "route": None, "passed": False, "why": ""}, 2)
 
 
+def test_the_summary_counts_pictures_not_the_budget():
+    """One picture and its repaint of three hands: 2 pictures, 4 of the budget (it used to say 共 4 張)."""
+    row = {**bad(0.6), "route": mp.ROUTES["pony"], "draft": False}
+    text = mp.summary({"best": row, "tried": [row, row], "route": row["route"], "passed": False, "why": "預設"}, 4)
+    assert "共 2 張" in text and "額度用了 4" in text
+    plain = mp.summary({"best": row, "tried": [row], "route": row["route"], "passed": False, "why": "預設"}, 1)
+    assert "共 1 張" in plain and "額度" not in plain.split("。")[0]
+
+
 def test_a_place_is_checked_for_people_too():
     assert mp.NO_PEOPLE_ITEM in mp.items_of(brief(subject="scene"))
     assert mp.NO_PEOPLE_ITEM in mp.items_of(brief(subject="object"))

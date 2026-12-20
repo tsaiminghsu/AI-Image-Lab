@@ -501,12 +501,15 @@ def run(goal, brief, order, *, write, draw, judge, repair, budget, should_stop, 
 
 def summary(outcome, used):
     """The result in Chinese, the same words for the person and for Qwen's final answer: what it chose, and what is not solved."""
-    best = outcome["best"]
+    # The pictures are the rows of "tried" (a repainted picture is one row); used is the budget, which counts every repainted
+    # part, so it is shown apart only when it differs.
+    best, made = outcome["best"], len(outcome["tried"])
+    spent = "" if used == made else f"，額度用了 {used}（修手腳每個部位算一次）"
     if best is None:
-        return f"沒有完成任何一張（用了 {used} 張草稿）。"
+        return f"沒有完成任何一張（畫了 {made} 張草稿{spent}）。"
     label = best["route"].label
     drafts = sum(1 for row in outcome["tried"] if row["draft"])
-    head = f"用 {label}，共 {used} 張（草稿 {drafts} 張）。選擇理由：{outcome['why']}。"
+    head = f"用 {label}，共 {made} 張（草稿 {drafts} 張{spent}）。選擇理由：{outcome['why']}。"
     if outcome["passed"]:
         return f"{head}\n✅ 達標：檢查的項目都通過，分數 {best['score']:.2f}。"
     return f"{head}\n⚠️ 額度內沒有達標，最好的一張 {best['score']:.2f}，還差：{'；'.join(best['zh'])}。"
