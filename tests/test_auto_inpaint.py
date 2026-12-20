@@ -110,6 +110,27 @@ def test_a_model_without_vision_is_refused_before_any_picture_is_sent():
 
 def test_the_system_prompt_forbids_the_face_and_requires_adult_safe_wording():
     assert "never the face" in ai.SYSTEM and "nudity" in ai.SYSTEM
+    assert "holding" in ai.SYSTEM and '{"regions": []}' in ai.SYSTEM
+
+
+def test_parse_accepts_optional_defect_field_and_preserves_shape():
+    found = ai.parse_regions(
+        reply(
+            {
+                "part": "hand",
+                "defect": "twisted floating claw hand",
+                "box": [240, 400, 440, 540],
+                "fix": "right hand with five natural fingers holding the white ceramic coffee cup",
+            }
+        )
+    )
+    assert found == [
+        {
+            "part": "hand",
+            "box": (0.24, 0.4, 0.44, 0.54),
+            "fix": "right hand with five natural fingers holding the white ceramic coffee cup",
+        }
+    ]
 
 
 def run(tmp_path, regions, variants=2, fail=(), stop=lambda: False, monkeypatch=None):

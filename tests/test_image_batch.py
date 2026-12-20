@@ -403,7 +403,7 @@ def test_every_qwen_call_asks_ollama_for_the_same_context_length():
 
     training = os.path.join(os.path.dirname(__file__), "..", "training")
     # the benches measure other sizes on purpose; gpu_topology is where the one value is set
-    benches = {"qwen_speed.py", "qwen_context.py", "public_bench.py", "gpu_topology.py"}
+    benches = {"qwen_speed.py", "qwen_context.py", "qwen_context_extreme.py", "public_bench.py", "gpu_topology.py"}
     callers = {"prompt_chat", "prompt_rewrite", "persona_rewrite", "prompt_tune", "h3_idea", "desk_plan",
                "auto_inpaint", "image_batch", "model_picker", "qwen_agent", "qwen_bench"}  # fmt: skip
     seen = set()

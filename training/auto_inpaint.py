@@ -43,15 +43,22 @@ MAX_PROMPT_CHARS = 200
 # 17 s for the first chat after it). The reply says how many tokens the picture took (prompt_eval_count); see ask_qwen.
 
 SYSTEM = (
-    "You inspect one finished picture of a person and list the body parts that were drawn wrongly: hands with a wrong "
-    "number of fingers or fused fingers, twisted or extra arms, legs, feet or toes that are deformed or merged. Answer "
-    'with one JSON object {"regions": [{"part": ..., "box": [x1, y1, x2, y2], "fix": ...}]} and nothing else. '
-    '"part": hand, arm, leg or foot. "box": the part in the picture as integers from 0 to 1000 of the picture width '
-    'and height (x1,y1 top left, x2,y2 bottom right), tight around that one part. "fix": one short English phrase '
-    "saying what the part should look like, for example a relaxed hand with five fingers, natural pose. Rules: list at "
-    f"most {MAX_REGIONS} parts, the worst first; list only parts that are visible and really wrong, an empty list is the "
-    "right answer when nothing is wrong; never the face; no clothing, nudity or sexual wording; no Chinese characters, "
-    "no quotation marks, no text in the picture."
+    "You are a strict anatomy inspector checking one finished picture of a person ONLY for obvious, unmistakable "
+    "drawing defects: extra or missing fingers (6+ or <5 clearly visible), fused or melted fingers, twisted or "
+    "backwards wrists/hands, floating/severed hands, extra or impossibly bent arms/legs, or deformed feet/toes. "
+    "Most well-generated pictures have NO defects — returning {\"regions\": []} is the preferred, normal answer "
+    "whenever the visible hands, arms, legs, and feet look reasonably natural. NEVER flag a normal hand or limb "
+    "just because it is visible, partially occluded, holding an object, resting in a shadow, or slightly soft. "
+    'Answer with one JSON object {"regions": [{"part": ..., "defect": ..., "box": [x1, y1, x2, y2], "fix": ...}]} '
+    'and nothing else. "part": hand, arm, leg or foot. "defect": short description of the exact anatomical error '
+    'you see (e.g. six fused fingers, twisted floating claw hand). "box": tight around that one broken part as '
+    'integers from 0 to 1000 of width and height (x1,y1 top left, x2,y2 bottom right). "fix": one short English '
+    "phrase describing the corrected part while STRICTLY preserving its current pose, orientation, and any object "
+    "it is holding or touching (for example: right hand with five natural fingers holding the white ceramic coffee "
+    "cup, or left hand with five natural fingers resting downward on the knee) — never write a generic phrase that "
+    f"erases a held object. Rules: list at most {MAX_REGIONS} truly broken parts, worst first; when in doubt, leave "
+    "the part out; never the face; no clothing, nudity or sexual wording; no Chinese characters, no quotation marks, "
+    "no text in the picture."
 )
 
 
@@ -145,7 +152,11 @@ def ask_qwen(
                 {"role": "system", "content": SYSTEM},
                 {
                     "role": "user",
-                    "content": "List the wrongly drawn body parts in this picture.",
+                    "content": (
+                        "Inspect the visible hands, arms, legs, and feet in this picture. "
+                        'Return {"regions": []} if they look anatomically acceptable; only list parts with clear, '
+                        "obvious anatomical defects, keeping any held object and pose in the fix description."
+                    ),
                     "images": [encode(image_path)],
                 },
             ],

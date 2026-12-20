@@ -48,6 +48,17 @@ REALISTIC_NEGATIVE = (
     "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, "
     "smooth skin, perfect skin, symmetrical face, digital art, render, unreal engine"
 )
+# Fresh 18-25 adult portrait style preset: drops the pore/grain aging push and the
+# negative "smooth skin, perfect skin" penalty, and explicitly steers away from 35+
+# wrinkles/nasolabial folds while keeping AGE_SAFETY_NEGATIVE 100% untouched.
+FRESH_ADULT_STYLE = (
+    "shot on DSLR, fresh natural skin, soft even daylight, bright clear eyes, "
+    "early twenties adult portrait, candid photograph"
+)
+FRESH_ADULT_NEGATIVE = (
+    "3d render, cgi, illustration, airbrushed, plastic skin, doll-like, digital art, render, unreal engine, "
+    "wrinkles, aged, old, middle-aged, deep smile lines, nasolabial folds, crow's feet, tired eyes, gaunt face"
+)
 # Video (AnimateDiff) variant: the same list minus "symmetrical face". Negating symmetry pushes
 # the model toward lopsided eyes and jaw. On stills the HQ path's face detailer re-draws the face
 # at full resolution and hides it, but an SD1.5 video face is ~180px across, and the push showed
@@ -1276,7 +1287,7 @@ def _face_boxes(image_path):
 def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, out_dir, seed, filename,
                 denoise=0.75, grow=12, checkpoint=None, style_positive=None, style_negative=None,
                 lora_strength=None, steps=None, cfg=None, feather=8, soften=1, adaptive=True, report=None, reshape=False,
-                fooocus=False):
+                fooocus=False, mosaic=False):
     """Redraw only the painted (white) part of mask_path on image_path (SDXL / Pony); the rest of the picture
     is kept pixel for pixel. Needs no face. prompt should describe what the painted area should become.
 
@@ -1289,10 +1300,21 @@ def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, ou
 
     fooocus=True samples with the Fooocus inpaint patch so the repainted area follows the surrounding light, skin
     tone and texture (comfyui_client.build_inpaint_workflow); it needs ComfyUI-Inpaint-Nodes and two files in
-    ComfyUI/models/inpaint, and refuses with the list of what is missing."""
+    ComfyUI/models/inpaint, and refuses with the list of what is missing.
+
+    mosaic=True repairs pixelated/mosaic regions regardless of rough brushwork: snaps the mask to any touching
+    mosaic grid + clean margin, smoothly pre-fills the masked pixels before VAE encoding so zero mosaic blocks
+    leak into the latent, crops small regions to SDXL resolution, prefers Fooocus (or reshape fallback) at high
+    denoise, and blends without sampling destroyed mosaic pixels inside the mask."""
     checkpoint = checkpoint or DEFAULT_CUSTOM_CHECKPOINT
     if checkpoint not in client.CHECKPOINTS or checkpoint in client.SD15_CHECKPOINTS:
         raise UsageError(f"inpainting only supports SDXL / Pony checkpoints (got {checkpoint!r})")
+    if mosaic:
+        if not fooocus and not client.fooocus_inpaint_missing():
+            fooocus = True
+        elif not fooocus:
+            reshape = True
+        denoise = max(float(denoise), 0.95)
     if fooocus:
         missing = client.fooocus_inpaint_missing()
         if missing:
@@ -1302,38 +1324,117 @@ def gen_inpaint(prompt, extra_negative, tier, trigger, image_path, mask_path, ou
             raise UsageError(f"{label} not found: {path}")
     os.makedirs(out_dir, exist_ok=True)
     stem = filename or f"inpaint_seed{seed}"
+    if mosaic:
+        import inpaint_mosaic
+
+        if not (prompt or "").strip():
+            prompt = inpaint_mosaic.MOSAIC_DEFAULT_PROMPT
+        extra_negative = (f"{extra_negative}, {inpaint_mosaic.MOSAIC_EXTRA_NEGATIVE}"
+                          if (extra_negative or "").strip() else inpaint_mosaic.MOSAIC_EXTRA_NEGATIVE)
     full_prompt, negative_prompt = _build_prompt_and_negative(
         prompt, extra_negative, tier, trigger, style_positive, style_negative, checkpoint)
     kwargs = dict(sampling_kwargs(steps, cfg))
     if lora_strength is not None:
         kwargs["lora_strength"] = lora_strength
-    raw_path = client.submit_inpaint(
-        full_prompt, negative_prompt, seed, client.upload_reference_image(image_path),
-        client.upload_reference_image(mask_path), denoise, grow, stem,
-        checkpoint=client.CHECKPOINTS[checkpoint], feather=0 if adaptive else feather,
-        soften=0 if adaptive else soften, reshape=reshape, fooocus=fooocus, **kwargs)
-    img_path = os.path.join(out_dir, f"{stem}.png")
-    if adaptive:
-        from PIL import Image
 
-        import inpaint_blend
+    temp_files = []
+    crop_meta = None
+    mosaic_notes = []
+    effective_grow = int(grow)
+    upload_image_path = image_path
+    upload_mask_path = mask_path
+    snapped_mask_path = mask_path
+    try:
+        if mosaic:
+            from PIL import Image
 
-        with Image.open(image_path) as original, Image.open(raw_path) as result, Image.open(mask_path) as mask:
-            blended, info = inpaint_blend.adapt(original, result, mask, grow=grow, faces=_face_boxes(image_path))
-            blended.save(img_path)
-        ai_label.stamp_file(img_path)  # the PIL re-save dropped the label the download added
-        os.remove(raw_path)
-        tone = ("、梯度融合（顏色從邊緣自然過渡）" if info.get("tone") == "seamless"
-                else f"、膚色校正 {info['tone']}" if info.get("tone") else "")
-        if info.get("skin") is not None:
-            tone += "、膚色對齊原圖"
-        text = (f"自適應：重畫部分柔化 {info['sigma']:g}、接縫 {info['feather']} px{tone}"
-                f"（重畫處細節 {info['patch_detail']}，周圍 {info['ring_detail']}）")
-        print(text, flush=True)
-        if report:
-            report(text)
-    else:
-        shutil.move(raw_path, img_path)
+            import inpaint_blend
+            import inpaint_mosaic
+
+            with Image.open(image_path) as orig_img, Image.open(mask_path) as raw_mask:
+                orig_rgb = orig_img.convert("RGB")
+                snapped_mask, snap_info = inpaint_mosaic.detect_and_snap_mask(orig_rgb, raw_mask)
+                if snap_info["detected"]:
+                    mosaic_notes.append(
+                        f"偵測到 {snap_info['block_size']}×{snap_info['block_size']} px 馬賽克並自動對齊遮罩"
+                    )
+                else:
+                    mosaic_notes.append("以塗抹遮罩為準（未偵測到規則方塊，保留安全邊界）")
+                effective_grow = max(int(grow), 16, inpaint_blend.feather_for(snapped_mask) + 6)
+                prefilled = inpaint_mosaic.prefill_masked(orig_rgb, snapped_mask)
+                crop_img, crop_mask, crop_meta = inpaint_mosaic.crop_for_inpaint(prefilled, snapped_mask)
+
+                snapped_mask_path = os.path.join(out_dir, f".{stem}_mosaic_mask.png")
+                snapped_mask.convert("RGB").save(snapped_mask_path)
+                temp_files.append(snapped_mask_path)
+
+                if crop_meta is not None:
+                    upload_image_path = os.path.join(out_dir, f".{stem}_mosaic_crop_src.png")
+                    upload_mask_path = os.path.join(out_dir, f".{stem}_mosaic_crop_mask.png")
+                    crop_img.save(upload_image_path)
+                    crop_mask.convert("RGB").save(upload_mask_path)
+                    temp_files.extend([upload_image_path, upload_mask_path])
+                    submit_grow = max(4, int(round(effective_grow * crop_meta["scale"])))
+                    w_s, h_s = crop_meta["scaled_size"]
+                    mosaic_notes.append(f"局部裁切重繪 {w_s}×{h_s}")
+                else:
+                    upload_image_path = os.path.join(out_dir, f".{stem}_mosaic_src.png")
+                    prefilled.save(upload_image_path)
+                    temp_files.append(upload_image_path)
+                    upload_mask_path = snapped_mask_path
+                    submit_grow = effective_grow
+        else:
+            submit_grow = effective_grow
+
+        raw_path = client.submit_inpaint(
+            full_prompt, negative_prompt, seed, client.upload_reference_image(upload_image_path),
+            client.upload_reference_image(upload_mask_path), denoise, submit_grow, stem,
+            checkpoint=client.CHECKPOINTS[checkpoint], feather=0 if adaptive else feather,
+            soften=0 if adaptive else soften, reshape=reshape, fooocus=fooocus, **kwargs)
+        img_path = os.path.join(out_dir, f"{stem}.png")
+        if crop_meta is not None:
+            from PIL import Image
+
+            import inpaint_mosaic
+
+            with Image.open(image_path) as orig_img, Image.open(raw_path) as crop_res:
+                stitched = inpaint_mosaic.paste_crop(orig_img, crop_res, crop_meta)
+                stitched.save(raw_path)
+        if adaptive:
+            from PIL import Image
+
+            import inpaint_blend
+
+            with Image.open(image_path) as original, Image.open(raw_path) as result, Image.open(snapped_mask_path) as mask:
+                blended, info = inpaint_blend.adapt(
+                    original, result, mask, grow=effective_grow, faces=_face_boxes(image_path),
+                    ignore_original_inside=bool(mosaic))
+                blended.save(img_path)
+            ai_label.stamp_file(img_path)  # the PIL re-save dropped the label the download added
+            os.remove(raw_path)
+            tone = ("、梯度融合（顏色從邊緣自然過渡）" if info.get("tone") == "seamless"
+                    else f"、膚色校正 {info['tone']}" if info.get("tone") else "")
+            if info.get("skin") is not None:
+                tone += "、膚色對齊原圖"
+            prefix = f"馬賽克修復（{'｜'.join(mosaic_notes)}）｜" if mosaic_notes else ""
+            text = (f"{prefix}自適應：重畫部分柔化 {info['sigma']:g}、接縫 {info['feather']} px{tone}"
+                    f"（重畫處細節 {info['patch_detail']}，周圍 {info['ring_detail']}）")
+            print(text, flush=True)
+            if report:
+                report(text)
+        else:
+            shutil.move(raw_path, img_path)
+            if crop_meta is not None:
+                ai_label.stamp_file(img_path)
+            if mosaic_notes and report:
+                report(f"馬賽克修復：{'｜'.join(mosaic_notes)}")
+    finally:
+        for tmp in temp_files:
+            if os.path.isfile(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
     print(f"saved {img_path}", flush=True)
     return img_path
 
