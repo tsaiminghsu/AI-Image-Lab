@@ -148,3 +148,52 @@ def test_the_saved_record_carries_the_size_that_was_used(tmp_path, monkeypatch):
     run_generate(tmp_path, monkeypatch, png(tmp_path / "sq.png", 1000, 1000))
     record = json.loads((tmp_path / "out" / "h3_local_t.json").read_text(encoding="utf-8"))
     assert (record["width"], record["height"]) == (768, 768)
+
+
+def test_still_sizes_include_h3_minimum_runnable_resolutions():
+    lo, hi = hl.SIZE_RANGE
+    for key in ("704x1248", "576x1024", "480x864", "384x672", "256x256", "256x448", "448x256"):
+        w, h = hl.STILL_SIZES[key][1]
+        assert lo <= w <= hi and lo <= h <= hi
+        assert w % hl.SIZE_STEP == 0 and h % hl.SIZE_STEP == 0
+        assert hl.h3.resolve_resolution(f"{w}x{h}", w, h, {"short_side": 256, "max_megapixels": 1.2}) == (w, h)
+    assert hl.STILL_SIZES["256x256"][1] == (lo, lo)
+
+
+@pytest.mark.parametrize("size", [(384, 672), (256, 256), (256, 448), (448, 256)])
+def test_generate_still_accepts_h3_minimum_sizes(tmp_path, size):
+    raw = tmp_path / "raw.png"
+    raw.write_bytes(b"\x89PNG fake")
+    calls = []
+
+    meta = hl.generate_still(
+        "A young adult woman smiling in a kitchen",
+        "z_image",
+        seed=7,
+        width=size[0],
+        height=size[1],
+        out_dir=str(tmp_path / "stills"),
+        guard=QuietGuard(),
+        submit=lambda **kw: calls.append(kw) or str(raw),
+        server_up=lambda: True,
+    )
+    assert (calls[0]["width"], calls[0]["height"]) == size
+    assert (meta["width"], meta["height"]) == size
+
+
+@pytest.mark.parametrize(
+    ("width", "height"),
+    [(224, 224), (256, 2080), (256, 272), (256, None), (None, 256)],
+)
+def test_generate_still_rejects_invalid_sizes(tmp_path, width, height):
+    with pytest.raises(hl.gc.UsageError):
+        hl.generate_still(
+            "A young adult woman smiling in a kitchen",
+            "z_image",
+            width=width,
+            height=height,
+            out_dir=str(tmp_path / "stills"),
+            guard=QuietGuard(),
+            submit=lambda **kw: pytest.fail("ran"),
+            server_up=lambda: True,
+        )

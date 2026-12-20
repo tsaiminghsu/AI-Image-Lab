@@ -467,6 +467,7 @@ def make_images(body: ImagesBody):
         raise HTTPException(status_code=422, detail=f"比例要是 {', '.join(ASPECTS)}")
     if body.backend not in BACKENDS:
         raise HTTPException(status_code=422, detail=f"引擎要是 {', '.join(BACKENDS)}")
+    screen(body.prompt)
     text = english_prompt(body.prompt)
     screen(text)
     prompt, negative = assemble_image_prompt(text, body.solo, body.allow_text)
@@ -505,6 +506,7 @@ def make_videos(body: VideosBody):
     for c in body.clips:
         if c.duration not in DURATIONS:
             raise HTTPException(status_code=422, detail=f"秒數要是 {', '.join(map(str, DURATIONS))}")
+        screen(c.description, c.soundscape)
         description = english_prompt(c.description)
         soundscape = english_prompt(c.soundscape) if c.soundscape.strip() else ""
         screen(description, soundscape)

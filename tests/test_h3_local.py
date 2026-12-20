@@ -186,6 +186,37 @@ def test_a_still_keeps_the_safety_negatives_the_cfg_floor_and_cools_first(tmp_pa
     assert (meta["license"] is not None) == (model == "qwen_image_2_1")
 
 
+def test_a_pony_zimage_still_runs_the_two_stage_pipeline_with_safe_defaults(tmp_path):
+    calls, log = [], []
+
+    def fake_pz(*args, **kw):
+        calls.append((args, kw))
+        base = tmp_path / "stills" / f"{args[7]}_pony.png"
+        final = tmp_path / "stills" / f"{args[7]}.png"
+        base.write_bytes(b"pony")
+        final.write_bytes(b"zimg")
+        return str(base), str(final)
+
+    meta = hl.generate_still(
+        "A young adult woman smiling in a park",
+        "pony_zimage",
+        seed=5,
+        width=384,
+        height=672,
+        out_dir=str(tmp_path / "stills"),
+        guard=FakeGuard(log),
+        pony_zimage=fake_pz,
+        server_up=lambda: True,
+    )
+    assert log == ["unload", "cool"] and len(calls) == 1
+    args, kw = calls[0]
+    assert args[2] == "safe" and args[6] == 5 and args[7] == "still_pony_zimage_5"
+    assert (kw["width"], kw["height"]) == (384, 672) and kw["solo"] is True and kw["allow_text"] is False
+    assert kw["zimage_cfg"] >= 1.5 and kw["pony_checkpoint"] == hl.gc.PONY_ZIMAGE_DEFAULT_PONY
+    assert meta["model"] == "pony_zimage" and meta["base_output"].endswith("_pony.png")
+    assert (tmp_path / "stills" / "still_pony_zimage_5.json").is_file()
+
+
 def test_a_blocked_or_empty_still_prompt_never_reaches_the_gpu(tmp_path):
     for prompt in ("a schoolgirl in a kitchen", "   "):
         log = []

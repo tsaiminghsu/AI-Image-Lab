@@ -24,6 +24,7 @@ import requests
 import content_gate
 import generate_character as gc
 import gpu_topology
+import qwen4_bridge
 
 # the Qwen3.5 9B that is pulled on this machine (HauhauCS GGUF, Q4_K_M = 6.1 GB, ~65 tok/s measured 2026-10-17). Q6_K and Q8_0
 # are pulled too: gpu_topology.LLM_BUILDS says which card holds which, and current_model() is the one a call should use. A
@@ -70,7 +71,9 @@ class IdeaError(gc.UsageError):
 
 
 def current_model():
-    """The Qwen build to use right now."""
+    """The Qwen build to use right now (QWEN_BACKEND=qwen4: the Qwen4 bridge's model)."""
+    if qwen4_bridge.enabled():
+        return qwen4_bridge.MODEL_NAME
     return f"{QWEN_REPO}:{gpu_topology.llm_build()}"
 
 
@@ -95,6 +98,8 @@ def find_ollama(get=requests.get, url=None):
     counts: a shared server could load the model onto the picture card."""
     if url:
         urls = [url]
+    elif qwen4_bridge.enabled():
+        urls = [qwen4_bridge.ensure_running()]
     elif os.environ.get("OLLAMA_URL"):
         urls = [os.environ["OLLAMA_URL"]]
     elif pinned_wanted(get):
@@ -159,6 +164,11 @@ def start_own_ollama(model, *, popen=subprocess.Popen, get=requests.get, folders
     """Start a private `ollama serve` with the folder that holds the model. It loads no model by itself. With a second
     card for Qwen it is pinned to that card on its own port and kept running (see _Persistent); otherwise it is on OWN_PORT
     and the caller stops it. Raises IdeaError when the model is in no known folder or the server does not come up."""
+    if model == qwen4_bridge.MODEL_NAME:
+        raise IdeaError(
+            f"連不上 Qwen4 後端（{qwen4_bridge.api_url()}）或尚未載入 Qwen4。"
+            "請先啟動 Magnitude 並確認 Qwen4 35B-A3B 已載入（或在網頁內的 Qwen 助手選單切回 Qwen3.5 9B）。"
+        )
     pinned = pinned_wanted(get)
     port = gpu_topology.llm_port() if pinned else OWN_PORT
     if pinned:

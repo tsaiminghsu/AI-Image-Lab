@@ -238,3 +238,13 @@ def test_the_frame_check_reports_warnings_in_the_quote(web, env, monkeypatch):
     monkeypatch.setattr(st, "preflight_frames", lambda paths: warn)
     r = web.post("/api/videos", json={"clips": [{"image_id": image_id, "description": "she smiles"}]}).json()
     assert r["needs_confirmation"] and r["preflight"][0]["warnings"] == ["偏糊"]
+
+
+def test_raw_chinese_blocked_terms_are_rejected_before_translation(web, env, monkeypatch):
+    """Translating first turned '小學生' into 'primary school student' and bypassed the CJK term list."""
+    monkeypatch.setattr(st.translate_prompt, "translate_to_english", lambda text: "a student reading in a room")
+    r = web.post("/api/images", json={"prompt": "一個小學生在教室裡看書", "backend": "colab", "confirm": False})
+    assert r.status_code == 422
+    image_id = make_wall_image(web, env)
+    rv = web.post("/api/videos", json={"clips": [{"image_id": image_id, "description": "一個高中生笑著走過"}], "confirm": False})
+    assert rv.status_code == 422

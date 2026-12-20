@@ -664,6 +664,7 @@ def generate(
 
 STILL_MODELS = {
     "z_image": {"label": "Z-Image Turbo（可商用，約 30 秒）", "license": None},
+    "pony_zimage": {"label": "Pony + Z-Image（兩段式：構圖＋寫實質感，約 1–2 分鐘）", "license": None},
     "qwen_image_2_1": {"label": "Qwen-Image 2.1（非商用，只做內部測試，約 2 分鐘）", "license": None},
 }
 # How many people are in the picture. 1 keeps the project's solo terms (the promos are "the character alone"); 2 and 3
@@ -674,6 +675,16 @@ PEOPLE_CHOICES = {
     2: ("2 人", "Exactly two adult people in the frame, both in their twenties. "),
     3: ("3～4 人", "A small group of three or four adult friends in their twenties, all clearly visible. "),
 }
+STILL_SIZES = {
+    "384x672": ("384×672（直式 9:16，預設｜輕量全身推薦）", (384, 672)),
+    "480x864": ("480×864（直式 9:16，標準全身）", (480, 864)),
+    "576x1024": ("576×1024（直式 9:16，中高畫質）", (576, 1024)),
+    "704x1248": ("704×1248（直式 9:16，Wan 2.2 預設推薦）", (704, 1248)),
+    "720x1280": ("720×1280（直式 9:16，高畫質）", (720, 1280)),
+    "256x256": ("256×256（H3 最低解析度 1:1）", (256, 256)),
+    "256x448": ("256×448（H3 最低解析度直式 9:16）", (256, 448)),
+    "448x256": ("448×256（H3 最低解析度橫式 16:9）", (448, 256)),
+}
 
 
 def generate_still(
@@ -681,9 +692,12 @@ def generate_still(
     model="z_image",
     *,
     seed=None,
+    width=None,
+    height=None,
     out_dir=None,
     guard=None,
     submit=None,
+    pony_zimage=None,
     server_up=None,
     start=None,
     translate=None,
@@ -691,9 +705,9 @@ def generate_still(
     negative="",
     log=print,
 ):
-    """One 720x1280 picture for the first frame, from text, on the local card. Same assembly as every other still of
-    this project (age-safety negatives and the cfg floor come from _build_prompt_and_negative / the client), and the
-    text goes through h3_colab.screen_prompt first, because this picture is meant to become an H3 first frame.
+    """One picture for the first frame (default 720x1280), from text, on the local card. Same assembly as every other
+    still of this project (age-safety negatives and the cfg floor come from _build_prompt_and_negative / the client),
+    and the text goes through h3_colab.screen_prompt first, because this picture is meant to become an H3 first frame.
     A Qwen picture is written with its non-commercial licence in the record."""
     out_dir = out_dir or od.stills_dir()
     import asset_library as al
@@ -704,6 +718,15 @@ def generate_still(
     people = PEOPLE_ALIASES.get(people, people)
     if people not in PEOPLE_CHOICES:
         raise gc.UsageError(f"人數要是 {', '.join(str(k) for k in PEOPLE_CHOICES)}（3 = 三到四人）")
+    if (width is None) != (height is None):
+        raise gc.UsageError("請同時指定寬與高")
+    if width is not None:
+        width, height = int(width), int(height)
+        lo, hi = SIZE_RANGE
+        if not (lo <= width <= hi and lo <= height <= hi):
+            raise gc.UsageError(f"解析度每邊要在 {lo}–{hi} 之間（收到 {width}×{height}）")
+        if width % SIZE_STEP or height % SIZE_STEP:
+            raise gc.UsageError(f"解析度要是 {SIZE_STEP} 的倍數（收到 {width}×{height}）")
     prompt = (prompt or "").strip()
     if not prompt:
         raise gc.UsageError("請輸入圖片的描述（英文最準；人物要是成年人）")
@@ -731,30 +754,42 @@ def generate_still(
         log(f"負面詞（英文）：{negative}")
     extra_negative = negative
     qwen = model == "qwen_image_2_1"
+    is_pony_zimage = model == "pony_zimage"
     server_up = server_up or client.is_server_running
     start = start or client.start_server
-    submit = submit or (
-        client.submit_txt2img_generation_qwen_image21 if qwen else client.submit_txt2img_generation_zimage
-    )
     bible = cs.load_bible(os.path.join(REPO_ROOT, "projects", "activity_promo"))
-    model_key = cs.IMAGE_MODELS[model]["key"]
-    full, negative = gc._build_prompt_and_negative(
-        PEOPLE_CHOICES[people][1] + prompt,
-        f"{al.PERSON_NEGATIVE}, {negative}" if negative else al.PERSON_NEGATIVE,
-        "safe",
-        None,
-        bible["style_positive"],
-        cs.style_negative(bible),
-        model_key,
-        solo=people == 1,
-        allow_text=False,
-    )
-    steps, cfg = (
-        (client.QWEN_IMAGE21_STEPS, client.QWEN_IMAGE21_CFG)
-        if qwen
-        else (bible["sampler"]["steps"], bible["sampler"]["cfg"])
-    )
-    cfg = max(cfg, client.SAFETY_MIN_CFG)
+    if width is None:
+        width, height = bible["canvas"]["width"], bible["canvas"]["height"]
+    log(f"解析度：{width}×{height}")
+    person_extra_negative = f"{al.PERSON_NEGATIVE}, {extra_negative}" if extra_negative else al.PERSON_NEGATIVE
+    if is_pony_zimage:
+        pony_zimage = pony_zimage or gc.gen_pony_zimage
+        model_key = gc.PONY_ZIMAGE_DEFAULT_PONY
+        full = PEOPLE_CHOICES[people][1] + prompt
+        negative = person_extra_negative
+        steps, cfg = bible["sampler"]["steps"], max(bible["sampler"]["cfg"], client.SAFETY_MIN_CFG)
+    else:
+        submit = submit or (
+            client.submit_txt2img_generation_qwen_image21 if qwen else client.submit_txt2img_generation_zimage
+        )
+        model_key = cs.IMAGE_MODELS[model]["key"]
+        full, negative = gc._build_prompt_and_negative(
+            PEOPLE_CHOICES[people][1] + prompt,
+            person_extra_negative,
+            "safe",
+            None,
+            bible["style_positive"],
+            cs.style_negative(bible),
+            model_key,
+            solo=people == 1,
+            allow_text=False,
+        )
+        steps, cfg = (
+            (client.QWEN_IMAGE21_STEPS, client.QWEN_IMAGE21_CFG)
+            if qwen
+            else (bible["sampler"]["steps"], bible["sampler"]["cfg"])
+        )
+        cfg = max(cfg, client.SAFETY_MIN_CFG)
     seed = int(seed) if seed is not None else int(time.time()) % 1_000_000
     if guard is None:
         import gpu_guard as guard
@@ -769,29 +804,62 @@ def generate_still(
         started = start()
     try:
         tag = f"{model}_{seed}"
-        log(f"生成中（seed {seed}，{steps} 步，cfg {cfg}）。Z-Image 約 30 秒、Qwen 約 2 分鐘；第一次要載入模型會更久")
         t0 = time.time()
         rec = rm.Recorder(f"still {tag}")
-        with _Heartbeat(log, "生成中", recorder=rec):
-            raw = submit(
-                prompt=full,
-                negative_prompt=negative,
-                seed=seed,
-                filename_prefix=f"h3still_{tag}",
-                model=model_key,
-                width=bible["canvas"]["width"],
-                height=bible["canvas"]["height"],
-                steps=steps,
-                cfg=cfg,
-            )
         os.makedirs(out_dir, exist_ok=True)
         dest = os.path.join(out_dir, f"still_{tag}.png")
-        shutil.move(raw, dest)
+        base_output = None
+        if is_pony_zimage:
+            log(f"生成中（Pony + Z-Image 兩段式，seed {seed}，{width}×{height}）。約 1–2 分鐘；第一次載入模型會更久")
+            with _Heartbeat(log, "生成中", recorder=rec):
+                base_output, final_path = pony_zimage(
+                    full,
+                    person_extra_negative,
+                    "safe",
+                    None,
+                    None,
+                    out_dir,
+                    seed,
+                    f"still_{tag}",
+                    0.0,
+                    pony_checkpoint=model_key,
+                    refine_prompt=full,
+                    style_positive=bible["style_positive"],
+                    style_negative=cs.style_negative(bible),
+                    width=width,
+                    height=height,
+                    hq=False,
+                    use_facedetailer=False,
+                    solo=people == 1,
+                    allow_text=False,
+                    zimage_steps=steps,
+                    zimage_cfg=cfg,
+                    log=log,
+                )
+            dest = final_path or base_output
+        else:
+            log(f"生成中（seed {seed}，{steps} 步，cfg {cfg}）。Z-Image 約 30 秒、Qwen 約 2 分鐘；第一次要載入模型會更久")
+            with _Heartbeat(log, "生成中", recorder=rec):
+                raw = submit(
+                    prompt=full,
+                    negative_prompt=negative,
+                    seed=seed,
+                    filename_prefix=f"h3still_{tag}",
+                    model=model_key,
+                    width=width,
+                    height=height,
+                    steps=steps,
+                    cfg=cfg,
+                )
+            shutil.move(raw, dest)
         log(f"完成：{round(time.time() - t0)} 秒 → {dest}")
         meta = {
             "output": dest,
+            "base_output": base_output,
             "model": model,
             "people": people,
+            "width": width,
+            "height": height,
             "negative_extra": extra_negative or None,
             "seed": seed,
             "prompt": full,

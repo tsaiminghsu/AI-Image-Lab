@@ -11,10 +11,12 @@ end above y=SUBTITLE_BOTTOM because the bottom ~450 px of a vertical feed (Reels
 is covered by captions and buttons.
 """
 
+import json
 import math
 import os
 import re
 import shutil
+import subprocess
 import textwrap
 import unicodedata
 
@@ -65,21 +67,177 @@ QUIET = ["-y", "-hide_banner", "-loglevel", "error"]
 _WINDOWS_FONTS = (r"C:\Windows\Fonts\msjhbd.ttc", r"C:\Windows\Fonts\msjh.ttc")
 
 
+_VERSION_CACHE = {}
+_CAPS_CACHE = {}
+
+
 def find_ffmpeg(env=None):
-    """DRAMA_FFMPEG, then the ffmpeg.exe that talking_head already relies on next to SadTalker,
-    then PATH. None when there is none - the caller turns that into a UsageError."""
+    """DRAMA_FFMPEG, then system PATH (e.g. modern FFmpeg 9 with xfade/ffprobe/nvenc),
+    then the older ffmpeg.exe bundled next to SadTalker. None when there is none - the
+    caller turns that into a UsageError."""
     env = os.environ if env is None else env
-    candidates = [env.get("DRAMA_FFMPEG")]
+    explicit = env.get("DRAMA_FFMPEG")
+    if explicit and os.path.isfile(explicit):
+        return explicit
+    system = shutil.which("ffmpeg")
+    if system:
+        return system
     try:
         import talking_head
 
-        candidates.append(talking_head.SADTALKER_FFMPEG)
+        bundled = talking_head.SADTALKER_FFMPEG
+        if bundled and os.path.isfile(bundled):
+            return bundled
     except Exception:
         pass
-    for path in candidates:
-        if path and os.path.isfile(path):
-            return path
-    return shutil.which("ffmpeg")
+    return None
+
+
+def find_ffprobe(env=None, ffmpeg=None):
+    """DRAMA_FFPROBE, then ffprobe next to `ffmpeg`, then system PATH."""
+    env = os.environ if env is None else env
+    explicit = env.get("DRAMA_FFPROBE")
+    if explicit and os.path.isfile(explicit):
+        return explicit
+    ff = ffmpeg or find_ffmpeg(env)
+    if ff:
+        name = "ffprobe.exe" if ff.lower().endswith(".exe") else "ffprobe"
+        sibling = os.path.join(os.path.dirname(os.path.abspath(ff)), name)
+        if os.path.isfile(sibling):
+            return sibling
+    return shutil.which("ffprobe")
+
+
+def ffmpeg_version(ffmpeg, run=subprocess.run):
+    """First line of `ffmpeg -version` (cached per path), or '' when unavailable."""
+    if not ffmpeg:
+        return ""
+    if ffmpeg not in _VERSION_CACHE:
+        try:
+            done = run([ffmpeg, "-version"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+            first = (done.stdout or done.stderr or "").splitlines()
+            _VERSION_CACHE[ffmpeg] = first[0].strip() if first else ""
+        except Exception:
+            _VERSION_CACHE[ffmpeg] = ""
+    return _VERSION_CACHE[ffmpeg]
+
+
+def ffmpeg_major(ffmpeg, run=subprocess.run):
+    """Major version number (e.g. 9, 7, 4), or 0 when it cannot be parsed."""
+    line = ffmpeg_version(ffmpeg, run)
+    m = re.search(r"ffmpeg version\s+n?(\d+)(?:\.\d+)*", line)
+    return int(m.group(1)) if m else 0
+
+
+def ffmpeg_capabilities(ffmpeg, run=subprocess.run):
+    """Detect practical editing capabilities for the given ffmpeg binary (cached)."""
+    if not ffmpeg:
+        return {"major": 0, "version": "", "xfade": False, "nvenc": False, "amix_normalize": False,
+                "ffprobe": False, "sidechain": False, "libass": False}
+    if ffmpeg not in _CAPS_CACHE:
+        ver = ffmpeg_version(ffmpeg, run)
+        m = re.search(r"ffmpeg version\s+n?(\d+)(?:\.\d+)*", ver)
+        major = int(m.group(1)) if m else 0
+        nvenc = False
+        try:
+            enc = run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True,
+                      encoding="utf-8", errors="replace")
+            nvenc = "h264_nvenc" in (enc.stdout or "")
+        except Exception:
+            nvenc = False
+        ffp = find_ffprobe(ffmpeg=ffmpeg)
+        _CAPS_CACHE[ffmpeg] = {
+            "major": major,
+            "version": ver,
+            "xfade": major >= 5 or "4.3" in ver or "4.4" in ver,
+            "nvenc": nvenc,
+            "amix_normalize": major >= 5 or "4.4" in ver,
+            "ffprobe": bool(ffp),
+            "sidechain": major >= 4,
+            "libass": "--enable-libass" in ver or major >= 5,
+        }
+    return dict(_CAPS_CACHE[ffmpeg])
+
+
+def _parse_fps(rate_str):
+    if not rate_str or rate_str == "0/0":
+        return None
+    if "/" in str(rate_str):
+        num, den = str(rate_str).split("/", 1)
+        try:
+            d = float(den)
+            return round(float(num) / d, 3) if d > 0 else None
+        except ValueError:
+            return None
+    try:
+        return round(float(rate_str), 3)
+    except ValueError:
+        return None
+
+
+def probe_media(path, ffprobe=None, ffmpeg=None, run=subprocess.run):
+    """Structured media metadata using ffprobe JSON when available, falling back to `ffmpeg -i` stderr.
+    Pass `ffprobe=False` to force the ffmpeg stderr fallback without searching for ffprobe."""
+    info = {
+        "duration": None, "width": None, "height": None, "fps": None,
+        "has_video": False, "has_audio": False, "video_codec": None, "audio_codec": None,
+        "size_bytes": None,
+    }
+    try:
+        info["size_bytes"] = os.path.getsize(path)
+    except OSError:
+        pass
+    ffp = None if ffprobe is False else (ffprobe or find_ffprobe(ffmpeg=ffmpeg))
+    if ffp:
+        try:
+            done = run(
+                [ffp, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", path],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            if done.returncode == 0 and done.stdout:
+                data = json.loads(done.stdout)
+                fmt = data.get("format") or {}
+                if fmt.get("duration") is not None:
+                    info["duration"] = round(float(fmt["duration"]), 3)
+                for st in data.get("streams") or []:
+                    ctype = st.get("codec_type")
+                    if ctype == "video" and not info["has_video"]:
+                        info["has_video"] = True
+                        info["width"] = st.get("width")
+                        info["height"] = st.get("height")
+                        info["video_codec"] = st.get("codec_name")
+                        info["fps"] = _parse_fps(st.get("r_frame_rate") or st.get("avg_frame_rate"))
+                        if info["duration"] is None and st.get("duration") is not None:
+                            info["duration"] = round(float(st["duration"]), 3)
+                    elif ctype == "audio" and not info["has_audio"]:
+                        info["has_audio"] = True
+                        info["audio_codec"] = st.get("codec_name")
+                        if info["duration"] is None and st.get("duration") is not None:
+                            info["duration"] = round(float(st["duration"]), 3)
+                return info
+        except Exception:
+            pass
+    ff = ffmpeg or find_ffmpeg()
+    if ff:
+        done = run([ff, "-hide_banner", "-i", path], capture_output=True, text=True,
+                   encoding="utf-8", errors="replace")
+        err = done.stderr or ""
+        m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
+        if m:
+            info["duration"] = round(int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)), 3)
+        vm = re.search(r"Video:\s*([a-zA-Z0-9_]+).*?(\d{2,5})x(\d{2,5})", err)
+        if vm:
+            info["has_video"] = True
+            info["video_codec"] = vm.group(1)
+            info["width"], info["height"] = int(vm.group(2)), int(vm.group(3))
+            fm = re.search(r"([0-9.]+)\s*fps", err)
+            if fm:
+                info["fps"] = float(fm.group(1))
+        am = re.search(r"Audio:\s*([a-zA-Z0-9_]+)", err)
+        if am:
+            info["has_audio"] = True
+            info["audio_codec"] = am.group(1)
+    return info
 
 
 def find_font(env=None):
@@ -362,12 +520,18 @@ def line_gain(measured, peak=None):
     return round(gain, 2)
 
 
-def loudness_filter(measured):
-    """The fixed gain + limiter that brings a mix measured at `measured` LUFS to LOUDNESS_TARGET, or
+def loudness_filter_target(measured, target=LOUDNESS_TARGET):
+    """The fixed gain + limiter that brings a mix measured at `measured` LUFS to `target` LUFS, or
     None when there is nothing to normalise (no measurement, or silence)."""
     if measured is None or measured < SILENT_BELOW:
         return None
-    return f"volume={LOUDNESS_TARGET - measured:.2f}dB,alimiter=limit={PEAK_LIMIT}:level=false"
+    return f"volume={target - measured:.2f}dB,alimiter=limit={PEAK_LIMIT}:level=false"
+
+
+def loudness_filter(measured):
+    """The fixed gain + limiter that brings a mix measured at `measured` LUFS to LOUDNESS_TARGET, or
+    None when there is nothing to normalise (no measurement, or silence)."""
+    return loudness_filter_target(measured, LOUDNESS_TARGET)
 
 
 def finish_command(ffmpeg, body, out, audio_filter=None):
