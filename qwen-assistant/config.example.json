@@ -1,0 +1,54 @@
+{
+  "ollama": {
+    "base_url": "",
+    "managed_port": 21436,
+    "auto_start": true,
+    "model": "auto",
+    "gpu_mode": "auto_secondary",
+    "model_folders": [
+      "D:\\Ollama\\Models",
+      "D:\\AI\\Models\\Ollama"
+    ],
+    "num_ctx": 8192,
+    "num_predict": 4096,
+    "temperature": 0.4,
+    "keep_alive": "15m",
+    "timeout_seconds": 180
+  },
+  "openai": {
+    "enabled": true,
+    "base_url": "http://127.0.0.1:10100/inference/v1",
+    "api_key": "",
+    "label": "Magnitude",
+    "reasoning_effort": "low"
+  },
+  "project": {
+    "root_dir": ""
+  },
+  "ui": {
+    "host": "127.0.0.1",
+    "port": 7870,
+    "title": "Qwen 獨立多模態助手"
+  },
+  "agent": {
+    "max_steps": 8,
+    "python_timeout_seconds": 15,
+    "enabled_plugins": [
+      "project",
+      "files",
+      "python",
+      "web"
+    ]
+  },
+  "bridge": {
+    "enabled": false,
+    "endpoints": {
+      "ai_image_lab": {
+        "name": "AI Image Lab（本機選配）",
+        "base_url": "http://127.0.0.1:7861",
+        "health_path": "/",
+        "description": "選配橋接：查詢或連通本機 AI Image Lab（需自行啟動並開啟橋接外掛）"
+      }
+    }
+  }
+}
