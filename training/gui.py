@@ -16,6 +16,7 @@ import contextlib
 import datetime
 import functools
 import glob
+import html
 import inspect
 import json
 import os
@@ -36,15 +37,18 @@ import caption_image
 import chat_images
 import chat_settings
 import chat_store
+import chat_target
 import chat_tune
 import desk_chat
 import error_log
 import face_enact
 import face_restore
 import face_swap
+import gradio_upload_fix
 import auto_inpaint
 import image_batch
 import model_picker
+import model_ranking
 import cloud_video
 import face_realism
 import restore_photo
@@ -64,6 +68,7 @@ import pony_tags
 import pony_zimage_batch
 import prompt_chat
 import pose_skeletons
+import qwen4_bridge
 import resource_policy as rp
 import scene_library
 import studio_api
@@ -851,11 +856,11 @@ def _editor_to_image_and_mask(editor, out_dir):
 
 @_show_usage_errors
 def inpaint_region(editor, region_prompt, tier, negative_prompt, seed, denoise, grow, adaptive, reshape, feather, soften,
-                   fooocus, checkpoint_choice, style_positive, style_negative, lora_strength, force_local,
+                   fooocus, mosaic, checkpoint_choice, style_positive, style_negative, lora_strength, force_local,
                    progress=gr.Progress()):
-    """Redraw only the painted part of a picture (a hand, an arm, a leg...); the rest is kept exactly."""
-    if not (region_prompt or "").strip():
-        raise gr.Error("請描述塗起來的部位要變成什麼，例如「a hand with five fingers, relaxed pose」")
+    """Redraw only the painted part of a picture (a hand, an arm, a leg, or a mosaic patch); the rest is kept."""
+    if not mosaic and not (region_prompt or "").strip():
+        raise gr.Error("請描述塗起來的部位要變成什麼，例如「a hand with five fingers, relaxed pose」（或勾選馬賽克修復模式可留空）")
     checkpoint = None if checkpoint_choice == CHECKPOINT_DEFAULT else checkpoint_choice
     if checkpoint in client.ZIMAGE_MODELS or checkpoint in client.SD15_CHECKPOINTS:
         raise gr.Error("局部重繪目前只支援 SDXL / Pony 的 checkpoint")
@@ -869,8 +874,8 @@ def inpaint_region(editor, region_prompt, tier, negative_prompt, seed, denoise, 
         return gc.gen_inpaint(
             region_prompt, negative_prompt, tier, None, image_path, mask_path, out_dir, int(seed), stem,
             denoise=float(denoise), grow=int(grow), feather=int(feather), soften=int(soften),
-            adaptive=bool(adaptive), reshape=bool(reshape), fooocus=bool(fooocus), report=gr.Info,
-            checkpoint=checkpoint, style_positive=style_positive,
+            adaptive=bool(adaptive), reshape=bool(reshape), fooocus=bool(fooocus), mosaic=bool(mosaic),
+            report=gr.Info, checkpoint=checkpoint, style_positive=style_positive,
             style_negative=style_negative, lora_strength=lora_strength or None)
 
 
@@ -2181,10 +2186,222 @@ def _mapped(frames, wrap):
         yield wrap(frame)
 
 
+QWEN_MODE_CHAT = "chat"
+QWEN_MODE_AGENT = "agent"
+QWEN_MODE_CHOICES = [
+    ("🤖 Agent 助手", QWEN_MODE_AGENT),
+    ("💬 純問答／寫 Prompt", QWEN_MODE_CHAT),
+]
+QWEN_MODE_HINTS = {
+    QWEN_MODE_AGENT: "🤖 **Agent 模式**：看圖與文字問答直接回覆不生圖；明確說「畫一張／調設定／查狀態／修錯誤」時自動執行。",
+    QWEN_MODE_CHAT: "💬 **純問答模式**：可貼圖／附檔問答、自訂回覆語言與目標模型寫 Prompt，絕不會啟動生圖。",
+}
+QWEN_QUICK_ACTIONS = {
+    "analyze": ("🖼️ 看圖分析", "請分析這張圖的構圖、光線與可改善的地方", None),
+    "prompt": ("✍️ 寫 Prompt", "幫我寫一段適合生圖的詳細中文提示詞：", None),
+    "settings": ("⚙️ 調參數", "把重畫強度調成 0.3，畫布改成直向", None),
+    "code": ("💻 檢查程式", "請不要生圖，幫我檢查並審查程式碼（可用 code_search / code_read / code_test）：", QWEN_MODE_AGENT),
+    "status": ("📊 查狀態", "現在 ComfyUI 和顯示卡的狀態如何？", QWEN_MODE_AGENT),
+    "draw": ("🎨 畫一張", "畫一張", QWEN_MODE_AGENT),
+}
+
+
+def _norm_qwen_mode(mode):
+    return QWEN_MODE_CHAT if mode == QWEN_MODE_CHAT else QWEN_MODE_AGENT
+
+
+def _qwen_hist_mode_label(mode):
+    return "💬 純問答" if mode == QWEN_MODE_CHAT else "🤖 Agent"
+
+
+def _render_hist_row(entry, active_id, show_badge=False):
+    cid = html.escape(entry["id"], quote=True)
+    title = html.escape(entry["title"])
+    full = html.escape(entry.get("full_title") or entry["title"], quote=True)
+    meta = html.escape(f"{entry['time_short']} · {entry['count']} 則")
+    cls = "qh-item active" if entry["id"] == active_id else "qh-item"
+    badge = ""
+    if show_badge:
+        m = entry.get("mode")
+        if m == QWEN_MODE_CHAT:
+            badge = '<span class="qh-badge qh-b-chat">問答</span>'
+        elif m == QWEN_MODE_AGENT:
+            badge = '<span class="qh-badge qh-b-agent">Agent</span>'
+        else:
+            badge = '<span class="qh-badge qh-b-legacy">舊</span>'
+    return (
+        f'<div class="{cls}" data-id="{cid}" title="{full}" role="button" tabindex="0">'
+        f'<div class="qh-item-body">'
+        f'<div class="qh-title">{title}</div>'
+        f'<div class="qh-meta">{badge}<span>{meta}</span></div>'
+        f'</div>'
+        f'<button type="button" class="qh-del" data-del="{cid}" title="刪除此對話" aria-label="刪除此對話">'
+        f'<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" '
+        f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        f'<path d="M2.5 4h11M6 4V2.5h4V4M4.5 4l.6 9h5.8l.6-9"/></svg></button>'
+        f'</div>'
+    )
+
+
+def _render_qwen_history(active_id=None, mode=QWEN_MODE_AGENT, hist_filter="mode"):
+    """Build ChatGPT/Claude-style grouped history sidebar HTML for the Qwen floating panel."""
+    cur_mode = _norm_qwen_mode(mode)
+    filt = "all" if hist_filter == "all" else "mode"
+    all_entries = chat_store.list_entries()
+    if filt == "all":
+        shown = all_entries
+        mode_count = sum(1 for e in all_entries if e["mode"] == cur_mode or (cur_mode == QWEN_MODE_AGENT and e["mode"] is None))
+    elif cur_mode == QWEN_MODE_AGENT:
+        shown = [e for e in all_entries if e["mode"] == QWEN_MODE_AGENT]
+        legacy = [e for e in all_entries if e["mode"] is None]
+        mode_count = len(shown) + len(legacy)
+    else:
+        shown = [e for e in all_entries if e["mode"] == QWEN_MODE_CHAT]
+        legacy = []
+        mode_count = len(shown)
+
+    mode_btn_cls = "qh-tab active" if filt == "mode" else "qh-tab"
+    all_btn_cls = "qh-tab active" if filt == "all" else "qh-tab"
+    mode_lbl = html.escape(f"{_qwen_hist_mode_label(cur_mode)} ({mode_count})")
+    all_lbl = html.escape(f"全部 ({len(all_entries)})")
+
+    parts = [
+        '<div class="qh-wrap">',
+        '<button type="button" class="qh-new" data-op="new">＋ 新對話</button>',
+        '<div class="qh-tabs">',
+        f'<button type="button" class="{mode_btn_cls}" data-filter="mode">{mode_lbl}</button>',
+        f'<button type="button" class="{all_btn_cls}" data-filter="all">{all_lbl}</button>',
+        '</div>',
+        '<div class="qh-list">',
+    ]
+    if filt == "all":
+        if not shown:
+            parts.append('<div class="qh-empty">還沒有對話紀錄<br>開始聊天後會自動儲存在這裡</div>')
+        else:
+            for grp, items in chat_store.group_entries(shown):
+                parts.append(f'<div class="qh-group">{html.escape(grp)}</div>')
+                parts.extend(_render_hist_row(e, active_id, show_badge=True) for e in items)
+    else:
+        has_any = bool(shown or legacy)
+        if not has_any:
+            empty_msg = "尚無純問答／寫 Prompt 紀錄" if cur_mode == QWEN_MODE_CHAT else "尚無 Agent 對話紀錄"
+            parts.append(f'<div class="qh-empty">{empty_msg}<br>送出訊息後會自動存檔</div>')
+        else:
+            for grp, items in chat_store.group_entries(shown):
+                parts.append(f'<div class="qh-group">{html.escape(grp)}</div>')
+                parts.extend(_render_hist_row(e, active_id, show_badge=False) for e in items)
+            if legacy:
+                parts.append('<div class="qh-group qh-group-legacy">舊紀錄（未分類）</div>')
+                parts.extend(_render_hist_row(e, active_id, show_badge=False) for e in legacy)
+    parts.append('</div>')
+    parts.append('<div class="qh-foot">每回合自動存檔 · 與目前模式分開紀錄</div>')
+    parts.append('</div>')
+    return "".join(parts)
+
+
+def pz_chat_mode_change(mode):
+    """Switch the Qwen panel between Agent mode and pure multimodal Chat mode, hiding controls that do not apply."""
+    is_agent = mode != QWEN_MODE_CHAT
+    key = QWEN_MODE_AGENT if is_agent else QWEN_MODE_CHAT
+    return (
+        is_agent,
+        QWEN_MODE_HINTS[key],
+        gr.update(visible=not is_agent),
+        gr.update(visible=is_agent),
+        gr.update(visible=is_agent),
+    )
+
+
+def _load_mode_slot(mem, mode):
+    """Return (chat_id, history) for `mode` from in-memory cache or disk (chat_store.current)."""
+    m = _norm_qwen_mode(mode)
+    slot = (mem or {}).get(m)
+    if isinstance(slot, dict) and "history" in slot:
+        cid = slot.get("id")
+        if cid and not chat_store.valid_id(cid):
+            cid = None
+        return cid, list(slot.get("history") or [])
+    cid = chat_store.current(mode=m)
+    history = chat_store.load(cid) if cid else []
+    return (cid if history else None), history
+
+
+def _switch_mode_state(target_mode, current_history, current_id, prev_mode, mem, hist_filter):
+    """Stash the outgoing mode's conversation and load the target mode's separate conversation."""
+    old_m = _norm_qwen_mode(prev_mode)
+    new_m = _norm_qwen_mode(target_mode)
+    new_mem = dict(mem or {})
+    if old_m == new_m:
+        new_mem[new_m] = {"id": current_id, "history": list(current_history or [])}
+        return (
+            current_history,
+            current_id,
+            new_m,
+            new_mem,
+            _render_qwen_history(current_id, new_m, hist_filter),
+        )
+    new_mem[old_m] = {"id": current_id, "history": list(current_history or [])}
+    next_id, next_history = _load_mode_slot(new_mem, new_m)
+    new_mem[new_m] = {"id": next_id, "history": list(next_history or [])}
+    return (
+        next_history,
+        next_id,
+        new_m,
+        new_mem,
+        _render_qwen_history(next_id, new_m, hist_filter),
+    )
+
+
+def pz_chat_switch_mode(mode, current_history, current_id, prev_mode, mem, hist_filter):
+    """Handle switching between Agent mode and pure Chat mode, keeping their conversations separate."""
+    new_m = _norm_qwen_mode(mode)
+    next_history, next_id, active_m, new_mem, hist_html = _switch_mode_state(
+        new_m, current_history, current_id, prev_mode, mem, hist_filter
+    )
+    return (*pz_chat_mode_change(new_m), next_history, next_id, active_m, new_mem, hist_html)
+
+
+def pz_chat_quick_fill(action_key, current_mode, current_history, current_id, prev_mode, mem, hist_filter):
+    """Fill the chat box with a one-click starter prompt and switch to Agent mode only when that action requires it."""
+    _, text, forced = QWEN_QUICK_ACTIONS[action_key]
+    mode = _norm_qwen_mode(forced or current_mode)
+    next_history, next_id, active_m, new_mem, hist_html = _switch_mode_state(
+        mode, current_history, current_id, prev_mode, mem, hist_filter
+    )
+    return (
+        {"text": text, "files": []},
+        mode,
+        *pz_chat_mode_change(mode),
+        next_history,
+        next_id,
+        active_m,
+        new_mem,
+        hist_html,
+    )
+
+
+def pz_chat_fix_start(current_history, current_id, prev_mode, mem, hist_filter):
+    """Switch cleanly into Agent's own conversation before running the auto-fix task."""
+    next_history, next_id, active_m, new_mem, hist_html = _switch_mode_state(
+        QWEN_MODE_AGENT, current_history, current_id, prev_mode, mem, hist_filter
+    )
+    return (
+        {"text": AGENT_FIX_TASK, "files": []},
+        QWEN_MODE_AGENT,
+        *pz_chat_mode_change(QWEN_MODE_AGENT),
+        next_history,
+        next_id,
+        active_m,
+        new_mem,
+        hist_html,
+    )
+
+
 def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zimage_steps, zimage_cfg, resolution,
                  skip_refine, per_prompt, use_qwen, photoreal, agent_on, agent_budget, agent_code_on, prompt, scene,
                  character, anchor, custom_anchor, use_faceid, tier, negative_prompt, seed, ip_weight, pose_library,
-                 controlnet_strength, pony_checkpoint, force_local):
+                 controlnet_strength, pony_checkpoint, force_local, reply_lang=chat_target.AUTO,
+                 target_model=chat_target.AUTO, random_scene=False):
     """One turn of the in-page Qwen chat: show the user's message at once, then the reply. A model ComfyUI still holds
     from the last picture is released first so Qwen (about 6.7 GB) fits; it unloads itself after answering. Qwen is told
     the settings it may change and their current values; a ```settings block in its reply is validated
@@ -2213,7 +2430,13 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
     shown = history + [{"role": "user", "content": user_content}]
     yield _chat_yield(shown)
 
-    if agent_on:
+    prompt_only = (
+        bool(agent_on)
+        and not agent_tools.wants_drawing(text)
+        and not agent_tools.wants_code(text)
+        and prompt_chat.wants_prompt_only(text)
+    )
+    if agent_on and not prompt_only:
         page = dict(prompt=prompt or "", scene=scene, character=character, anchor=anchor, custom_anchor=custom_anchor,
                     use_faceid=use_faceid, tier=tier, negative_prompt=negative_prompt, seed=int(seed),
                     ip_weight=ip_weight, pose_library=pose_library, controlnet_strength=controlnet_strength,
@@ -2226,11 +2449,15 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
         extra = "\n\n".join(p for p in (extra, chat_tune.system_extra()) if p)
 
     fit = {}
+    use_lang = chat_target.AUTO if prompt_only else reply_lang
+    use_target = chat_target.AUTO if prompt_only else target_model
+    use_random = False if prompt_only else bool(random_scene)
 
     def ask():
         # the picture is checked by the model first (chat_images) and only then sent, with this turn only
         images = chat_images.prepare(picture_paths, allow_photoreal=bool(photoreal)) if picture_paths else None
-        return prompt_chat.chat(history, text, system_extra=extra, images=images, info=fit)
+        return prompt_chat.chat(history, text, system_extra=extra, images=images, info=fit, lang=use_lang,
+                                target=use_target, random_scene=use_random)
 
     reply = yield from _mapped(_chat_frames(shown, ask), _chat_yield)
     if reply is None:  # the content gate stopped it: the reason is already in the chat
@@ -2239,7 +2466,8 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
     proposal, tune_notes = chat_tune.parse_tune(reply)
     changed = chat_settings.diff(changes, current)
     if not (changes or notes or proposal or tune_notes):
-        yield _chat_yield(shown + [{"role": "assistant", "content": reply + prompt_chat.context_note(fit)}])
+        notes = prompt_chat.recommend_note(fit) + prompt_chat.context_note(fit)
+        yield _chat_yield(shown + [{"role": "assistant", "content": reply + notes}])
         return
     apply_now = bool(auto_apply) and bool(changed)
     parts = []
@@ -2247,54 +2475,172 @@ def pz_chat_send(message, history, auto_apply, denoise, pony_steps, pony_cfg, zi
         parts.append(chat_settings.summary(changed, notes, applied=apply_now))
     if proposal or tune_notes:
         parts.append(chat_tune.summary(proposal, tune_notes))
-    bubble = {"role": "assistant", "content": f"{reply}\n\n" + "\n\n".join(parts) + prompt_chat.context_note(fit)}
+    bubble = {"role": "assistant", "content": f"{reply}\n\n" + "\n\n".join(parts) + prompt_chat.recommend_note(fit)
+              + prompt_chat.context_note(fit)}
     if apply_now:
         yield _chat_yield(shown + [bubble], "", _chat_setting_updates({k: new for k, _, new in changed}), current)
     else:
         yield _chat_yield(shown + [bubble])
 
 
-def _chat_pick_update(value=None):
-    return gr.update(choices=chat_store.list_chats(), value=value)
-
-
-def pz_chat_save(history, chat_id):
-    """After every change to the Qwen chat: write it to disk (chat_store) so a reload or a restart picks it up again.
-    Saving must never break the chat: a failure is logged and the page goes on."""
+def pz_chat_save(history, chat_id, mode, mem, hist_filter):
+    """After every change to the Qwen chat: write it to disk (chat_store) under its mode so a reload or a restart picks
+    it up again without mixing Agent and pure Chat histories. Saving must never break the chat."""
+    m = _norm_qwen_mode(mode)
+    new_mem = dict(mem or {})
     if not history:
-        return chat_id, gr.update()
+        new_mem[m] = {"id": chat_id, "history": []}
+        return chat_id, new_mem, _render_qwen_history(chat_id, m, hist_filter)
     chat_id = chat_id if chat_store.valid_id(chat_id) else chat_store.new_id()
     try:
-        chat_store.save(chat_id, history)
+        chat_store.save(chat_id, history, mode=m)
     except Exception as exc:  # noqa: BLE001 - the chat itself is fine, only the copy on disk is missing
         error_log.record("chat_save", exc)
         gr.Warning(f"對話沒有存檔：{type(exc).__name__}：{exc}")
-        return chat_id, gr.update()
-    return chat_id, _chat_pick_update(chat_id)
+        new_mem[m] = {"id": chat_id, "history": list(history)}
+        return chat_id, new_mem, _render_qwen_history(chat_id, m, hist_filter)
+    new_mem[m] = {"id": chat_id, "history": list(history)}
+    return chat_id, new_mem, _render_qwen_history(chat_id, m, hist_filter)
 
 
 def pz_chat_reopen():
-    """When the page opens: the chat that was going on before the reload / restart."""
-    chat_id = chat_store.current()
-    history = chat_store.load(chat_id) if chat_id else []
-    return history, chat_id if history else None, _chat_pick_update(chat_id if history else None)
+    """When the page opens: restore Agent's last chat (and preload pure Chat's last chat separately)."""
+    agent_id = chat_store.current(mode=QWEN_MODE_AGENT)
+    agent_hist = chat_store.load(agent_id) if agent_id else []
+    agent_id = agent_id if agent_hist else None
+
+    chat_id = chat_store.current(mode=QWEN_MODE_CHAT)
+    chat_hist = chat_store.load(chat_id) if chat_id else []
+    chat_id = chat_id if chat_hist else None
+
+    mem = {
+        QWEN_MODE_AGENT: {"id": agent_id, "history": agent_hist},
+        QWEN_MODE_CHAT: {"id": chat_id, "history": chat_hist},
+    }
+    return (
+        agent_hist,
+        agent_id,
+        QWEN_MODE_AGENT,
+        mem,
+        "mode",
+        _render_qwen_history(agent_id, QWEN_MODE_AGENT, "mode"),
+    )
 
 
-def pz_chat_open(chat_id):
-    """「打開」: an earlier chat from the list; it becomes the one the page continues and reopens with."""
-    if not chat_store.valid_id(chat_id):
-        raise gr.Error("請先從清單選一段對話")
-    history = chat_store.load(chat_id)
-    if not history:
-        raise gr.Error("這段對話讀不到了")
-    chat_store.set_current(chat_id)
-    return history, chat_id, EMPTY_CHAT_BOX
+def pz_chat_new(mode, mem, hist_filter):
+    """「＋ 新對話」: start an empty chat for the current mode only; the other mode and all saved chats stay untouched."""
+    m = _norm_qwen_mode(mode)
+    chat_store.set_current(None, mode=m)
+    new_mem = dict(mem or {})
+    new_mem[m] = {"id": None, "history": []}
+    return [], EMPTY_CHAT_BOX, None, new_mem, _render_qwen_history(None, m, hist_filter)
 
 
-def pz_chat_new():
-    """「開新對話」: an empty chat; the old one stays on disk and in the list."""
-    chat_store.set_current(None)
-    return [], EMPTY_CHAT_BOX, None, _chat_pick_update()
+def pz_chat_hist_cmd(raw, current_history, current_id, current_mode, mem, hist_filter):
+    """Handle clicks from the modern history sidebar HTML (open / new / filter / delete)."""
+    cur_m = _norm_qwen_mode(current_mode)
+    filt = "all" if hist_filter == "all" else "mode"
+    new_mem = dict(mem or {})
+    noop = (
+        gr.update(),
+        gr.update(),
+        gr.update(),
+        gr.update(),
+        *([gr.update()] * 5),
+        cur_m,
+        new_mem,
+        filt,
+        gr.update(),
+    )
+    try:
+        cmd = json.loads(raw or "")
+    except ValueError:
+        return noop
+    op = cmd.get("op")
+    if op == "new":
+        chat_store.set_current(None, mode=cur_m)
+        new_mem[cur_m] = {"id": None, "history": []}
+        return (
+            [],
+            None,
+            EMPTY_CHAT_BOX,
+            gr.update(),
+            *([gr.update()] * 5),
+            cur_m,
+            new_mem,
+            filt,
+            _render_qwen_history(None, cur_m, filt),
+        )
+    if op == "filter":
+        next_filt = "all" if cmd.get("value") == "all" else "mode"
+        return (
+            gr.update(),
+            gr.update(),
+            gr.update(),
+            gr.update(),
+            *([gr.update()] * 5),
+            cur_m,
+            new_mem,
+            next_filt,
+            _render_qwen_history(current_id, cur_m, next_filt),
+        )
+    if op == "open":
+        cid = cmd.get("id")
+        if not chat_store.valid_id(cid):
+            return noop
+        history = chat_store.load(cid)
+        if not history:
+            gr.Warning("這段對話讀不到了")
+            return noop
+        saved_mode = chat_store.chat_mode(cid)
+        target_m = saved_mode if saved_mode in (QWEN_MODE_AGENT, QWEN_MODE_CHAT) else cur_m
+        new_mem[cur_m] = {"id": current_id, "history": list(current_history or [])}
+        new_mem[target_m] = {"id": cid, "history": list(history)}
+        chat_store.set_current(cid, mode=target_m)
+        return (
+            history,
+            cid,
+            EMPTY_CHAT_BOX,
+            target_m,
+            *pz_chat_mode_change(target_m),
+            target_m,
+            new_mem,
+            filt,
+            _render_qwen_history(cid, target_m, filt),
+        )
+    if op == "delete":
+        cid = cmd.get("id")
+        if not chat_store.valid_id(cid):
+            return noop
+        chat_store.delete(cid)
+        for m in (QWEN_MODE_AGENT, QWEN_MODE_CHAT):
+            slot = new_mem.get(m)
+            if isinstance(slot, dict) and slot.get("id") == cid:
+                new_mem[m] = {"id": None, "history": []}
+        if current_id == cid:
+            return (
+                [],
+                None,
+                EMPTY_CHAT_BOX,
+                gr.update(),
+                *([gr.update()] * 5),
+                cur_m,
+                new_mem,
+                filt,
+                _render_qwen_history(None, cur_m, filt),
+            )
+        return (
+            gr.update(),
+            gr.update(),
+            gr.update(),
+            gr.update(),
+            *([gr.update()] * 5),
+            cur_m,
+            new_mem,
+            filt,
+            _render_qwen_history(current_id, cur_m, filt),
+        )
+    return noop
 
 
 def _last_settings(history):
@@ -2378,6 +2724,26 @@ def pz_chat_use_motion(history):
     return _chat_block(history, "motion", "影片區的「中文情境」")
 
 
+def colab_chat_fill(history):
+    """「☁️ 填入 Colab」: copy Qwen's last ```prompt and/or ```motion block straight into the ☁️ Colab tab."""
+    prompt_val, motion_val = None, None
+    for m in reversed(history or []):
+        if isinstance(m, dict) and m.get("role") == "assistant":
+            text = prompt_chat._text(m.get("content"))
+            if prompt_val is None:
+                prompt_val = prompt_chat.extract_block(text, "prompt")
+            if motion_val is None:
+                motion_val = prompt_chat.extract_block(text, "motion")
+            if prompt_val and motion_val:
+                break
+    if not prompt_val and not motion_val:
+        gr.Warning("聊天裡還沒有 ```prompt 或 ```motion 區塊：請先請 Qwen 幫你寫提示詞或影片動作")
+        return gr.update(), gr.update()
+    filled = "與".join(name for name, val in (("Colab 生圖 Prompt", prompt_val), ("Colab 影片描述", motion_val)) if val)
+    gr.Info(f"已填入 {filled}，切到「☁️ Colab 生成」即可按預估")
+    return prompt_val if prompt_val else gr.update(), motion_val if motion_val else gr.update()
+
+
 # --- 🤖 the Qwen agent: a task instead of a question (training/qwen_agent.py, agent_tools.py, agent_code.py) ------------
 
 
@@ -2390,18 +2756,46 @@ AGENT_FIX_TASK = "修最近的錯誤：先用 last_error 查原因，能用設�
 AGENT_DIFF_SHOWN = 1500
 
 
-QWEN_BUILD_CHOICES = [("Q4（最快，RTX 2070 放得下，可以邊生圖邊聊）", "Q4_K_M"),
-                      ("Q6（要 16 GB 卡，和圖片輪流用）", "Q6_K"),
-                      ("Q8（要 16 GB 卡，和圖片輪流用，修難的程式錯誤較好）", "Q8_0")]  # fmt: skip
+QWEN_BUILD_CHOICES = [("Qwen4 35B-A3B（本機 Magnitude，~93 tok/s，多模態最強）", qwen4_bridge.MODEL_NAME),
+                      ("Qwen3.5 9B Q4（Ollama，RTX 2070 放得下，可邊生圖邊聊）", "Q4_K_M"),
+                      ("Qwen3.5 9B Q6（Ollama，要 16 GB 卡，和圖片輪流用）", "Q6_K"),
+                      ("Qwen3.5 9B Q8（Ollama，要 16 GB 卡，修難的程式錯誤較好）", "Q8_0")]  # fmt: skip
+
+
+def _qwen_title():
+    if qwen4_bridge.enabled():
+        return "**💬 Qwen 助手**　本機 Qwen4 35B-A3B"
+    return f"**💬 Qwen 助手**　本機 qwen3.5:9b（{gpu_topology.llm_build()}）"
+
+
+def _qwen_where():
+    if qwen4_bridge.enabled():
+        return qwen4_bridge.status_text()
+    return gpu_topology.describe()
 
 
 def qwen_build_change(build):
-    """The build every Qwen call uses from now on. Not while a job runs: a bigger build could land on the card it is using."""
+    """The model/build every Qwen call uses from now on. Not while a job runs: a bigger build could land on the card it is using."""
     if rp.local_jobs_running():
         gr.Warning("顯示卡上有工作在跑，等它結束再切換")
-        return gpu_topology.llm_build(), gpu_topology.describe(), _page_header()
+        return qwen4_bridge.active_choice(), _qwen_where(), _page_header(), _qwen_title()
+    if build == qwen4_bridge.MODEL_NAME:
+        qwen4_bridge.set_enabled(True)
+        try:
+            qwen4_bridge.magnitude_model()
+            qwen4_bridge.ensure_running()
+            gr.Info("已切換為 Qwen4 35B-A3B，可直接在網頁內的 Qwen 助手對話與使用 Agent")
+        except Exception as exc:  # noqa: BLE001
+            gr.Warning(f"已設為 Qwen4，但目前連不上後端：{exc}")
+        return qwen4_bridge.MODEL_NAME, _qwen_where(), _page_header(), _qwen_title()
     gpu_topology.set_build(build)
-    return build, gpu_topology.describe(), _page_header()
+    return build, _qwen_where(), _page_header(), _qwen_title()
+
+
+def qwen_dev_only_mode():
+    """One-click pure coding/review preset: 0 picture budget, sandbox code tools enabled, never triggers ComfyUI."""
+    gr.Info("已切換為純開發／檢查程式模式（生圖額度設為 0、允許程式沙箱審查與測試）")
+    return 0, True
 
 
 def _agent_sleep(seconds):
@@ -2570,6 +2964,64 @@ class _AgentHost:
             base, final = self._render(pony, zimage, f"a{self.made:02d}", trigger, anchor_path, pose_name, width, height)
         return final or base
 
+    def make_local_first_frame(self, prompt, size, people, model="z_image"):
+        import h3_local
+
+        w, h = h3_local.STILL_SIZES[size][1]
+        width, height = (None, None) if size == "720x1280" else (w, h)
+        self.made += 1
+        return h3_local.generate_still(
+            prompt,
+            model,
+            seed=int(self.page["seed"]) + self.made - 1,
+            width=width,
+            height=height,
+            start=lambda: (_ensure_comfyui(announce=False) or None),
+            translate=h3_local._translator(),
+            people=people,
+            log=self.log,
+        )
+
+    def make_local_video(self, path, description, soundscape):
+        import h3_local
+
+        width, height, megapixels = _h3_video_size_args(path)
+        return h3_local.generate(
+            path,
+            description,
+            soundscape=soundscape,
+            seconds=h3_local.SAFE_SECONDS,
+            seed=int(self.page["seed"]),
+            width=width,
+            height=height,
+            megapixels=megapixels,
+            start=lambda: (_ensure_comfyui(announce=False) or None),
+            server_up=client.is_server_running,
+            translate=h3_local._translator(),
+            log=self.log,
+        )
+
+    def make_local_wan_video(self, path, description, size="704x1248", seconds=5.0):
+        import h3_local
+        import wan_local
+
+        w, h = map(int, size.split("x"))
+        meta = wan_local.generate(
+            path,
+            description,
+            seconds=float(seconds),
+            seed=int(self.page["seed"]),
+            width=w,
+            height=h,
+            start=lambda: (_ensure_comfyui(announce=False) or None),
+            server_up=client.is_server_running,
+            translate=h3_local._translator(),
+            log=self.log,
+        )
+        client.free_vram()
+        self.log("已請 ComfyUI 卸載 Wan 2.2，把顯存還回去")
+        return meta
+
     def auto_tune(self, plan, accept, spend):
         """prompt_tune's rounds, each picture checked like any other. A refused picture stops the rounds."""
         trigger, anchor_path, pose_name, width, height = self._inputs()
@@ -2658,16 +3110,15 @@ class _AgentHost:
         kind = rp.image_kind(p["pony_checkpoint"], False)
         self._before_pictures(kind, rp.JOB_COSTS[kind].seconds * limit)
         negative = _picker_extra_in_english(p["negative_prompt"])
-        found = {"regions": 0}
+        made = {"repaints": 0}  # the passes that reached the card: a stop or a failure halfway is not charged for the rest
 
         def propose(image_path):
             _free_comfyui_models()
-            regions = auto_inpaint.ask_qwen(image_path)[: max(1, limit // variants)]
-            found["regions"] = len(regions)
-            return regions
+            return auto_inpaint.ask_qwen(image_path)[: max(1, limit // variants)]
 
         def repaint(src, mask, fix, seed, stem):
             qa.check_text(fix)
+            made["repaints"] += 1
             return gc.gen_inpaint(fix, negative, p["tier"], None, src, mask, self.run_dir, seed, f"fix_{stem}",
                                   grow=12, adaptive=True, report=self.log, checkpoint=p["pony_checkpoint"])  # fmt: skip
 
@@ -2685,7 +3136,7 @@ class _AgentHost:
         paths = [r["path"] for r in records if r["path"]]
         if bad and not paths:
             raise qa.ToolFailed("; ".join(bad)[:300])
-        return paths, len(records) * found["regions"]
+        return paths, made["repaints"]
 
     def start_comfyui(self):
         if client.is_server_running():
@@ -2739,8 +3190,8 @@ class _AgentHost:
         return f"Card at {done['temp_c']} C after waiting {done['waited_seconds']} s."
 
 
-def _agent_bubble(lines, step, budget, started):
-    head = (f"{prompt_chat.THINKING_MARK} Qwen 執行中：第 {step}/{qa.MAX_STEPS} 步，已生 {budget.used}/{budget.total} 張，"
+def _agent_bubble(lines, step, budget, started, made):
+    head = (f"{prompt_chat.THINKING_MARK} Qwen 執行中：第 {step}/{qa.MAX_STEPS} 步，{qa.counts(made, budget.used, budget.total)}，"
             f"{int(time.time() - started)} 秒")  # fmt: skip
     return {"role": "assistant", "content": "\n\n".join([head, *lines[-6:]])}
 
@@ -2752,6 +3203,17 @@ def _agent_turn(history, shown, task, picture_paths, page, current, budget_size,
 
     if len(task) > prompt_chat.MAX_MESSAGE_CHARS:
         raise gr.Error(f"一則訊息最多 {prompt_chat.MAX_MESSAGE_CHARS} 字，現在是 {len(task)} 字")
+    if len(picture_paths) > chat_images.MAX_ATTACHMENTS:
+        raise gr.Error(f"一則訊息最多附 {chat_images.MAX_ATTACHMENTS} 張圖，現在是 {len(picture_paths)} 張")
+    for path in picture_paths:
+        try:
+            size = os.path.getsize(path)
+        except OSError as exc:
+            raise gr.Error(f"讀不到附的圖：{os.path.basename(path)}（{exc.strerror or exc}）") from exc
+        if size > chat_images.MAX_BYTES:
+            raise gr.Error(
+                f"圖片 {size / 2**20:.0f} MB，超過 {chat_images.MAX_BYTES // 2**20} MB：{os.path.basename(path)}"
+            )
     try:
         qa.check_text(task)
     except gc.UsageError as exc:
@@ -2789,18 +3251,20 @@ def _agent_turn(history, shown, task, picture_paths, page, current, budget_size,
 
     def work():
         try:
+            encoded_images = []
             for path in picture_paths:
                 host.uploads.add(path)
                 tools.add_picture(path)
+                encoded_images.append(auto_inpaint._small_jpeg(path))
             for event in qa.run(task, tools, ask=ask, budget=budget, should_stop=_AGENT_STOP.is_set,
                                 history=prompt_chat.clean_history(history)[-qa.HISTORY_MESSAGES:], run_dir=run_dir,
-                                on_error=broken):  # fmt: skip
+                                on_error=broken, images=encoded_images or None):  # fmt: skip
                 events.put(event)
         except qa.ToolStop as exc:
-            events.put({"type": "done", "stop": qa.STOP_TOOL, "reply": str(exc), "steps": 0, "failed": 0})
+            events.put({"type": "done", "stop": qa.STOP_TOOL, "reply": str(exc), "steps": 0, "tools": 0, "failed": 0})
         except Exception as exc:  # noqa: BLE001 - whatever broke, the page must get an answer, not a frozen bubble
             error_log.record("agent", exc, usage=isinstance(exc, gc.UsageError))
-            events.put({"type": "done", "stop": qa.STOP_MODEL, "reply": f"{type(exc).__name__}：{exc}", "steps": 0, "failed": 1})
+            events.put({"type": "done", "stop": qa.STOP_MODEL, "reply": f"{type(exc).__name__}：{exc}", "steps": 0, "tools": 0, "failed": 1})
 
     lines, wall, step, started, final, action_at = [], [], 0, time.time(), None, 0
     changed, prompt_now = {}, None
@@ -2833,13 +3297,15 @@ def _agent_turn(history, shown, task, picture_paths, page, current, budget_size,
                 prompt_now = event.get("prompt", prompt_now)
                 if event.get("picture"):
                     wall.append(event["picture"])
-            yield _chat_yield(shown + [_agent_bubble(lines, step, budget, started)], updates=updates, prompt=prompt_now,
+            yield _chat_yield(shown + [_agent_bubble(lines, step, budget, started, len(set(wall)))], updates=updates, prompt=prompt_now,
                               wall=list(wall) if wall else None)  # fmt: skip
     finally:
         if final is None:  # the page went away: the task stops after the step it is on
             _AGENT_STOP.set()
     reply = final["reply"] or "任務停止了，Qwen 沒有留下最後的回覆。"
-    notes = [n for n in (qa.report(final, budget.used, budget.total), *lines) if n]  # report is "" when nothing was done
+    # report is "" when nothing was done. The pictures counted are the ones the page showed (drafts, repaints, swapped faces
+    # and OpenCV finishing included); the budget counts card work, so the two differ when a repaint touched several parts.
+    notes = [n for n in (qa.report(final, budget.used, budget.total, made=len(set(wall))), *lines) if n]
     if tools.proposal:
         _AGENT_PATCH["dir"] = tools.proposal["dir"]
         notes.append(f"🔧 修補已備好（{'、'.join(tools.proposal['files'])}）：測試沒有新增失敗，但**只通過離線測試、沒有重現原本的錯誤**。"
@@ -3060,8 +3526,15 @@ import h3_local as _h3_local_choices  # noqa: E402  (module is light: the heavy 
 
 H3_STILL_MODELS = _h3_local_choices.STILL_MODELS
 H3_PEOPLE = _h3_local_choices.PEOPLE_CHOICES
-H3_DESK_TRANSITIONS = ["硬切", "疊化 0.25 秒", "疊化 0.5 秒"]  # director.TRANSITIONS, in menu order
+H3_STILL_SIZES = _h3_local_choices.STILL_SIZES
+import wan_local as _wan_local_choices  # noqa: E402
+
+WAN_SIZE_CHOICES = _wan_local_choices.SIZE_CHOICES
+import ae_motion as _ae_motion  # noqa: E402  (light: AE keyframe animation expressions)
 import director as _director_names  # noqa: E402  (light: data and pure functions)
+import director_pro as _director_pro  # noqa: E402  (light: FFmpeg 9 presets, xfade, FX)
+import whisper_subtitle as _whisper_sub  # noqa: E402  (light: Whisper backend discovery + SRT)
+H3_DESK_TRANSITIONS = list(_director_names.TRANSITIONS)  # full FFmpeg 9 xfade list, in menu order
 import output_dir as od  # noqa: E402  (where this tab writes; a setting, read when needed)
 
 H3_DESK_TEMPLATES = list(_director_names.TEMPLATES)
@@ -3138,7 +3611,7 @@ def write_h3_description_ui(idea, line, gender, line2, others):
             yield text, log_text
 
 
-def generate_h3_still_ui(prompt, model_label, seed, people_label, negative):
+def generate_h3_still_ui(prompt, model_label, seed, people_label, size_label, negative):
     import h3_local
 
     key = next((k for k, v in h3_local.STILL_MODELS.items() if v["label"] == model_label), None)
@@ -3147,6 +3620,11 @@ def generate_h3_still_ui(prompt, model_label, seed, people_label, negative):
     if not (prompt or "").strip():
         raise gr.Error("請輸入圖片描述（中文或英文，人物要是成年人）")
     people = next((k for k, v in h3_local.PEOPLE_CHOICES.items() if v[0] == people_label), 1)
+    size_entry = next(((k, v[1]) for k, v in h3_local.STILL_SIZES.items() if v[0] == size_label), None)
+    if size_entry is None:
+        raise gr.Error("請選一個圖片解析度")
+    size_key, (w, h) = size_entry
+    width, height = (None, None) if size_key == "720x1280" else (w, h)
 
     def start():
         _ensure_comfyui(announce=False)
@@ -3154,8 +3632,8 @@ def generate_h3_still_ui(prompt, model_label, seed, people_label, negative):
 
     def work(log):
         return h3_local.generate_still(
-            prompt, key, seed=int(seed), start=start, translate=h3_local._translator(), people=people,
-            negative=negative or "", log=log,
+            prompt, key, seed=int(seed), width=width, height=height, start=start, translate=h3_local._translator(),
+            people=people, negative=negative or "", log=log,
         )  # fmt: skip
 
     for kind, value in _live(work):
@@ -3165,17 +3643,83 @@ def generate_h3_still_ui(prompt, model_label, seed, people_label, negative):
             meta, log_text = value
             note = "\n\n⚠️ Qwen-Image 的授權是非商用，這張只能做內部測試，不能用在實際廣告。" if meta["license"] else ""
             shown = f"\n\n已自動翻成英文再生成：`{meta['prompt_english']}`" if meta["prompt_original"] else ""
-            yield (meta["output"], f"**完成**：seed {meta['seed']}\n\n檔案：`{meta['output']}`{shown}{note}",
+            yield (meta["output"],
+                   f"**完成**：seed {meta['seed']}｜{meta['width']}×{meta['height']}\n\n檔案：`{meta['output']}`{shown}{note}",
                    meta["prompt_english"], log_text)  # fmt: skip
+
+
+H3_VIDEO_SIZE_AUTO = "自動（跟隨首幀比例；≤0.59 MP 原尺寸不放大）"
+H3_VIDEO_SIZES = {
+    H3_VIDEO_SIZE_AUTO: None,
+    "384×672（直式 9:16，預設｜輕量全身推薦）": (384, 672),
+    "256×256（H3 最低解析度 1:1）": (256, 256),
+    "256×448（H3 最低解析度直式 9:16）": (256, 448),
+    "448×256（H3 最低解析度橫式 16:9）": (448, 256),
+    "576×1024（直式 9:16，高畫質 0.59 MP）": (576, 1024),
+    "768×768（正方形 1:1，高畫質 0.59 MP）": (768, 768),
+    "1024×576（橫式 16:9，高畫質 0.59 MP）": (1024, 576),
+}
+
+
+def _h3_size_label(path, video_size=None):
+    """Human-readable video resolution preview shown on the ② 生成影片 tab."""
+    import h3_local
+
+    chosen = H3_VIDEO_SIZES.get(video_size) if video_size else None
+    if chosen:
+        w, h = chosen
+        mp = round((w * h) / 1_000_000, 2)
+        if not path:
+            return f"📐 **已指定影片解析度：`{w}×{h}`**（`{mp}` MP）"
+        shape = h3_local._image_size(path)
+        if shape:
+            sw, sh = shape
+            warn = ""
+            if abs((w / h) / (sw / sh) - 1) > h3_local.MAX_ASPECT_MISMATCH:
+                warn = "　⚠️ **與首幀比例差很多，畫面可能會被拉伸**（建議選「自動」或相近比例）"
+            return f"📐 **首幀 `{sw}×{sh}` → 影片將調整為 `{w}×{h}`**（`{mp}` MP）{warn}"
+        return f"📐 **已指定影片解析度：`{w}×{h}`**（`{mp}` MP）"
+    if not path:
+        return "📐 **目前預設影片解析度：`384×672`**（輕量全身，約 4.5–5.5 分鐘）"
+    shape = h3_local._image_size(path)
+    if not shape:
+        return "📐 **影片解析度**：讀不到首幀尺寸，將使用預設 **`384×672`**（若無寬高則回退 `576×1024`）"
+    sw, sh = shape
+    w, h, mp = _h3_video_size_args(path)
+    if w and h:
+        return f"📐 **首幀 `{sw}×{sh}` → 影片將輸出 `{w}×{h}`**（`{mp}` MP，原尺寸不放大）"
+    aw, ah = h3_local.auto_size(sw, sh, h3_local.DEFAULT_MEGAPIXELS)
+    return f"📐 **首幀 `{sw}×{sh}` → 影片將輸出 `{aw}×{ah}`**（自動配合比例，≤ {h3_local.DEFAULT_MEGAPIXELS} MP）"
 
 
 def use_still_as_first_frame(path):
     if not path:
         raise gr.Error("先生成一張圖")
-    return path, True  # this picture came out of this tool (screened prompt, safety negatives): the attestation holds
+    return path, True, _h3_size_label(path, H3_VIDEO_SIZE_AUTO)  # this picture came out of this tool
 
 
-def generate_h3_local_ui(image, description, soundscape, static, seed, attest):
+def _h3_video_size_args(path, video_size=None):
+    """Return (width, height, megapixels) for h3_local.generate: an explicit dropdown choice wins; otherwise keep an
+    H3-compatible small first frame (such as 384x672) at its native resolution instead of upscaling it to 0.59 MP."""
+    import h3_local
+
+    chosen = H3_VIDEO_SIZES.get(video_size) if video_size else None
+    if chosen:
+        w, h = chosen
+        mp = max(0.06, round((w * h) / 1_000_000, 2))
+        return w, h, mp
+    shape = h3_local._image_size(path)
+    if shape:
+        sw, sh = shape
+        lo, hi = h3_local.SIZE_RANGE
+        if lo <= sw <= hi and lo <= sh <= hi and sw % h3_local.SIZE_STEP == 0 and sh % h3_local.SIZE_STEP == 0:
+            mp = round((sw * sh) / 1_000_000, 2)
+            if mp <= h3_local.DEFAULT_MEGAPIXELS:
+                return sw, sh, max(0.06, mp)
+    return None, None, h3_local.DEFAULT_MEGAPIXELS
+
+
+def generate_h3_local_ui(image, description, soundscape, static, seed, attest, video_size=None):
     import h3_local
 
     if not image:
@@ -3195,8 +3739,10 @@ def generate_h3_local_ui(image, description, soundscape, static, seed, attest):
 
     def work(log):
         memory_guard.log = log
+        width, height, megapixels = _h3_video_size_args(image, video_size)
         meta = h3_local.generate(
-            image, description, soundscape=soundscape or "", static=bool(static), seed=int(seed), start=start,
+            image, description, soundscape=soundscape or "", static=bool(static), seed=int(seed),
+            width=width, height=height, megapixels=megapixels, start=start,
             translate=h3_local._translator(), log=log, memory_guard=memory_guard,
         )  # fmt: skip
         client.free_vram()  # H3 holds ~13 GB; hand the card back so the next job does not start squeezed
@@ -3208,11 +3754,58 @@ def generate_h3_local_ui(image, description, soundscape, static, seed, attest):
             yield gr.update(), gr.update(), gr.update(), value
         else:
             meta, log_text = value
-            info = (f"**完成**：{meta['seconds_taken']} 秒，{meta['frames']} 幀，seed {meta['seed']}\n\n"
+            info = (f"**完成**：{meta['seconds_taken']} 秒，{meta['width']}×{meta['height']}，{meta['frames']} 幀，seed {meta['seed']}\n\n"
                     f"檔案：`{meta['output']}`\n\n（描述與設定存在同名的 .json；已加進下面的導演台）")  # fmt: skip
             if meta["description_original"]:
                 info += "\n\n已自動把描述翻成英文再生成（台詞沒有動）。"
             yield meta["output"], info, meta["description_used"], log_text
+
+
+def generate_wan_local_ui(image, prompt, negative, size_label, seconds, steps, cfg, seed):
+    import wan_local
+
+    if not image:
+        raise gr.Error("請先上傳首幀圖片")
+    if not (prompt or "").strip():
+        raise gr.Error("請輸入動作與鏡頭描述（中文或英文皆可）")
+    chosen = wan_local.SIZE_CHOICES.get(size_label)
+    width, height = chosen if chosen else (None, None)
+
+    def start():
+        _ensure_comfyui(announce=False)
+        return None
+
+    def work(log):
+        meta = wan_local.generate(
+            image,
+            prompt,
+            negative=negative or "",
+            seconds=float(seconds),
+            seed=int(seed),
+            width=width,
+            height=height,
+            steps=int(steps),
+            cfg=float(cfg),
+            start=start,
+            translate=_h3_local_choices._translator(),
+            log=log,
+        )
+        client.free_vram()
+        log("已請 ComfyUI 卸載 Wan 2.2，把顯存還回去")
+        return meta
+
+    for kind, value in _live(work):
+        if kind == "log":
+            yield gr.update(), gr.update(), gr.update(), value
+        else:
+            meta, log_text = value
+            info = (
+                f"**完成**：{meta['seconds_taken']} 秒，{meta['width']}×{meta['height']}，{meta['frames']} 幀，seed {meta['seed']}\n\n"
+                f"檔案：`{meta['output']}`\n\n（無聲影片；已加進下面的導演台，可在那裡配音或加音樂）"
+            )
+            if meta["prompt_original"]:
+                info += f"\n\n已自動翻成英文再生成：`{meta['prompt_english']}`"
+            yield meta["output"], info, meta["prompt_english"], log_text
 
 
 # --- ③ director's desk (training/director.py) -----------------------------------------------------
@@ -3222,27 +3815,127 @@ def generate_h3_local_ui(image, description, soundscape, static, seed, attest):
 # All state lives in gr.State; every edit goes through director.* (tested), the handlers only wire it to the page.
 
 DIRECTOR_CSS = """
-#qwen-float { position: fixed; right: 16px; bottom: 16px; z-index: 1000; width: min(420px, calc(100vw - 32px));
+#qwen-float { position: fixed; right: 16px; bottom: 16px; z-index: 1000;
+  width: min(860px, calc(100vw - 32px)) !important; min-width: 0 !important;
   background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important;
   flex-direction: column-reverse !important; align-items: flex-end; gap: 8px; pointer-events: none; }
+#qwen-float.hist-collapsed { width: min(520px, calc(100vw - 32px)) !important; }
 #qwen-float > * { pointer-events: auto; }
-#qwen-toggle { width: auto !important; flex: 0 0 auto; border-radius: 999px; box-shadow: 0 4px 14px rgba(0, 0, 0, .25); }
-#qwen-panel { display: none; width: 100%; max-height: 86vh; overflow-y: auto; overflow-x: hidden; padding: 10px; border-radius: 14px;
-  gap: 8px !important; border: 1px solid var(--border-color-primary); background: var(--background-fill-primary);
-  box-shadow: 0 10px 32px rgba(0, 0, 0, .3); }
-#qwen-float.open #qwen-panel { display: flex; }
-#qwen-panel .block { padding: 0 !important; border: none !important; box-shadow: none !important; background: transparent; }
-#qwen-head { align-items: center; flex-wrap: nowrap !important; gap: 6px; }
-#qwen-title { flex: 1 1 auto; }
-#qwen-title p { margin: 0; font-size: 15px; }
-#qwen-chat { border: 1px solid var(--border-color-primary) !important; border-radius: 10px !important; }
-#qwen-input { flex-wrap: nowrap !important; gap: 6px; align-items: stretch; }
-#qwen-where p { margin: 0; font-size: 12px; opacity: .7; }
-#qwen-fill { flex-wrap: nowrap !important; gap: 6px; }
-#qwen-fill button { font-size: 13px; }
-#qwen-settings { border-radius: 10px; overflow-x: hidden !important; max-width: 100%; }
-#qwen-agent { flex-wrap: nowrap !important; gap: 6px; align-items: center; }
-#qwen-agent-more { border-radius: 10px; overflow-x: hidden !important; max-width: 100%; }
+#qwen-toggle { width: auto !important; flex: 0 0 auto; border-radius: 999px; font-weight: 600; padding: 8px 16px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .28); }
+#qwen-panel { display: none; width: 100% !important; min-width: 0 !important; height: min(86vh, 780px);
+  max-height: 88vh; overflow: hidden !important; box-sizing: border-box !important;
+  padding: 0 !important; border-radius: 16px; gap: 0 !important; border: 1px solid var(--border-color-primary);
+  background: var(--background-fill-primary); box-shadow: 0 12px 36px rgba(0, 0, 0, .32); }
+#qwen-float.open #qwen-panel { display: flex !important; flex-direction: row !important;
+  flex-wrap: nowrap !important; align-items: stretch !important; }
+#qwen-panel .block { padding: 0 !important; border: none !important; box-shadow: none !important;
+  background: transparent; overflow: visible !important; }
+#qwen-panel .accordion { overflow: visible !important; }
+#qwen-sidebar { flex: 0 0 248px !important; width: 248px !important; max-width: 248px !important;
+  min-width: 0 !important; height: 100% !important; min-height: 0 !important;
+  display: flex !important; flex-direction: column !important; flex-wrap: nowrap !important;
+  box-sizing: border-box !important;
+  background: var(--background-fill-secondary) !important;
+  border-right: 1px solid var(--border-color-primary) !important; overflow: hidden !important;
+  padding: 0 !important; gap: 0 !important; }
+#qwen-float.hist-collapsed #qwen-sidebar { display: none !important; }
+#qwen-hist-html { height: 100% !important; min-height: 0 !important; width: 100% !important;
+  min-width: 0 !important; display: flex !important; flex-direction: column !important;
+  overflow: hidden !important; padding: 0 !important; }
+#qwen-hist-html > div, #qwen-hist-html .prose { height: 100% !important; min-height: 0 !important;
+  width: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important; }
+.qh-wrap { display: flex; flex-direction: column; height: 100%; padding: 10px 8px 8px; gap: 8px;
+  box-sizing: border-box; }
+.qh-new { width: 100%; border: 1px solid var(--border-color-primary); border-radius: 10px;
+  background: var(--background-fill-primary); color: var(--body-text-color); font-size: 13px; font-weight: 600;
+  padding: 8px 10px; cursor: pointer; text-align: left; transition: background .12s, border-color .12s; }
+.qh-new:hover { border-color: var(--color-accent); background: var(--neutral-100); }
+.qh-tabs { display: flex; gap: 4px; background: var(--background-fill-primary); padding: 3px;
+  border-radius: 9px; border: 1px solid var(--border-color-primary); }
+.qh-tab { flex: 1 1 0; border: none; background: transparent; color: var(--body-text-color-subdued);
+  font-size: 11.5px; font-weight: 600; padding: 5px 4px; border-radius: 7px; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background .12s, color .12s; }
+.qh-tab:hover { color: var(--body-text-color); }
+.qh-tab.active { background: var(--color-accent); color: #fff; }
+.qh-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
+  gap: 2px; padding-right: 2px; }
+.qh-group { font-size: 11px; font-weight: 700; color: var(--body-text-color-subdued);
+  padding: 8px 8px 3px; letter-spacing: .02em; opacity: .82; }
+.qh-group-legacy { margin-top: 6px; border-top: 1px dashed var(--border-color-primary); padding-top: 10px; }
+.qh-item { display: flex; align-items: center; gap: 4px; padding: 7px 8px; border-radius: 9px;
+  cursor: pointer; border: 1px solid transparent; transition: background .12s, border-color .12s; }
+.qh-item:hover { background: rgba(128, 128, 128, .12); }
+.qh-item.active { background: rgba(59, 130, 246, .16); border-color: rgba(59, 130, 246, .45); }
+.qh-item-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.qh-title { font-size: 12.5px; font-weight: 500; color: var(--body-text-color);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+.qh-item.active .qh-title { font-weight: 700; }
+.qh-meta { display: flex; align-items: center; gap: 4px; font-size: 10.5px;
+  color: var(--body-text-color-subdued); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qh-badge { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 999px; line-height: 1.2;
+  flex: 0 0 auto; }
+.qh-b-agent { background: rgba(99, 102, 241, .18); color: #818cf8; }
+.qh-b-chat { background: rgba(16, 185, 129, .18); color: #34d399; }
+.qh-b-legacy { background: rgba(156, 163, 175, .2); color: #9ca3af; }
+.qh-del { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  border: none; background: transparent; color: var(--body-text-color-subdued);
+  padding: 4px; border-radius: 6px; cursor: pointer; opacity: 0;
+  transition: opacity .12s, background .12s, color .12s; }
+.qh-item:hover .qh-del, .qh-item:focus-within .qh-del { opacity: .75; }
+.qh-del:hover { opacity: 1 !important; background: rgba(239, 68, 68, .18); color: #ef4444; }
+.qh-empty { padding: 24px 10px; text-align: center; font-size: 12px; line-height: 1.6;
+  color: var(--body-text-color-subdued); opacity: .82; }
+.qh-foot { font-size: 10.5px; color: var(--body-text-color-subdued); opacity: .75;
+  padding: 6px 6px 2px; border-top: 1px solid var(--border-color-primary); text-align: center; }
+#qwen-hist-cmd { display: none !important; }
+#qwen-main { flex: 1 1 0% !important; width: 0 !important; min-width: 0 !important; max-width: none !important;
+  height: 100% !important; min-height: 0 !important; box-sizing: border-box !important;
+  overflow-y: auto !important; overflow-x: hidden !important; padding: 12px 14px 18px !important;
+  gap: 8px !important; display: flex !important; flex-direction: column !important; flex-wrap: nowrap !important; }
+#qwen-main > * { flex: 0 0 auto !important; min-height: auto !important; min-width: 0 !important;
+  max-width: 100% !important; width: 100% !important; box-sizing: border-box !important; }
+#qwen-chat { min-width: 0 !important; max-width: 100% !important; width: 100% !important; }
+#qwen-head { align-items: center; flex-wrap: nowrap !important; gap: 6px; padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-color-primary); }
+#qwen-hist-toggle { flex: 0 0 auto !important; min-width: 34px !important; padding: 4px 8px !important; }
+#qwen-title { flex: 1 1 auto; min-width: 0; }
+#qwen-title p { margin: 0; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#qwen-clear { display: none !important; }
+#qwen-float.hist-collapsed #qwen-clear { display: inline-flex !important; }
+@media (max-width: 720px) {
+  #qwen-float, #qwen-float.hist-collapsed { width: calc(100vw - 16px) !important; right: 8px; bottom: 8px; }
+  #qwen-float.open #qwen-panel { flex-direction: column !important; flex-wrap: nowrap !important; height: 88vh; }
+  #qwen-sidebar { flex: 0 0 210px !important; width: 100% !important; max-width: 100% !important;
+    height: 210px !important; border-right: none !important;
+    border-bottom: 1px solid var(--border-color-primary) !important; }
+  #qwen-main { flex: 1 1 0% !important; width: 100% !important; height: 0 !important; min-height: 0 !important; }
+}
+#qwen-mode .wrap { gap: 6px !important; flex-wrap: nowrap !important; }
+#qwen-mode label { flex: 1 1 0; min-width: 0; justify-content: center; text-align: center; padding: 7px 8px !important;
+  border-radius: 10px !important; font-size: 12.5px !important; font-weight: 600; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+#qwen-mode-hint { padding: 7px 10px !important; border-radius: 8px; background: var(--background-fill-secondary) !important;
+  border-left: 3px solid var(--color-accent) !important; overflow: visible !important; }
+#qwen-mode-hint p { margin: 0; font-size: 12.5px; line-height: 1.45; }
+#qwen-chat { border: 1px solid var(--border-color-primary) !important; border-radius: 12px !important;
+  overflow: hidden !important; }
+#qwen-chat pre, #qwen-chat code { white-space: pre-wrap !important; word-break: break-word !important;
+  overflow-x: hidden !important; }
+#qwen-quick { flex-wrap: wrap !important; gap: 5px; }
+#qwen-quick button { flex: 0 1 auto !important; min-width: 0 !important; border-radius: 999px !important;
+  font-size: 12px !important; padding: 4px 10px !important; }
+#qwen-input { flex-wrap: nowrap !important; gap: 6px; align-items: center !important; }
+#pz-chat-send, #qwen-stop { height: 42px !important; align-self: center !important; }
+#qwen-chat-opts { padding: 8px 10px !important; border-radius: 10px; border: 1px solid var(--border-color-primary) !important;
+  background: var(--background-fill-secondary) !important; gap: 6px !important; overflow: visible !important; }
+#qwen-chat-opts > * { flex: 0 0 auto !important; overflow: visible !important; }
+#pz-chat-photoreal label { font-size: 12px !important; line-height: 1.4; opacity: .88; white-space: normal !important; }
+#qwen-where p { margin: 0; font-size: 12px; opacity: .75; font-weight: 500; }
+#qwen-fill { flex-wrap: wrap !important; gap: 6px; }
+#qwen-fill button { flex: 1 1 44% !important; min-width: 0 !important; font-size: 12.5px; }
+#qwen-settings { border-radius: 10px; max-width: 100%; }
+#qwen-agent-more { border-radius: 10px; max-width: 100%; }
 .desk-toolbar { background: linear-gradient(90deg, #111827, #1f2937); border-radius: 14px; padding: 8px 14px;
   align-items: center; }
 .desk-toolbar .prose, .desk-toolbar .prose * { color: #f3f4f6 !important; }
@@ -3272,6 +3965,9 @@ DIRECTOR_CSS = """
   --link-text-color: #8ab4ff; --neutral-100: #1f2733; --neutral-200: #263040; --neutral-300: #30363d;
   background: #0b0f14; border-radius: 14px; padding: 8px; color: #e6edf3; gap: 8px; }
 .dk-app .prose, .dk-app .prose * { color: #e6edf3; }
+.dk-app .message { background: #1a2332 !important; color: #e6edf3 !important; border-color: #30363d !important; }
+.dk-app .message pre, .dk-app .message code { background: #0d1117 !important; color: #e6edf3 !important;
+  white-space: pre-wrap !important; word-break: break-word !important; }
 .dk-top { gap: 10px; }
 .dk-brand { flex: 0 0 auto !important; min-width: 120px !important; }
 .dk-brand h3 { margin: 0; white-space: nowrap; }
@@ -3351,6 +4047,18 @@ DIRECTOR_CSS = """
 .dk-razor .dk-v1, .dk-razor .dk-v1 .dk-h { cursor: crosshair; }
 .dk-slot { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: #fbbf24; display: none;
   z-index: 8; pointer-events: none; }
+.dk-snap { position: absolute; top: 0; bottom: 0; width: 1.5px; margin-left: -1px; background: #38bdf8;
+  display: none; z-index: 9; pointer-events: none; box-shadow: 0 0 6px #38bdf8; }
+.dk-wf { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .38; pointer-events: none; }
+.dk-safe-zone { position: absolute; inset: 0; pointer-events: none; z-index: 12; display: none;
+  border: 1px dashed rgba(56, 189, 248, .55); }
+.dk-safe-zone.on { display: block; }
+.dk-safe-zone::after { content: "Reels / TikTok / Shorts 底部安全區（字幕保持在此線上）";
+  position: absolute; left: 0; right: 0; bottom: 0; height: 25%;
+  background: rgba(244, 63, 94, .18); border-top: 2px dashed rgba(244, 63, 94, .85);
+  color: #fecdd3; font-size: 11px; display: flex; align-items: flex-start; justify-content: center;
+  padding-top: 6px; text-shadow: 0 1px 2px #000; }
+.dk-mon-wrap { position: relative; }
 .dk-tr { position: absolute; top: 50%; transform: translate(-50%, -50%); color: #fbbf24; font-size: 12px; z-index: 5;
   pointer-events: none; text-shadow: 0 0 3px #000; }
 .dk-empty { position: absolute; inset: 0; display: flex; align-items: center; padding-left: 14px; color: #9aa4b2;
@@ -3359,6 +4067,66 @@ DIRECTOR_CSS = """
 .dk-foot { color: #9aa4b2; font-size: 12px; padding: 5px 8px; }
 .dk-tip { position: fixed; z-index: 1000; pointer-events: none; background: #111827; color: #fff; font-size: 12px;
   padding: 3px 7px; border-radius: 6px; border: 1px solid #374151; display: none; }
+
+/* --- AI Image Lab global UX & visual hierarchy --- */
+.gradio-container { max-width: 1520px !important; margin: 0 auto !important; padding-bottom: 76px !important; }
+#lab-header { background: linear-gradient(135deg, var(--background-fill-secondary), var(--background-fill-primary));
+  border: 1px solid var(--border-color-primary); border-radius: 14px; padding: 14px 20px !important;
+  margin-bottom: 10px !important; box-shadow: 0 2px 10px rgba(0, 0, 0, .05); }
+#lab-header .prose { max-width: none !important; }
+#lab-header .lab-head-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px 18px; }
+#lab-header .lab-brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+#lab-header .lab-brand h1 { margin: 0 !important; font-size: 1.4rem !important; font-weight: 750;
+  letter-spacing: -.01em; line-height: 1.2; }
+#lab-header .lab-brand-sub { font-size: .88rem; opacity: .72; }
+#lab-header .lab-pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#lab-header .lab-pill { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; line-height: 1.35;
+  padding: 4px 10px; border-radius: 999px; background: var(--background-fill-primary);
+  border: 1px solid var(--border-color-primary); color: var(--body-text-color); }
+#lab-header .lab-pill code { font-size: .78rem; padding: 0 3px; }
+#lab-main-tabs > .tab-wrapper, #lab-main-tabs > .tab-wrapper > .tab-container {
+  overflow: visible !important; height: auto !important; }
+#lab-main-tabs > .tab-nav, #lab-main-tabs > [role="tablist"],
+#lab-main-tabs > .tab-wrapper [role="tablist"] {
+  gap: 6px !important; padding: 6px 8px !important; border-radius: 12px;
+  background: var(--background-fill-secondary); border: 1px solid var(--border-color-primary);
+  margin-bottom: 10px !important; flex-wrap: wrap !important; align-items: center; }
+#lab-main-tabs > .tab-nav > button, #lab-main-tabs > [role="tablist"] > button,
+#lab-main-tabs > .tab-wrapper [role="tablist"] > button {
+  font-size: .93rem !important; font-weight: 650 !important; padding: 7px 14px !important;
+  margin: 1px 0 !important; line-height: 1.35 !important; border-radius: 9px !important;
+  border: 1px solid transparent !important; transition: background .15s, color .15s, border-color .15s; }
+#lab-main-tabs > .tab-nav > button.selected, #lab-main-tabs > [role="tablist"] > button[aria-selected="true"],
+#lab-main-tabs > .tab-wrapper [role="tablist"] > button[aria-selected="true"] {
+  background: var(--background-fill-primary) !important;
+  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--border-color-primary)) !important;
+  color: var(--color-accent) !important; box-shadow: 0 1px 4px rgba(0, 0, 0, .08); }
+.lab-sub-tabs > .tab-nav, .lab-sub-tabs > [role="tablist"],
+.lab-sub-tabs > .tab-wrapper [role="tablist"] {
+  gap: 4px !important; margin-bottom: 8px !important; flex-wrap: wrap !important; }
+.lab-sub-tabs > .tab-nav > button, .lab-sub-tabs > [role="tablist"] > button,
+.lab-sub-tabs > .tab-wrapper [role="tablist"] > button {
+  font-size: .88rem !important; font-weight: 550 !important; padding: 6px 12px !important;
+  border-radius: 8px !important; }
+.block.lab-intro, div.lab-intro { padding: 8px 14px !important; border-radius: 10px;
+  background: var(--background-fill-secondary) !important;
+  border: 1px solid var(--border-color-primary) !important;
+  border-left: 4px solid var(--color-accent) !important; margin-bottom: 8px !important; }
+.lab-intro .lab-intro, .lab-intro > .prose, .lab-intro .md { padding: 0 !important; margin: 0 !important;
+  border: none !important; background: transparent !important; box-shadow: none !important; }
+.lab-intro p { margin: 0 !important; font-size: .88rem; line-height: 1.48; }
+.lab-warn { padding: 8px 12px !important; border-radius: 9px; background: rgba(245, 158, 11, .09) !important;
+  border: 1px solid rgba(245, 158, 11, .32) !important; margin-bottom: 8px !important; }
+.lab-warn p { margin: 0 !important; font-size: .84rem; line-height: 1.45; }
+.lab-card { border: 1px solid var(--border-color-primary) !important; border-radius: 12px !important;
+  padding: 14px !important; background: var(--background-fill-secondary) !important; gap: 10px !important; }
+.lab-toolbar { border: 1px solid var(--border-color-primary); border-radius: 11px; padding: 8px 12px;
+  background: var(--background-fill-secondary); align-items: center; margin-bottom: 8px; }
+.lab-step { margin: 6px 0 2px !important; }
+.lab-step h3 { margin: 0 !important; font-size: 1rem !important; font-weight: 700 !important; }
+.lab-primary button, button.lab-primary { min-height: 44px; font-weight: 700 !important; font-size: .96rem !important;
+  border-radius: 10px !important; }
 """
 
 # The timeline's editing in the page: drags and clicks on the blocks of director.timeline_html become one JSON command
@@ -3407,6 +4175,29 @@ const showSlot = (x, skip) => { const t = tl(); if (!t) return 0; const slot = t
     const r = ref.getBoundingClientRect(); left = (k < list.length ? r.left : r.right) - lane.getBoundingClientRect().left; }
   slot.style.left = left + 'px'; slot.style.display = 'block'; return k; };
 const hideSlot = () => { const s = element.querySelector('.dk-slot'); if (s) s.style.display = 'none'; };
+const snapTargets = (skip) => {
+  const pts = [0, S.ph || 0];
+  element.querySelectorAll('.dk-b[data-track]').forEach(x => {
+    if (x === skip) return;
+    pts.push(+x.dataset.start, +x.dataset.end);
+  });
+  return pts;
+};
+const snapTime = (t, skip, p) => {
+  const thresh = Math.min(0.25, 10 / Math.max(p, 10));
+  let best = t, bestD = thresh, hit = null;
+  for (const pt of snapTargets(skip)) {
+    const d = Math.abs(t - pt);
+    if (d < bestD) { bestD = d; best = pt; hit = pt; }
+  }
+  const elSnap = element.querySelector('.dk-snap');
+  if (elSnap) {
+    if (hit !== null) { elSnap.style.left = (74 + hit * p) + 'px'; elSnap.style.display = 'block'; }
+    else elSnap.style.display = 'none';
+  }
+  return best;
+};
+const hideSnap = () => { const s = element.querySelector('.dk-snap'); if (s) s.style.display = 'none'; };
 const selectedV1 = () => { const b = element.querySelector('.dk-b.dk-v1.dk-sel'); return b ? +b.dataset.index : null; };
 const removeSelection = () => {
   if (S.pick) { send({ op: 'remove_block', track: S.pick.track, index: S.pick.index }); S.pick = null; return; }
@@ -3468,15 +4259,19 @@ element.addEventListener('pointerdown', (e) => {
     const ds = dx / p;
     if (mode === 'move') { b.style.transform = `translateX(${dx}px)`; b.classList.add('dk-drag');
       if (track === 'V1') { showSlot(ev.clientX, b); showTip(ev, '放開＝移到這裡'); }
-      else showTip(ev, `開始 ${Math.max(0, start + ds).toFixed(1)} 秒`); }
-    else if (mode === 'out') { b.style.width = Math.max(6, w0 + dx - 2) + 'px';
-      showTip(ev, `長度 ${Math.max(0, end - start + ds).toFixed(1)} 秒`); }
-    else { b.style.left = (left0 + dx) + 'px'; b.style.width = Math.max(6, w0 - dx - 2) + 'px';
-      showTip(ev, `長度 ${Math.max(0, end - start - ds).toFixed(1)} 秒`); }
+      else { const sn = snapTime(Math.max(0, start + ds), b, p); showTip(ev, `開始 ${sn.toFixed(1)} 秒`); } }
+    else if (mode === 'out') {
+      const sn = track !== 'V1' ? snapTime(end + ds, b, p) : end + ds;
+      b.style.width = Math.max(6, (sn - start) * p - 2) + 'px';
+      showTip(ev, `長度 ${Math.max(0, sn - start).toFixed(1)} 秒`); }
+    else {
+      const sn = track !== 'V1' ? snapTime(start + ds, b, p) : start + ds;
+      b.style.left = (sn * p) + 'px'; b.style.width = Math.max(6, (end - sn) * p - 2) + 'px';
+      showTip(ev, `長度 ${Math.max(0, end - sn).toFixed(1)} 秒`); }
   };
   const up = (ev) => {
     b.removeEventListener('pointermove', move); b.removeEventListener('pointerup', up);
-    b.removeEventListener('pointercancel', up); hideTip(); hideSlot();
+    b.removeEventListener('pointercancel', up); hideTip(); hideSlot(); hideSnap();
     dx = ev.clientX - x0; if (Math.abs(dx) >= 4) moved = true;  // a quick flick may send no pointermove at all
     if (!moved) {
       element.querySelectorAll('.dk-b.dk-sel').forEach(x => { if (x.dataset.track !== 'V1') x.classList.remove('dk-sel'); });
@@ -3493,7 +4288,13 @@ element.addEventListener('pointerdown', (e) => {
       else send({ op: 'trim', index, edge: mode, delta: ds });
     } else {
       let s = start, en = end;
-      if (mode === 'move') { s += ds; en += ds; } else if (mode === 'in') s += ds; else en += ds;
+      if (mode === 'move') {
+        const len = end - start;
+        s = snapTime(start + ds, b, p);
+        en = s + len;
+      } else if (mode === 'in') s = snapTime(start + ds, b, p);
+      else en = snapTime(end + ds, b, p);
+      hideSnap();
       S.pick = { track, index }; send({ op: 'span', track, index, start: s, end: en });
     }
   };
@@ -3512,6 +4313,13 @@ element.addEventListener('dragover', (e) => { if (S.media === null) return; e.pr
   e.dataTransfer.dropEffect = 'copy'; tl()?.classList.add('dk-drop-on'); showSlot(e.clientX, null); });
 element.addEventListener('dragleave', (e) => { if (!element.contains(e.relatedTarget)) {
   tl()?.classList.remove('dk-drop-on'); hideSlot(); } });
+element.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey && !e.metaKey) return;
+  if (!e.target.closest('.dk-scroll')) return;
+  e.preventDefault();
+  S.pps = Math.max(6, Math.min(400, pps() * (e.deltaY < 0 ? 1.18 : 1 / 1.18)));
+  apply();
+}, { passive: false });
 element.addEventListener('drop', (e) => { if (S.media === null) return; e.preventDefault();
   const [k] = slotAt(e.clientX, null); tl()?.classList.remove('dk-drop-on'); hideSlot();
   send({ op: 'add', media: S.media, to: k }); S.media = null; });
@@ -3561,12 +4369,74 @@ if (!window.__dkGlobal) {
 QWEN_FLOAT_JS = r"""
 if (!window.__qwenFloat) {
   window.__qwenFloat = true;
-  document.addEventListener('click', (e) => {
-    const hit = e.target.closest && e.target.closest('#qwen-toggle, #qwen-close');
-    if (!hit) return;
+  const applySidebar = () => {
     const box = document.querySelector('#qwen-float');
     if (!box) return;
-    if (hit.id === 'qwen-close') box.classList.remove('open'); else box.classList.toggle('open');
+    let collapsed = false;
+    try { collapsed = localStorage.getItem('qwenHistCollapsed') === '1'; } catch (_) {}
+    box.classList.toggle('hist-collapsed', collapsed);
+  };
+  applySidebar();
+  setTimeout(applySidebar, 150);
+  const sendHistCmd = (cmd) => {
+    const tb = document.querySelector('#qwen-hist-cmd textarea, #qwen-hist-cmd input');
+    if (!tb) return;
+    cmd.n = Date.now() + Math.random();
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(tb), 'value').set;
+    setter.call(tb, JSON.stringify(cmd));
+    tb.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  document.addEventListener('click', (e) => {
+    const toggleHit = e.target.closest && e.target.closest('#qwen-toggle, #qwen-close, #qwen-hist-toggle');
+    if (toggleHit) {
+      const box = document.querySelector('#qwen-float');
+      if (!box) return;
+      if (toggleHit.id === 'qwen-close') {
+        box.classList.remove('open');
+      } else if (toggleHit.id === 'qwen-hist-toggle') {
+        const next = !box.classList.contains('hist-collapsed');
+        box.classList.toggle('hist-collapsed', next);
+        try { localStorage.setItem('qwenHistCollapsed', next ? '1' : '0'); } catch (_) {}
+      } else {
+        box.classList.toggle('open');
+        applySidebar();
+      }
+      return;
+    }
+    const delBtn = e.target.closest && e.target.closest('#qwen-hist-html .qh-del');
+    if (delBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cid = delBtn.getAttribute('data-del');
+      if (cid && window.confirm('確定要刪除這段對話紀錄嗎？（已存的附圖不會刪除）')) {
+        sendHistCmd({ op: 'delete', id: cid });
+      }
+      return;
+    }
+    const newBtn = e.target.closest && e.target.closest('#qwen-hist-html .qh-new');
+    if (newBtn) {
+      sendHistCmd({ op: 'new' });
+      return;
+    }
+    const tabBtn = e.target.closest && e.target.closest('#qwen-hist-html .qh-tab');
+    if (tabBtn) {
+      const filt = tabBtn.getAttribute('data-filter');
+      if (filt) sendHistCmd({ op: 'filter', value: filt });
+      return;
+    }
+    const row = e.target.closest && e.target.closest('#qwen-hist-html .qh-item');
+    if (row) {
+      const cid = row.getAttribute('data-id');
+      if (cid) sendHistCmd({ op: 'open', id: cid });
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const row = e.target.closest && e.target.closest('#qwen-hist-html .qh-item');
+    if (!row || (e.target.closest && e.target.closest('.qh-del'))) return;
+    e.preventDefault();
+    const cid = row.getAttribute('data-id');
+    if (cid) sendHistCmd({ op: 'open', id: cid });
   });
 }
 """
@@ -3609,7 +4479,9 @@ const blocks = () => { const t = tlRoot();
   return t ? [...t.querySelectorAll('.dk-b.dk-v1')].sort((a, b) => a.dataset.index - b.dataset.index) : []; };
 const info = (b) => ({ index: +b.dataset.index, start: +b.dataset.start, end: +b.dataset.end, kind: b.dataset.kind,
   tin: +b.dataset.trimIn, tout: +b.dataset.trimOut, name: b.dataset.name, secs: +b.dataset.secs,
-  trans: b.dataset.trans, thumb: b.dataset.thumb, sel: b.classList.contains('dk-sel') });
+  trans: b.dataset.trans, thumb: b.dataset.thumb, sel: b.classList.contains('dk-sel'),
+  speed: parseFloat(b.dataset.speed || '1') || 1, hflip: b.dataset.hflip === '1',
+  mute: b.dataset.mute === '1', color: b.dataset.color || '無', cssFilter: b.dataset.cssFilter || '' });
 const sel = () => { const b = blocks().find(x => x.classList.contains('dk-sel')); return b ? info(b) : null; };
 const send = (cmd) => { if (window.__dkSend) window.__dkSend(cmd); };
 const tabButton = (label) => [...document.querySelectorAll('button[role=tab]')].find(x => x.textContent.trim() === label);
@@ -3626,10 +4498,26 @@ function paintTransport() {
   box.querySelector('.dkt-name').textContent = c ? ('來源 · ' + c.name) : '來源 · （點時間軸或鏡頭清單選一個片段）';
   box.querySelector('[data-t="play"]').textContent = v && !v.paused ? '⏸' : '▶';
   box.querySelector('[data-t="loop"]').classList.toggle('on', !!S.loop);
+  const sz = box.querySelector('[data-t="safe"]'); if (sz) sz.classList.toggle('on', !!S.safeZone);
   const dur = v && isFinite(v.duration) ? v.duration : 0;
-  box.querySelector('.dkt-time').textContent = tc(v ? v.currentTime : 0) + ' / ' + tc(dur);
+  const spdBadge = (c && Math.abs(c.speed - 1) > 0.01) ? ` · ${c.speed}×` : '';
+  box.querySelector('.dkt-time').textContent = tc(v ? v.currentTime : 0) + ' / ' + tc(dur) + spdBadge;
   box.querySelector('.dkt-in').textContent = tc(c && c.kind === 'video' ? c.tin : 0);
   box.querySelector('.dkt-out').textContent = tc(c && c.kind === 'video' ? c.tout : dur);
+  if (v) {
+    v.style.filter = (c && c.cssFilter) ? c.cssFilter : '';
+    v.style.transform = (c && c.hflip) ? 'scaleX(-1)' : '';
+    if (c && c.kind === 'video') {
+      if (Math.abs(v.playbackRate - c.speed) > 0.01) v.playbackRate = c.speed;
+      v.muted = !!c.mute;
+    }
+  }
+  const srcHost = document.querySelector('#dk-source');
+  if (srcHost) {
+    let ov = srcHost.querySelector('.dk-safe-zone');
+    if (!ov) { srcHost.style.position = 'relative'; ov = el('div', 'dk-safe-zone'); srcHost.appendChild(ov); }
+    ov.classList.toggle('on', !!S.safeZone);
+  }
 }
 function ensureTransport() {
   const host = document.querySelector('#dk-transport'); if (!host || host.querySelector('.dkt')) return;
@@ -3641,6 +4529,8 @@ function ensureTransport() {
     + '<button data-t="end" title="跳到片段結尾（End）">⏭</button>'
     + '<span class="dkt-time"></span><span class="dkt-spacer"></span>'
     + '<span class="dkt-io">入 <b class="dkt-in"></b> 出 <b class="dkt-out"></b></span>'
+    + '<button data-t="safe" title="顯示／隱藏 9:16 社群平台安全區導引">⊞</button>'
+    + '<button data-t="snap" title="擷取目前畫面為 PNG 圖片（Export Frame）">📸</button>'
     + '<button data-t="loop" title="循環播放這個片段">🔁</button></div></div>';
   if (!host.__dkClick) { host.__dkClick = true;
     host.addEventListener('click', (e) => { const b = e.target.closest('[data-t]');
@@ -3659,9 +4549,23 @@ const T = {
   end() { const v = video(), c = sel();
     if (v) v.currentTime = Math.max(0, (c && c.kind === 'video' ? c.tout : (v.duration || 0)) - 1 / FPS); },
   loop() { S.loop = !S.loop; paintTransport(); },
+  safe() { S.safeZone = !S.safeZone; paintTransport(); },
+  snap() {
+    const v = video(); if (!v || !v.videoWidth) return;
+    const cv = document.createElement('canvas'); cv.width = v.videoWidth; cv.height = v.videoHeight;
+    const ctx = cv.getContext('2d'); const c = sel();
+    if (c && c.cssFilter) ctx.filter = c.cssFilter;
+    if (c && c.hflip) { ctx.translate(cv.width, 0); ctx.scale(-1, 1); }
+    ctx.drawImage(v, 0, 0, cv.width, cv.height);
+    const a = document.createElement('a'); a.href = cv.toDataURL('image/png');
+    a.download = `frame_${(c ? c.name : 'clip').replace(/\.[^.]+$/, '')}_${v.currentTime.toFixed(2)}s.png`;
+    a.click();
+  },
   scrub(t) { const total = +(tlRoot() ? tlRoot().dataset.total : 0); t = clamp(t, 0, total || t); S.ph = t;
     const c = sel(), v = video();
-    if (c && c.kind === 'video' && v && t >= c.start && t < c.end && srcMatches(v, c)) v.currentTime = c.tin + (t - c.start);
+    if (c && c.kind === 'video' && v && t >= c.start && t < c.end && srcMatches(v, c)) {
+      v.currentTime = c.tin + (t - c.start) * c.speed;
+    }
     refresh(); },
   seekGlobal(t, forceIndex) { const total = +(tlRoot() ? tlRoot().dataset.total : 0); t = clamp(t, 0, total || t);
     const all = blocks().map(info);
@@ -3671,7 +4575,7 @@ const T = {
     S.ph = t;
     const c = sel(), v = video();
     if (hit && c && hit.index === c.index) {
-      if (v && hit.kind === 'video' && srcMatches(v, hit)) v.currentTime = hit.tin + (t - hit.start);
+      if (v && hit.kind === 'video' && srcMatches(v, hit)) v.currentTime = hit.tin + (t - hit.start) * hit.speed;
     } else if (hit) { S.pendingT = t; S.pendingIdx = hit.index; S.pendingAt = Date.now(); showTab('來源');
       send({ op: 'select', index: hit.index }); }
     refresh(); },
@@ -3683,7 +4587,7 @@ function onTime() {
   if (!v || !c || c.kind !== 'video' || !srcMatches(v, c)) { paintTransport(); return; }
   if (!v.paused && v.currentTime >= c.tout - 0.02) {
     if (S.loop) v.currentTime = c.tin; else { v.pause(); v.currentTime = Math.max(c.tin, c.tout - 1 / FPS); } }
-  S.ph = c.start + clamp(v.currentTime - c.tin, 0, c.tout - c.tin);
+  S.ph = c.start + clamp((v.currentTime - c.tin) / c.speed, 0, c.end - c.start);
   const sc = window.__dkRoot ? window.__dkRoot.querySelector('.dk-scroll') : null, t = tlRoot();
   if (sc && t && !v.paused) { const x = 74 + parseFloat(t.style.getPropertyValue('--pps') || 40) * S.ph;
     if (x < sc.scrollLeft + 80 || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = Math.max(0, x - 120); }
@@ -3701,7 +4605,7 @@ function settle() {
   if (!v || v.readyState < 1 || !srcMatches(v, c)) return;
   const key = [c.index, c.tin, c.tout, c.name].join('|');
   if (mine) {
-    v.currentTime = c.tin + clamp(S.pendingT - c.start, 0, c.tout - c.tin); S.pendingT = null; S.selKey = key;
+    v.currentTime = c.tin + clamp((S.pendingT - c.start) * c.speed, 0, c.tout - c.tin); S.pendingT = null; S.selKey = key;
   } else if (key !== S.selKey && !(waiting && S.pendingT !== null)) { S.selKey = key; v.currentTime = c.tin; }
 }
 function bindVideo() {
@@ -3987,6 +4891,22 @@ def _has_card(text1, text2, seconds):
     return float(seconds or 0) > 0 and bool((text1 or "").strip() or (text2 or "").strip())
 
 
+def _desk_waveforms(timeline, tracks, music):
+    """Collect cached waveform peaks (fast once computed) for A1/A2/A3 blocks."""
+    waveforms = {}
+    for item in timeline or []:
+        p = item.get("path")
+        if p and item.get("kind") == "video" and p not in waveforms:
+            waveforms[p] = _director_pro.audio_waveform_peaks(p, bars=48)
+    for sfx in (tracks or DESK_EMPTY_TRACKS).get("sfx", []):
+        p = sfx.get("path")
+        if p and p not in waveforms:
+            waveforms[p] = _director_pro.audio_waveform_peaks(p, bars=32)
+    if music and os.path.isfile(music):
+        waveforms[os.path.basename(music)] = _director_pro.audio_waveform_peaks(music, bars=96)
+    return waveforms
+
+
 def _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, play=None):
     """Everything the desk shows: state, the clip strip, the multi-track view, the summary, the inspector and (when
     the selection changed) what to play."""
@@ -3997,7 +4917,8 @@ def _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, play=None):
     has_title, has_end = _has_card(t1, t2, ts), _has_card(e1, e2, es)
     seconds = _clip_seconds()
     segs, total = director.layout(timeline, seconds, float(ts or 0), float(es or 0), has_title, has_end)
-    html = director.timeline_html(segs, total, tracks, os.path.basename(music) if music else None, sel, _file_url)
+    wfs = _desk_waveforms(timeline, tracks, music)
+    html = director.timeline_html(segs, total, tracks, os.path.basename(music) if music else None, sel, _file_url, wfs)
     counts = f"文字 {len(tracks['texts'])}｜疊圖 {len(tracks['overlays'])}｜音效 {len(tracks['sfx'])}"
     summary = (f"{len(timeline)} 支片段｜{counts}｜預估總長 **{total:.1f} 秒**" if timeline
                else "還沒有片段")  # fmt: skip
@@ -4005,8 +4926,23 @@ def _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, play=None):
     trim_in, trim_out = gr.update(visible=False), gr.update(visible=False)
     if sel is not None and 0 <= sel < len(timeline):
         item = timeline[sel]
+        fx = _director_pro.normalize_clip_fx(item)
         first = sel == 0 and not has_title
-        info = f"**選中**：{_number(sel + 1)} `{item['name']}`" + ("\n\n第一支前面沒有片頭，進場轉場用不到" if first else "")
+        fx_notes = []
+        if abs(fx["speed"] - 1.0) >= 1e-3:
+            fx_notes.append(f"{fx['speed']:g}×")
+        if fx["reverse"]:
+            fx_notes.append("倒放")
+        if fx["fit"] != _director_pro.DEFAULT_FIT:
+            fx_notes.append(fx["fit"])
+        if _director_pro.has_custom_color(fx):
+            fx_notes.append(f"調色：{fx['color_preset']}" if fx["color_preset"] != "無" else "自訂調色")
+        if fx["mute"]:
+            fx_notes.append("靜音")
+        extra_note = ("　｜　" + " · ".join(fx_notes)) if fx_notes else ""
+        info = f"**選中**：{_number(sel + 1)} `{item['name']}`{extra_note}" + (
+            "\n\n第一支前面沒有片頭，進場轉場用不到" if first else ""
+        )
         transition = gr.update(value=item["transition"], interactive=not first)
         if item.get("kind") == "image":
             image_secs = gr.update(visible=True, value=item.get("seconds") or 3.0)
@@ -4187,17 +5123,20 @@ def _with_track(tracks, key, entry):
 
 
 @_show_usage_errors
-def desk_add_text(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, text, start, end, position, size):
-    entry = {"text": text, "start": float(start or 0), "end": float(end or 0), "position": position, "size": size}
+def desk_add_text(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, text, start, end, position, size,
+                  anim="淡入淡出", style="經典白字黑邊"):
+    entry = {"text": text, "start": float(start or 0), "end": float(end or 0), "position": position, "size": size,
+             "anim": anim or "無", "style": style or _ae_motion.DEFAULT_TEXT_STYLE}
     return _desk(timeline, sel, _with_track(tracks, "texts", entry), t1, t2, ts, e1, e2, es, music, gr.update())
 
 
 @_show_usage_errors
-def desk_add_overlay(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, path, start, end, position, scale):
+def desk_add_overlay(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, path, start, end, position, scale,
+                     anim="無"):
     if not path:
         raise gr.Error("先選一張圖（到左邊「匯入」上傳 png／jpg，或用①生成的圖）")
     entry = {"path": path, "start": float(start or 0), "end": float(end or 0), "position": position,
-             "scale": float(scale)}  # fmt: skip
+             "scale": float(scale), "anim": anim or "無"}  # fmt: skip
     return _desk(timeline, sel, _with_track(tracks, "overlays", entry), t1, t2, ts, e1, e2, es, music, gr.update())
 
 
@@ -4349,26 +5288,232 @@ def desk_plan_apply(plan, timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, 
     return (*view, t1, t2, ts, e1, e2, es, history, None, gr.update(interactive=False))
 
 
-def render_cut_ui(timeline, tracks, t1, t2, ts, e1, e2, es, music, music_db, music_fade, bed, ai_label):
+@_show_usage_errors
+def desk_apply_clip_fx(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, speed, reverse, fit, hflip, motion="無"):
+    import director
+
+    if sel is None or not timeline or not (0 <= sel < len(timeline)):
+        raise gr.Error("先在時間軸點選一個片段")
+    timeline = director.timeline_set_fx(
+        timeline, sel, speed=speed, reverse=bool(reverse), fit=fit, hflip=bool(hflip), motion=motion or "無",
+    )
+    gr.Info("已套用片段速度／畫面／鏡頭動態設定")
+    return _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, gr.update())
+
+
+@_show_usage_errors
+def desk_apply_color(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music,
+                     color_preset, brightness, contrast, saturation, sharpen, vignette, denoise):
+    import director
+
+    if sel is None or not timeline or not (0 <= sel < len(timeline)):
+        raise gr.Error("先在時間軸點選一個片段")
+    timeline = director.timeline_set_fx(
+        timeline, sel, color_preset=color_preset, brightness=brightness, contrast=contrast,
+        saturation=saturation, sharpen=sharpen, vignette=bool(vignette), denoise=bool(denoise),
+    )
+    gr.Info("已套用調色到這個片段（監看器會即時預覽）")
+    return _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, gr.update())
+
+
+@_show_usage_errors
+def desk_apply_color_all(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music,
+                         color_preset, brightness, contrast, saturation, sharpen, vignette, denoise):
+    import director
+
+    if not timeline:
+        raise gr.Error("時間軸是空的")
+    timeline = director.timeline_apply_color_all(
+        timeline, color_preset=color_preset, brightness=brightness, contrast=contrast,
+        saturation=saturation, sharpen=sharpen, vignette=bool(vignette), denoise=bool(denoise),
+    )
+    gr.Info("已將目前調色套用到所有片段")
+    return _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, gr.update())
+
+
+def desk_reset_color(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music):
+    import director
+
+    defaults = _director_pro.DEFAULT_FX
+    if sel is not None and timeline and 0 <= sel < len(timeline):
+        timeline = director.timeline_set_fx(
+            timeline, sel, color_preset=defaults["color_preset"], brightness=defaults["brightness"],
+            contrast=defaults["contrast"], saturation=defaults["saturation"], sharpen=defaults["sharpen"],
+            vignette=defaults["vignette"], denoise=defaults["denoise"],
+        )
+    view = _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, gr.update())
+    return (*view, "無", 0.0, 1.0, 1.0, 0.0, False, False)
+
+
+@_show_usage_errors
+def desk_apply_audio(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, vol_db, mute, fade_in, fade_out):
+    import director
+
+    if sel is None or not timeline or not (0 <= sel < len(timeline)):
+        raise gr.Error("先在時間軸點選一個片段")
+    timeline = director.timeline_set_fx(
+        timeline, sel, volume_db=vol_db, mute=bool(mute), fade_in=fade_in, fade_out=fade_out,
+    )
+    gr.Info("已套用片段音訊設定")
+    return _desk(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, gr.update())
+
+
+@_show_usage_errors
+def desk_import_srt(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music, srt_file, srt_text, position, size,
+                    anim="淡入淡出", style="半透黑底條"):
+    import director
+
+    raw = (srt_text or "").strip()
+    if srt_file:
+        path = srt_file if isinstance(srt_file, str) else getattr(srt_file, "name", "")
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8-sig", errors="replace") as f:
+                raw = f.read()
+    entries = _director_pro.parse_srt(raw, position=position or "下方", size=size or "中")
+    for e in entries:
+        e["anim"] = anim or "無"
+        e["style"] = style or _ae_motion.DEFAULT_TEXT_STYLE
+    new = {k: list(v) for k, v in (tracks or DESK_EMPTY_TRACKS).items()}
+    new["texts"].extend(entries)
+    director.check_tracks(new["texts"], new["overlays"], new["sfx"])
+    gr.Info(f"已匯入 {len(entries)} 句字幕到文字軌")
+    return _desk(timeline, sel, new, t1, t2, ts, e1, e2, es, music, gr.update())
+
+
+@_show_usage_errors
+def desk_whisper_clip(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music,
+                      language, model_size, backend, model_path, allow_download, position, size, anim, style):
+    import director
+
+    if sel is None or not timeline or not (0 <= sel < len(timeline)):
+        raise gr.Error("先在時間軸點選一個有聲音的片段")
+    item = timeline[sel]
+    if item.get("kind") != "video":
+        raise gr.Error("只有影片片段才能做語音辨識")
+    seconds = _clip_seconds()
+    has_title = _has_card(t1, t2, ts)
+    segs, _ = director.layout(timeline, seconds, float(ts or 0), float(es or 0), has_title, _has_card(e1, e2, es))
+    seg = next((s for s in segs if s.get("index") == sel), None)
+    offset = seg["start"] if seg else 0.0
+    tin, tout = director.item_span(item, seconds)
+    fx = _director_pro.normalize_clip_fx(item)
+    res = _whisper_sub.transcribe_media(
+        item["path"], language=language, model_size=model_size, backend=backend,
+        model_path=(model_path or "").strip() or None, allow_download=bool(allow_download),
+        position=position or "下方", size=size or "中", anim=anim or "淡入淡出", style=style or "半透黑底條",
+        trim_in=tin, trim_span=tout - tin, time_offset=offset, speed=fx["speed"],
+    )
+    new = {k: list(v) for k, v in (tracks or DESK_EMPTY_TRACKS).items()}
+    new["texts"].extend(res["entries"])
+    director.check_tracks(new["texts"], new["overlays"], new["sfx"])
+    view = _desk(timeline, sel, new, t1, t2, ts, e1, e2, es, music, gr.update())
+    info = f"✔ Whisper（{res['backend']}／{res['language']}）產生 **{len(res['entries'])}** 句字幕並加入文字軌"
+    return (*view, res["srt"], info)
+
+
+@_show_usage_errors
+def desk_whisper_all(timeline, sel, tracks, t1, t2, ts, e1, e2, es, music,
+                     language, model_size, backend, model_path, allow_download, position, size, anim, style):
+    import director
+
+    if not timeline:
+        raise gr.Error("時間軸是空的")
+    res = _whisper_sub.transcribe_timeline(
+        timeline, _clip_seconds(), title_seconds=float(ts or 0), has_title=_has_card(t1, t2, ts),
+        language=language, model_size=model_size, backend=backend,
+        model_path=(model_path or "").strip() or None, allow_download=bool(allow_download),
+        position=position or "下方", size=size or "中", anim=anim or "淡入淡出", style=style or "半透黑底條",
+    )
+    new = {k: list(v) for k, v in (tracks or DESK_EMPTY_TRACKS).items()}
+    new["texts"].extend(res["entries"])
+    director.check_tracks(new["texts"], new["overlays"], new["sfx"])
+    view = _desk(timeline, sel, new, t1, t2, ts, e1, e2, es, music, gr.update())
+    info = f"✔ 整條時間軸產生 **{len(res['entries'])}** 句字幕（略過 {res['skipped']} 支無聲／靜音片段）"
+    return (*view, res["srt"], info)
+
+
+@_show_usage_errors
+def desk_save_project_ui(timeline, tracks, t1, t2, ts, e1, e2, es, music_db, music_fade, bed, ai_label,
+                         export_preset, quality, encoder, loudness_label, music_duck):
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    folder = os.path.join(od.cuts_dir(), "projects")
+    out = os.path.join(folder, f"desk_{stamp}.desk.json")
+    settings = {
+        "title": [t1, t2], "title_seconds": float(ts or 0),
+        "ending": [e1, e2], "ending_seconds": float(es or 0),
+        "music_below_db": float(music_db), "music_fade": float(music_fade),
+        "bed": bool(bed), "ai_label": bool(ai_label),
+        "export_preset": export_preset, "quality": quality, "encoder": encoder,
+        "loudness_label": loudness_label, "music_duck": bool(music_duck),
+    }
+    _director_pro.save_project(out, timeline, tracks, settings)
+    return out, f"✔ 已儲存專案：`{out}`"
+
+
+@_show_usage_errors
+def desk_load_project_ui(proj_file, timeline, sel, tracks, t1, t2, ts, e1, e2, es, music):
+    if not proj_file:
+        raise gr.Error("先上傳或選擇一個 `.desk.json` 專案檔")
+    path = proj_file if isinstance(proj_file, str) else getattr(proj_file, "name", "")
+    data = _director_pro.load_project(path)
+    st = data["settings"]
+    nt1, nt2 = (st.get("title") or ["", ""])[:2]
+    ne1, ne2 = (st.get("ending") or ["", ""])[:2]
+    nts = float(st.get("title_seconds", ts or 0))
+    nes = float(st.get("ending_seconds", es or 0))
+    new_tl, new_tr = data["timeline"], data["tracks"]
+    new_sel = 0 if new_tl else None
+    view = _desk(new_tl, new_sel, new_tr, nt1, nt2, nts, ne1, ne2, nes, music)
+    return (
+        *view, nt1, nt2, nts, ne1, ne2, nes,
+        float(st.get("music_below_db", 18)), float(st.get("music_fade", 1.5)),
+        bool(st.get("bed", False)), bool(st.get("ai_label", False)),
+        st.get("export_preset", _director_pro.DEFAULT_EXPORT_PRESET),
+        st.get("quality", _director_pro.DEFAULT_QUALITY),
+        st.get("encoder", _director_pro.DEFAULT_ENCODER),
+        st.get("loudness_label", _director_pro.DEFAULT_LOUDNESS_LABEL),
+        bool(st.get("music_duck", False)),
+        f"✔ 已載入專案：`{os.path.basename(path)}`（{len(new_tl)} 支片段）",
+    )
+
+
+def desk_sync_inspector(timeline, sel):
+    """Sync the Speed / Motion / Color / Audio inspector controls to the newly selected clip."""
+    fx = _director_pro.normalize_clip_fx(
+        timeline[sel] if (sel is not None and timeline and 0 <= sel < len(timeline)) else None
+    )
+    return (
+        fx["speed"], fx["reverse"], fx["fit"], fx["hflip"], fx["motion"],
+        fx["color_preset"], fx["brightness"], fx["contrast"], fx["saturation"],
+        fx["sharpen"], fx["vignette"], fx["denoise"],
+        fx["volume_db"], fx["mute"], fx["fade_in"], fx["fade_out"],
+    )
+
+
+def render_cut_ui(timeline, tracks, t1, t2, ts, e1, e2, es, music, music_db, music_fade, bed, ai_label,
+                  export_preset=_director_pro.DEFAULT_EXPORT_PRESET, quality=_director_pro.DEFAULT_QUALITY,
+                  encoder=_director_pro.DEFAULT_ENCODER, loudness_label=_director_pro.DEFAULT_LOUDNESS_LABEL,
+                  music_duck=False):
     import director
 
     if not timeline:
         raise gr.Error("時間軸是空的：先點素材庫的縮圖把片段加進來")
     tracks = tracks or DESK_EMPTY_TRACKS
-    clips = [{"path": item["path"], "kind": item.get("kind", "video"), "seconds": item.get("seconds"),
-              "trim_in": item.get("trim_in"), "trim_out": item.get("trim_out")} for item in timeline]  # fmt: skip
+    clips = [dict(item) for item in timeline]
     transitions = [item["transition"] for item in timeline]
+    target_lufs = _director_pro.loudness_value(loudness_label)
 
     def work(log):
         log("時間軸：" + " → ".join(f"{_number(n)} {item['name']}（{item['transition']}）" for n, item in
                                   enumerate(timeline, 1)))  # fmt: skip
         log(f"軌道：文字 {len(tracks['texts'])}、疊圖 {len(tracks['overlays'])}、音效 {len(tracks['sfx'])}、"
-            f"配樂 {'有' if music else '無'}")  # fmt: skip
+            f"配樂 {'有' if music else '無'}{'（自動閃避）' if (music and music_duck) else ''}")  # fmt: skip
         return director.render(
             clips, transitions=transitions, title=(t1, t2), title_seconds=float(ts or 0), ending=(e1, e2),
             ending_seconds=float(es or 0), music=music or None, music_below_db=float(music_db),
             music_fade=float(music_fade), bed=bool(bed), ai_label=bool(ai_label), texts=tracks["texts"],
-            overlays=tracks["overlays"], sfx=tracks["sfx"], log=log,
+            overlays=tracks["overlays"], sfx=tracks["sfx"], export_preset=export_preset,
+            quality=quality, encoder=encoder, loudness_target=target_lufs, music_duck=bool(music_duck), log=log,
         )  # fmt: skip
 
     for kind, value in _live(work):
@@ -4376,8 +5521,8 @@ def render_cut_ui(timeline, tracks, t1, t2, ts, e1, e2, es, music, music_db, mus
             yield gr.update(), gr.update(), value, gr.update()
         else:
             r, log_text = value
-            info = (f"**✔ 成片**　{r['seconds']:.2f} 秒｜{r['size']}｜{r['final_loudness_lufs']} LUFS　"
-                    f"`{r['output']}`")  # fmt: skip
+            info = (f"**✔ 成片**　{r['seconds']:.2f} 秒｜{r['size']}@{r['fps']}fps｜{r['encoder']}｜"
+                    f"{r['final_loudness_lufs']} LUFS　`{r['output']}`")  # fmt: skip
             yield r["output"], info, log_text, gr.Tabs(selected="program")  # the cut shows in the program monitor
 
 
@@ -4636,253 +5781,449 @@ if __name__ == "__main__":
         print(f"[gui] 輸出位置沒有重設：{exc}")
 
 def _page_header():
-    return (f"# AI Image Lab\n先確定 ComfyUI server 已經在跑（{client.COMFYUI_URL.removeprefix('http://')}）。\n\n"
-            f"{gpu_topology.describe()}")
+    comfy = client.COMFYUI_URL.removeprefix("http://")
+    qwen_info = _qwen_where().replace("\n", " · ")
+    return (
+        '<div class="lab-head-row">'
+        '<div class="lab-brand">'
+        "<h1>AI Image Lab</h1>"
+        '<span class="lab-brand-sub">圖片生成 · 修圖後製 · 影片剪輯 · 雲端算力</span>'
+        "</div>"
+        '<div class="lab-pills">'
+        f'<span class="lab-pill">🟢 ComfyUI <code>{comfy}</code></span>'
+        f'<span class="lab-pill">{qwen_info}</span>'
+        "</div>"
+        "</div>"
+    )
 
 
 with gr.Blocks(title="AI Image Lab") as demo:
-    page_header = gr.Markdown(_page_header())
+    page_header = gr.Markdown(_page_header(), elem_id="lab-header")
 
     # The Qwen chat lives outside the tabs, in a floating panel, so it is there on every tab. The button toggles a class
     # (QWEN_FLOAT_JS), the chat components and their events are the same ones the 🧩 tab used to hold.
     with gr.Column(elem_id="qwen-float"):
-        gr.Button("💬 Qwen 助手", elem_id="qwen-toggle", size="sm")
+        gr.Button("💬 Qwen 助手", elem_id="qwen-toggle", variant="primary", size="sm")
         gr.HTML("", js_on_load=QWEN_FLOAT_JS, apply_default_css=False, elem_id="qwen-float-js")
-        with gr.Column(elem_id="qwen-panel"):
-            with gr.Row(elem_id="qwen-head", equal_height=True):
-                gr.Markdown("**💬 Qwen 助手**　本機 qwen3.5:9b", elem_id="qwen-title")
-                pz_chat_clear_btn = gr.Button("開新對話", size="sm", min_width=84, elem_id="qwen-clear")
-                gr.Button("✕", size="sm", min_width=40, elem_id="qwen-close")
-            pz_chat = gr.Chatbot(
-                height="40vh", elem_id="qwen-chat", show_label=False, placeholder=(
-                    "跟我說你想要的畫面或影片動作，我會追問、給建議；想好了我會把定稿放在一個區塊，"
-                    "再用下面的按鈕搬到欄位裡。也可以直接叫我調設定，例如「臉要更像底圖」「這張要直式」。"))
-            with gr.Row(elem_id="qwen-input", equal_height=True):
-                pz_chat_msg = gr.MultimodalTextbox(
-                    show_label=False, lines=2, max_lines=5, elem_id="pz-chat-msg", scale=5,
-                    file_count="single", sources=["upload"], submit_btn=False,                    placeholder="想說的話，也可以貼上或點迴紋針附一張圖　Enter 送出，Ctrl+Enter 換行")
-                pz_chat_send_btn = gr.Button("送出", variant="primary", elem_id="pz-chat-send", scale=1, min_width=64)
-                gr.HTML("", js_on_load=CHAT_KEYS_JS, apply_default_css=False, elem_id="pz-chat-keys")
-            pz_chat_photoreal = gr.Checkbox(
-                value=False, elem_id="pz-chat-photoreal",
-                label="附的圖是我自己生成的虛構成人角色（寫實風格不因「像真人照片」被擋；截圖、封面、裸露、可能未滿 18 歲仍會擋。圖只在送出的這一則有效）")
-            gr.Markdown("把定稿放到：", elem_id="qwen-where")
-            with gr.Row(elem_id="qwen-fill", equal_height=True):
-                pz_chat_prompt_btn = gr.Button("Prompt 欄", size="sm", min_width=80)
-                pz_chat_motion_btn = gr.Button("影片情境", size="sm", min_width=80)
-                pr_chat_add_btn = gr.Button("人物清單", size="sm", min_width=80)
-            pz_chat_tune_btn = gr.Button(
-                "✅ 確認跑自動調整（Qwen 問過、你同意才按）", size="sm", elem_id="qwen-tune-confirm")
-            with gr.Row(elem_id="qwen-agent", equal_height=True):
-                pz_agent_on = gr.Checkbox(value=True, label="🤖 Agent 模式：交辦目標，自己做到好再回報", scale=4)
-                pz_agent_stop_btn = gr.Button("⏹ 停止", size="sm", min_width=70, scale=1)
-            with gr.Accordion("🤖 Agent 額度、修補與結果", open=False, elem_id="qwen-agent-more"):
-                pz_agent_budget = gr.Slider(0, qa.MAX_PICTURES, value=qa.DEFAULT_PICTURES, step=1,
-                                            label="這次最多生幾張（0＝不生圖，局部重繪一次算一張）")
-                pz_agent_code = gr.Checkbox(value=True, label="允許修改程式（只改沙箱複本，你按「套用修補」才會寫回）")
-                pz_qwen_build = gr.Dropdown(QWEN_BUILD_CHOICES, value=gpu_topology.llm_build(), label="Qwen 量化版（放不下 8 GB 卡就自動改用 16 GB 卡）")
-                pz_qwen_where = gr.Markdown(gpu_topology.describe(), elem_classes="desk-hint")
-                with gr.Row():
-                    pz_agent_fix_btn = gr.Button("🔧 修最近的錯誤", size="sm")
-                    pz_agent_apply_btn = gr.Button("✅ 套用修補", size="sm")
-                pz_agent_wall = gr.Gallery(label="Agent 這次生成的圖", columns=3, height=200, object_fit="contain")
-                gr.Markdown(
-                    f"送出就等於同意在額度內用本機顯卡生圖，不會逐張問；降溫閘門、資源排程、內容過濾照舊，每張圖都會先過檢查。"
-                    f"雲端與 Colab 一律不碰。最多 {qa.MAX_STEPS} 步、{qa.MAX_SECONDS // 60} 分鐘。"
-                    "「↩ 還原上次套用」可以還原 Agent 改的設定和 Prompt 欄。",
-                    elem_classes="desk-hint")
-            with gr.Accordion("⚙️ 設定建議（讓 Qwen 幫你調參數）", open=False, elem_id="qwen-settings"):
-                pz_chat_auto = gr.Checkbox(
-                    value=True, label="自動套用 Qwen 建議的設定（會顯示改了什麼）")
-                with gr.Row():
-                    pz_chat_apply_btn = gr.Button("套用建議", size="sm")
-                    pz_chat_undo_btn = gr.Button("↩ 還原上次套用", size="sm")
-                gr.Markdown(
-                    "可以調：重畫強度、Pony／Z-Image 的 Steps 和 CFG、畫布比例、只出 Pony 底圖、批次張數、用 Qwen 改寫。"
-                    "內容分級、seed、角色、負面詞和安全設定它改不了。\n\n"
-                    "每則回覆要載入模型約 7～12 秒，答完就卸載、不佔顯卡；聊天和生圖不會同時跑；內容過濾與成人規則照樣適用。",
-                    elem_classes="desk-hint")
-            with gr.Accordion("🗂 之前的對話", open=False, elem_id="qwen-history"):
-                with gr.Row(equal_height=True):
-                    pz_chat_pick = gr.Dropdown([], value=None, show_label=False, scale=4,
-                                               info="每回合自動存檔；重新整理或重開 GUI 會接回最後那段。「開新對話」不會刪掉舊的。")
-                    pz_chat_open_btn = gr.Button("打開", size="sm", min_width=64, scale=1)
-            pz_chat_prev = gr.State(None)
-            pz_chat_id = gr.State(None)  # the saved chat this page writes to (chat_store); None until the first save
-
-
-    with gr.Tabs():
-        with gr.Tab("⭐ 常用"):
-            with gr.Tabs():
-                with gr.Tab("🧩 Pony × Z-Image 整合"):
-                    gr.Markdown(
-                        "**分工**：Realistic Pony 決定「長什麼樣」——人是誰（Anchor 鎖臉）、姿勢、構圖；"
-                        "Z-Image Turbo 再把那張圖重畫一次，只改「質感」——皮膚紋理、光影、布料。"
-                        "兩張都會顯示，方便對照。\n\n"
-                        "**重畫強度**是關鍵：預設 0.2（人臉特寫的臉最認得出來）；0.3 質感更明顯但臉會老；0.5 以上臉和姿勢開始被 Z-Image 改掉。全身或場景為主的畫面可以調高。"
-                        "想要更明顯的質感時，同一個 seed 用 0.2 / 0.3 / 0.4 各跑一次再挑。\n\n"
-                        "⚠️ 底圖來自 Pony 系模型，授權不能商用，所以成品也不能直接商用。"
+        with gr.Row(elem_id="qwen-panel", equal_height=False):
+            with gr.Column(elem_id="qwen-sidebar"):
+                pz_hist_html = gr.HTML(
+                    _render_qwen_history(None, QWEN_MODE_AGENT, "mode"),
+                    elem_id="qwen-hist-html",
+                    apply_default_css=False,
+                )
+            with gr.Column(elem_id="qwen-main"):
+                with gr.Row(elem_id="qwen-head", equal_height=True):
+                    gr.Button("☰", size="sm", min_width=34, elem_id="qwen-hist-toggle")
+                    pz_qwen_title = gr.Markdown(_qwen_title(), elem_id="qwen-title")
+                    pz_chat_clear_btn = gr.Button("＋ 新對話", size="sm", min_width=84, elem_id="qwen-clear")
+                    gr.Button("✕", size="sm", min_width=36, elem_id="qwen-close")
+                pz_chat_mode = gr.Radio(
+                    QWEN_MODE_CHOICES,
+                    value=QWEN_MODE_AGENT,
+                    show_label=False,
+                    elem_id="qwen-mode",
+                )
+                pz_mode_hint = gr.Markdown(QWEN_MODE_HINTS[QWEN_MODE_AGENT], elem_id="qwen-mode-hint")
+                pz_agent_on = gr.Checkbox(value=True, visible=False, show_label=False)
+                pz_chat = gr.Chatbot(
+                    height="42vh",
+                    elem_id="qwen-chat",
+                    show_label=False,
+                    placeholder=(
+                        "👋 嗨！我是本機 Qwen 多模態助手，你可以直接點下方快捷指令，或這樣開始：\n"
+                        "• 📷 看圖／讀檔問答：貼上或點迴紋針附圖／文字檔，問我畫面、光線或改進建議\n"
+                        "• ✍️ 寫 Prompt 與調參數：說「幫我寫提示詞」「重畫強度改 0.3」「畫布改直式」\n"
+                        "• 🎨 交辦生圖與查狀態：在 Agent 模式明確說「畫一張…」「現在顯卡狀態如何？」"
+                    ),
+                )
+                with gr.Row(elem_id="qwen-quick"):
+                    pz_quick_btns = {
+                        key: gr.Button(label, size="sm", min_width=60, elem_id=f"qwen-quick-{key}")
+                        for key, (label, _, _) in QWEN_QUICK_ACTIONS.items()
+                    }
+                with gr.Row(elem_id="qwen-input", equal_height=True):
+                    pz_chat_msg = gr.MultimodalTextbox(
+                        show_label=False,
+                        lines=2,
+                        max_lines=5,
+                        elem_id="pz-chat-msg",
+                        scale=5,
+                        file_count="single",
+                        sources=["upload"],
+                        submit_btn=False,
+                        placeholder="提問或附圖／文字檔（Enter 送出，Ctrl+Enter 換行）",
                     )
+                    pz_chat_send_btn = gr.Button("送出", variant="primary", elem_id="pz-chat-send", scale=1, min_width=60)
+                    pz_agent_stop_btn = gr.Button("⏹ 停止", size="sm", min_width=60, scale=1, visible=True, elem_id="qwen-stop")
+                    gr.HTML("", js_on_load=CHAT_KEYS_JS, apply_default_css=False, elem_id="pz-chat-keys")
+                pz_chat_photoreal = gr.Checkbox(
+                    value=False,
+                    elem_id="pz-chat-photoreal",
+                    label="附圖是我自己生成的虛構成人角色（寫實風格不因「像真人」被擋；僅本次有效）",
+                )
+                with gr.Column(visible=False, elem_id="qwen-chat-opts") as pz_chat_opts:
+                    with gr.Row(elem_id="qwen-target", equal_height=True):
+                        pz_chat_lang = gr.Dropdown(
+                            chat_target.LANG_CHOICES, value=chat_target.AUTO, show_label=False, min_width=100
+                        )
+                        pz_chat_target = gr.Dropdown(
+                            chat_target.target_choices(), value=chat_target.AUTO, show_label=False, min_width=140
+                        )
+                    pz_chat_random = gr.Checkbox(value=False, label="🎲 隨機場景（每則從場景庫抽一個，取代訊息裡的地點）")
+                    with gr.Accordion("🏆 模型排名參考（不能商用的排最後）", open=False):
+                        gr.Markdown(model_ranking.table())
+                gr.Markdown("把定稿帶入頁面：", elem_id="qwen-where")
+                with gr.Row(elem_id="qwen-fill", equal_height=True):
+                    pz_chat_prompt_btn = gr.Button("📝 填入 Prompt", size="sm", min_width=80, elem_id="qwen-fill-prompt")
+                    pz_chat_motion_btn = gr.Button("🎬 填入影片", size="sm", min_width=80, elem_id="qwen-fill-motion")
+                    pr_chat_add_btn = gr.Button("🧬 人物清單", size="sm", min_width=80, elem_id="qwen-fill-persona")
+                    colab_chat_fill_btn = gr.Button("☁️ 填入 Colab", size="sm", min_width=80, elem_id="qwen-fill-colab")
+                with gr.Accordion("⚙️ 參數套用、還原與自動調整", open=False, elem_id="qwen-settings"):
+                    pz_chat_auto = gr.Checkbox(value=True, label="自動套用 Qwen 建議的設定（會顯示改了什麼）")
                     with gr.Row():
-                        with gr.Column():
-                            pz_character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填）", value=NO_CHARACTER)
-                            pz_anchor = gr.Dropdown([], label="Anchor 圖（選了角色才需要）")
-                            pz_anchor_preview = gr.Image(label="Anchor 圖預覽", interactive=False, height=160)
-                            pz_custom_anchor = gr.Image(label="或自行上傳身分參考圖（僅限虛構/AI生成角色，禁止真人照片）",
-                                                        type="filepath", height=160)
-                            pz_use_faceid = gr.Checkbox(
-                                value=True, label="啟用參考臉（FaceID）",
-                                info="勾選＝用上面的 anchor／上傳圖固定臉；不勾＝只照文字生圖。身分臉圖沒有臉時一定要取消勾選，否則會出現 No face detected")
-                            pz_pose_library = gr.Dropdown([POSE_NONE] + pose_skeletons.list_names(), value=POSE_NONE,
-                                                          label="姿勢骨架庫（選填，由 Pony 這段用 ControlNet 壓住姿勢）")
-                            pz_controlnet_strength = gr.Slider(0.0, 1.5, value=client.CONTROLNET_STRENGTH, step=0.05,
-                                                               label="骨架控制強度")
-                            pz_prompt = gr.Textbox(label="Prompt（中文或英文都可以；中文會自動翻成英文。批次生成時一行一個 prompt）", lines=3,
-                                                   placeholder="例如: 坐在溫暖圖書館裡看書的女人，午後的陽光")
+                        pz_chat_apply_btn = gr.Button("✅ 套用建議", size="sm", elem_id="qwen-apply-settings")
+                        pz_chat_undo_btn = gr.Button("↩ 還原上次套用", size="sm", elem_id="qwen-undo-settings")
+                    pz_chat_tune_btn = gr.Button(
+                        "🔁 確認跑自動調整（Qwen 問過、你同意才按）", size="sm", elem_id="qwen-tune-confirm"
+                    )
+                    gr.Markdown(
+                        "可調項目：重畫強度、Pony／Z-Image 的 Steps 與 CFG、畫布比例、只出 Pony 底圖、批次張數、用 Qwen 改寫。"
+                        "內容分級、seed、角色、負面詞與安全設定不可更改。",
+                        elem_classes="desk-hint",
+                    )
+                with gr.Accordion("🧠 Qwen 模型切換（Qwen4 / Qwen3.5）", open=False, elem_id="qwen-model-acc"):
+                    pz_qwen_build = gr.Dropdown(
+                        QWEN_BUILD_CHOICES,
+                        value=qwen4_bridge.active_choice(),
+                        label="對話與 Agent 使用的模型（純對話／Agent 模式皆適用）",
+                    )
+                    pz_qwen_where = gr.Markdown(_qwen_where(), elem_classes="desk-hint")
+                with gr.Accordion("🤖 Agent 額度、修補與出圖結果", open=False, visible=True, elem_id="qwen-agent-more") as pz_agent_acc:
+                    pz_agent_budget = gr.Slider(
+                        0,
+                        qa.MAX_PICTURES,
+                        value=qa.DEFAULT_PICTURES,
+                        step=1,
+                        label="這次最多生幾張（0＝不生圖，局部重繪一次算一張）",
+                    )
+                    pz_agent_code = gr.Checkbox(value=True, label="允許修改程式（只改沙箱複本，按「套用修補」才會寫回）")
+                    with gr.Row():
+                        pz_agent_dev_btn = gr.Button("💻 純開發（不生圖）", size="sm")
+                        pz_agent_fix_btn = gr.Button("🔧 修最近的錯誤", size="sm")
+                        pz_agent_apply_btn = gr.Button("✅ 套用修補", size="sm")
+                    pz_agent_wall = gr.Gallery(label="Agent 這次生成的圖", columns=3, height=200, object_fit="contain")
+                    gr.Markdown(
+                        f"只有在你明確要求畫圖／生圖／重繪／自動調整時才使用顯卡生圖；降溫閘門、資源排程與內容過濾照舊。"
+                        f"雲端與 Colab 一律不碰。最多 {qa.MAX_STEPS} 步、{qa.MAX_SECONDS // 60} 分鐘。",
+                        elem_classes="desk-hint",
+                    )
+                pz_hist_cmd = gr.Textbox(elem_id="qwen-hist-cmd", show_label=False, container=False)
+                pz_chat_prev = gr.State(None)
+                pz_chat_id = gr.State(None)  # the saved chat this mode currently writes to (chat_store); None until saved
+                pz_chat_mode_state = gr.State(QWEN_MODE_AGENT)  # currently displayed mode (for stashing on switch)
+                pz_chat_mem = gr.State({})  # {"agent": {"id", "history"}, "chat": {"id", "history"}}
+                pz_hist_filter = gr.State("mode")  # "mode" or "all"
+
+
+    with gr.Tabs(elem_id="lab-main-tabs") as main_tabs:
+        # =====================================================================
+        # 1. 🎨 圖片生成（日常生圖：整合生圖 → 人物產生器 → 點圖生圖 → 進階自訂）
+        # =====================================================================
+        with gr.Tab("🎨 圖片生成", id="cat_image"):
+            with gr.Tabs(elem_classes="lab-sub-tabs") as img_gen_tabs:
+                with gr.Tab("🧩 Pony × Z-Image 整合", id="tab_pz"):
+                    gr.Markdown(
+                        "✨ **日常首選**：Pony 定構圖與鎖臉 → Z-Image 精修皮膚與光影質感，兩張同時顯示方便對照。　"
+                        "⚠️ Pony 底圖授權不可商用。",
+                        elem_classes="lab-intro",
+                    )
+                    with gr.Accordion("📖 使用說明與參數建議（重畫強度／商用須知）", open=False):
+                        gr.Markdown(
+                            "- **分工**：Realistic Pony 決定「長什麼樣」（人是誰、姿勢、構圖）；Z-Image Turbo 只重畫「質感」（皮膚紋理、光影、布料）。\n"
+                            "- **重畫強度**：預設 `0.2`（人臉特寫最認得出來）；`0.3` 質感更明顯但臉容易顯老；`0.5` 以上臉與姿勢會開始改變。全身或場景可調高；想比較時同 seed 跑 0.2 / 0.3 / 0.4。\n"
+                            "- **授權提醒**：底圖來自 Pony 系模型，授權不能商用，所以成品也不能直接商用。"
+                        )
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            gr.Markdown("### ① 描述畫面並開始生成", elem_classes="lab-step")
+                            pz_prompt = gr.Textbox(
+                                label="Prompt（中英文皆可，中文自動翻譯；批次模式一行一個）",
+                                lines=3,
+                                placeholder="例如：坐在溫暖圖書館裡看書的女人，午後的陽光",
+                            )
                             pz_scene = gr.Dropdown(
-                                PZ_SCENE_CHOICES, value=None, label="場景（選填：選一個，會自動和上面的 prompt 結合）",
-                                info=f"場景庫 {len(PZ_SCENES)} 個（程式裡的 training/scenes/）；沒選就只用你寫的 prompt")
-                            pz_negative = gr.Textbox(label="額外負面詞（選填）", lines=1)
-                            pz_pony = gr.Dropdown(sorted(client.PONY_CHECKPOINTS), value=gc.PONY_ZIMAGE_DEFAULT_PONY,
-                                                  label="底圖用的 Pony checkpoint")
-                            pz_resolution = gr.Radio(RESOLUTION_CHOICES, value=RESOLUTION_AUTO, label="畫布比例")
-                            pz_denoise = gr.Slider(*chat_settings.limits("denoise"), value=client.ZIMAGE_REFINE_DENOISE, step=0.05,
-                                                   label="Z-Image 重畫強度", info="0.2 臉最接近底圖，0.3 開始變老，0.4 以上開始換人")
-                            with gr.Accordion("進階：Steps／CFG（預設就是目前用的值，不調整結果跟以前一樣）", open=False):
+                                PZ_SCENE_CHOICES,
+                                value=None,
+                                label="套用場景（選填，自動與上方 Prompt 結合）",
+                                info=f"內建 {len(PZ_SCENES)} 個場景（training/scenes/）；沒選就只用你寫的 Prompt",
+                            )
+                            pz_btn = gr.Button(
+                                "🎨 開始生成（Pony 底圖 → Z-Image 質感）",
+                                variant="primary",
+                                elem_classes="lab-primary",
+                            )
+                            gr.Markdown("### ② 常用調整", elem_classes="lab-step")
+                            with gr.Row():
+                                pz_denoise = gr.Slider(*chat_settings.limits("denoise"), value=client.ZIMAGE_REFINE_DENOISE, step=0.05,
+                                                       label="Z-Image 重畫強度",
+                                                       info="0.2 最像底圖；0.3 質感強但較顯老；0.4+ 易換人", scale=3)
+                                pz_seed = gr.Number(value=9000, label="Seed", precision=0, scale=1)
+                            with gr.Row():
+                                pz_resolution = gr.Radio(RESOLUTION_CHOICES, value=RESOLUTION_AUTO, label="畫布比例", scale=3)
+                                pz_tier = gr.Radio(["safe", "suggestive"], value="suggestive", label="內容分級", scale=2)
+                            with gr.Row():
+                                pz_qwen = gr.Checkbox(
+                                    value=True,
+                                    label="用本機 Qwen 改寫（中文 → Pony 標籤＋Z-Image 句子，約多 10–30 秒）",
+                                )
+                                pz_skip = gr.Checkbox(
+                                    value=False,
+                                    label="只出 Pony 底圖（跳過 Z-Image，先確認構圖）",
+                                )
+                            with gr.Accordion("👤 角色鎖臉與姿勢控制（選填）", open=False):
+                                with gr.Row():
+                                    pz_character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填）", value=NO_CHARACTER)
+                                    pz_anchor = gr.Dropdown([], label="Anchor 圖（選了角色才需要）")
+                                with gr.Row():
+                                    pz_anchor_preview = gr.Image(label="Anchor 圖預覽", interactive=False, height=150)
+                                    pz_custom_anchor = gr.Image(
+                                        label="或自行上傳身分參考圖（僅限虛構/AI 角色，禁止真人照片）",
+                                        type="filepath",
+                                        height=150,
+                                    )
+                                with gr.Row():
+                                    pz_use_faceid = gr.Checkbox(
+                                        value=True,
+                                        label="啟用參考臉（FaceID）",
+                                        info="不勾＝只照文字生圖；參考圖沒有臉時務必取消勾選",
+                                    )
+                                    pz_ip_weight = gr.Slider(
+                                        0.0, 3.0, value=client.IP_ADAPTER_WEIGHT, step=0.05,
+                                        label="IP-Adapter 權重",
+                                    )
+                                with gr.Row():
+                                    pz_pose_library = gr.Dropdown(
+                                        [POSE_NONE] + pose_skeletons.list_names(),
+                                        value=POSE_NONE,
+                                        label="姿勢骨架庫（ControlNet 鎖姿勢）",
+                                    )
+                                    pz_controlnet_strength = gr.Slider(
+                                        0.0, 1.5, value=client.CONTROLNET_STRENGTH, step=0.05,
+                                        label="骨架控制強度",
+                                    )
+                            with gr.Accordion("⚙️ 進階設定（負面詞／模型／Steps・CFG）", open=False):
+                                pz_negative = gr.Textbox(label="額外負面詞（選填）", lines=1)
+                                pz_pony = gr.Dropdown(
+                                    sorted(client.PONY_CHECKPOINTS),
+                                    value=gc.PONY_ZIMAGE_DEFAULT_PONY,
+                                    label="底圖用的 Pony Checkpoint",
+                                )
                                 gr.Markdown(
-                                    "**Steps** 越多越細緻但越慢；**CFG** 越高越貼 prompt、但太高會過飽和或僵硬。"
-                                    f"CFG 最低 {client.SAFETY_MIN_CFG}（再低 ComfyUI 會跳過負面詞，連年齡安全詞一起失效）。"
-                                    "Z-Image Turbo 是蒸餾模型，8 步就是它設計的值，加步數通常沒有幫助。")
+                                    "**Steps** 越多越細緻但越慢；**CFG** 越高越貼 Prompt、太高會過飽和。"
+                                    f"CFG 最低 {client.SAFETY_MIN_CFG}（再低 ComfyUI 會跳過安全負面詞）。"
+                                    "Z-Image Turbo 預設 8 步，加步數通常沒幫助。",
+                                    elem_classes="desk-hint",
+                                )
                                 with gr.Row():
                                     pz_pony_steps = gr.Slider(*chat_settings.limits("pony_steps"), value=client.HQ_BASE_STEPS, step=1,
-                                                              label=f"Pony 底圖 Steps（預設 {client.HQ_BASE_STEPS}）")
+                                                              label=f"Pony Steps（預設 {client.HQ_BASE_STEPS}）")
                                     pz_pony_cfg = gr.Slider(*chat_settings.limits("pony_cfg"), value=client.CFG, step=0.5,
-                                                            label=f"Pony 底圖 CFG Scale（預設 {client.CFG}）")
+                                                            label=f"Pony CFG（預設 {client.CFG}）")
                                 with gr.Row():
                                     pz_zimage_steps = gr.Slider(*chat_settings.limits("zimage_steps"), value=client.ZIMAGE_STEPS, step=1,
-                                                                label=f"Z-Image 重畫 Steps（預設 {client.ZIMAGE_STEPS}）")
+                                                                label=f"Z-Image Steps（預設 {client.ZIMAGE_STEPS}）")
                                     pz_zimage_cfg = gr.Slider(*chat_settings.limits("zimage_cfg"), value=client.ZIMAGE_CFG, step=0.5,
-                                                              label=f"Z-Image 重畫 CFG Scale（預設 {client.ZIMAGE_CFG}）")
-                            pz_qwen = gr.Checkbox(value=True, label="用 Qwen 改寫（本機 qwen3.5:9b：中文 → Pony 標籤＋Z-Image 句子，兩段各用適合的寫法；"
-                                                                    "沒勾就用一般翻譯。需要本機有 Ollama 和 qwen3.5:9b，約多 10-30 秒）")
-                            pz_skip = gr.Checkbox(value=False, label="只出 Pony 底圖，不做 Z-Image 重畫（先確認構圖再花時間）")
-                            pz_tier = gr.Radio(["safe", "suggestive"], value="suggestive", label="內容分級")
-                            pz_seed = gr.Number(value=9000, label="Seed", precision=0)
-                            pz_ip_weight = gr.Slider(0.0, 3.0, value=client.IP_ADAPTER_WEIGHT, step=0.05,
-                                                     label="IP-Adapter 權重（有選角色才有作用）")
-                            pz_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
-                            pz_btn = gr.Button("生成（Pony 底圖 → Z-Image 質感）", variant="primary")
-                            with gr.Accordion("批次比較（每張各自隨機 seed）", open=False):
-                                gr.Markdown(
-                                    "上面的 Prompt 欄**一行一個 prompt**，每行各生下面設定的張數；**每張都抽自己的隨機 seed**，"
-                                    "所以可以比較不同 prompt，也可以只放一行比較不同 seed。顯卡一次只能跑一張，所以是排隊依序跑，"
-                                    "每張之間會等 GPU 降到 60°C；做完一張就出現在右邊的結果牆。上面的 seed 欄位在批次時不使用。"
-                                )
-                                pz_batch_scenes = gr.Dropdown(
-                                    PZ_SCENE_CHOICES, value=[], multiselect=True,
-                                    label="場景（選填，可多選）：每行 prompt 會在每個選的場景各做一次",
-                                    info="例如 2 行 prompt × 5 個場景 = 10 個 prompt，再乘上下面的張數（一批最多 24 張）")
-                                pz_per_prompt = gr.Slider(1, pony_zimage_batch.MAX_PER_PROMPT, value=2, step=1,
-                                                          label="每個 prompt 生幾張（一批最多 "
-                                                                f"{pony_zimage_batch.MAX_TOTAL} 張）")
-                                pz_batch_count = gr.Markdown(pony_zimage_batch.count_summary("", 0, 2))
-                                with gr.Row():
-                                    pz_batch_btn = gr.Button("批次生成", variant="primary")
-                                    pz_batch_stop_btn = gr.Button("⏹ 停止批次", variant="stop")
-                            with gr.Accordion("🔁 自動調 prompt（本機 Qwen 多輪試畫）", open=False) as pz_tune_acc:
-                                gr.Markdown(
-                                    "寫下想要的畫面、選目標構圖，Qwen 每輪寫新的 prompt → 用上面的設定和**同一個 seed** 生圖 → "
-                                    "量臉在畫面裡多高來評分（有參考臉時也看像不像）→ 把分數告訴 Qwen 再改。"
-                                    "只會改正面描述：負面詞、分級、CFG 下限照舊；被內容閘門擋下的候選直接丟掉，不畫也不回饋。"
-                                    "上面的 Prompt 欄在這裡不使用。")
-                                pz_tune_goal = gr.Textbox(label="想要的畫面（中文）", lines=2,
-                                                          placeholder="例如：穿居家服的女人站在客廳窗邊，傍晚暖光")
-                                pz_tune_framing = gr.Radio([(v["label"], k) for k, v in prompt_tune.FRAMINGS.items()],
-                                                           value="full", label="目標構圖")
-                                with gr.Row():
-                                    pz_tune_rounds = gr.Slider(1, prompt_tune.MAX_ROUNDS, value=3, step=1, label="最多幾輪")
-                                    pz_tune_per_round = gr.Slider(1, prompt_tune.MAX_PER_ROUND, value=2, step=1,
-                                                                  label="每輪幾張")
-                                pz_tune_eta = gr.Markdown(pz_tune_estimate(3, 2, False))
-                                with gr.Row():
-                                    pz_tune_btn = gr.Button("開始自動調整", variant="primary")
-                                    pz_tune_stop_btn = gr.Button("⏹ 停止", variant="stop")
-                                pz_tune_status = gr.Markdown()
-                                pz_tune_best = gr.Textbox(label="最佳 prompt（可以複製到上面的 Prompt 欄）", lines=3,
-                                                          interactive=False)
-                                pz_tune_wall = gr.Gallery(label="每次嘗試（標題有分數）", columns=3, height=360,
-                                                          object_fit="contain")
-                                pz_tune_log = gr.Textbox(label="執行過程", lines=10, max_lines=16, interactive=False,
-                                                         autoscroll=True)
-                        with gr.Column():
-                            pz_base_out = gr.Image(label="① Pony 底圖（長什麼樣）", type="filepath")
-                            pz_final_out = gr.Image(label="② Z-Image 重畫（質感）", type="filepath")
-                            pz_log = gr.Textbox(label="執行過程（每一步、ComfyUI 步數、GPU／RAM；終端機也看得到）", lines=8,
-                                                max_lines=14, interactive=False, autoscroll=True)
-                            pz_wall = gr.Gallery(label="批次結果牆（Z-Image 成品；點開看大圖，標題有 prompt 編號與 seed）",
-                                                 columns=3, height=420, object_fit="contain")
-                            pz_batch_status = gr.Markdown()
-                            pz_batch_log = gr.Textbox(label="批次執行過程（終端機也看得到）", lines=10, max_lines=16,
-                                                      interactive=False, autoscroll=True)
-                            pz_sent_prompt = gr.Textbox(label="實際送出的英文 prompt（中文翻譯結果）", interactive=False, lines=2)
-                    gr.Markdown("## 🎬 用這張圖生成影片（本機 H3）")
-                    gr.Markdown(
-                        "上面生成的圖會自動放進這裡當首幀（也可以改選 Pony 底圖）。流程和「🎬 圖片→影片（本機）」分頁一樣：寫描述 → 生成，"
-                        "5 秒帶聲音的影片本機約 8～10 分鐘，載入模型時 RAM 會先吃滿。影片會自動加進「🎬 導演台」的素材庫。"
-                    )
-                    with gr.Row():
-                        with gr.Column():
-                            pz_v_pick = gr.Radio([("Z-Image 成品", "final"), ("Pony 底圖", "base")], value="final",
-                                                 label="用哪一張當首幀")
-                            pz_v_load_btn = gr.Button("➡️ 取用上面的圖當首幀")
-                            pz_v_image = gr.Image(label="首幀", type="filepath")
-                            pz_v_attest = gr.Checkbox(value=False, label=H3_ATTEST_LABEL)
-                            with gr.Row():
-                                pz_v_gender = gr.Radio(["女", "男", "一男一女"], value="女", label="人物")
-                                pz_v_seed = gr.Number(value=8201, label="影片 Seed", precision=0)
-                            pz_v_idea = gr.Textbox(label="中文情境（做什麼）", lines=2, placeholder="例如：她笑著轉頭看向鏡頭")
-                            pz_v_line = gr.Textbox(label="台詞（原樣放進影片，20 字內）", placeholder="例如：你終於來了")
-                            pz_v_write_btn = gr.Button("✍️ 用 Qwen 寫描述")
-                            pz_v_desc = gr.Textbox(
-                                label="影片描述（英文；改成中文也行，會先自動翻譯；台詞要放在 <d>[Chinese] …</d> 裡，不會被翻）", lines=6)
-                            pz_v_sound = gr.Textbox(label="環境聲（選填，中文英文都行）")
-                            pz_v_static = gr.Checkbox(value=False, label="人物與背景保持靜止（背景最容易變形時勾）")
-                            pz_v_btn = gr.Button("生成影片（本機 H3）", variant="primary")
-                        with gr.Column():
-                            pz_v_output = gr.Video(label="影片結果")
-                            pz_v_info = gr.Markdown()
-                    pz_v_log = gr.Textbox(label="影片執行過程（即時更新；終端機也看得到）", lines=10, max_lines=18,
-                                          autoscroll=True, interactive=False)
+                                                              label=f"Z-Image CFG（預設 {client.ZIMAGE_CFG}）")
+                                pz_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
+                        with gr.Column(scale=7):
+                            with gr.Tabs(elem_classes="lab-sub-tabs") as pz_work_tabs:
+                                with gr.Tab("🖼️ 單張結果", id="pz_single"):
+                                    with gr.Row():
+                                        pz_base_out = gr.Image(label="① Pony 底圖（構圖／長相）", type="filepath", height=460)
+                                        pz_final_out = gr.Image(label="② Z-Image 重畫（質感成品）", type="filepath", height=460)
+                                    pz_sent_prompt = gr.Textbox(
+                                        label="實際送出的英文 Prompt（中文翻譯結果）",
+                                        interactive=False,
+                                        lines=2,
+                                    )
+                                    with gr.Accordion("📋 執行過程（步數／GPU／RAM）", open=True):
+                                        pz_log = gr.Textbox(
+                                            show_label=False,
+                                            lines=7,
+                                            max_lines=14,
+                                            interactive=False,
+                                            autoscroll=True,
+                                        )
+                                with gr.Tab("📚 批次比較", id="pz_batch"):
+                                    gr.Markdown(
+                                        "左側 Prompt 欄**一行一個 Prompt**，每張各自抽隨機 Seed（不使用左側 Seed 欄），依序排隊並在每張之間降溫到 60°C。",
+                                        elem_classes="lab-intro",
+                                    )
+                                    with gr.Row():
+                                        pz_batch_scenes = gr.Dropdown(
+                                            PZ_SCENE_CHOICES,
+                                            value=[],
+                                            multiselect=True,
+                                            label="搭配場景（可多選：每行 Prompt × 每個場景）",
+                                            info="例：2 行 × 5 場景 = 10 組，再乘每組張數（上限 24 張）",
+                                            scale=3,
+                                        )
+                                        pz_per_prompt = gr.Slider(
+                                            1,
+                                            pony_zimage_batch.MAX_PER_PROMPT,
+                                            value=2,
+                                            step=1,
+                                            label=f"每組生幾張（總上限 {pony_zimage_batch.MAX_TOTAL}）",
+                                            scale=2,
+                                        )
+                                    pz_batch_count = gr.Markdown(pony_zimage_batch.count_summary("", 0, 2))
+                                    with gr.Row():
+                                        pz_batch_btn = gr.Button("🚀 開始批次生成", variant="primary", elem_classes="lab-primary")
+                                        pz_batch_stop_btn = gr.Button("⏹ 停止批次", variant="stop")
+                                    pz_batch_status = gr.Markdown()
+                                    pz_wall = gr.Gallery(
+                                        label="批次結果牆（Z-Image 成品；點圖放大，標題含編號與 Seed）",
+                                        columns=3,
+                                        height=420,
+                                        object_fit="contain",
+                                    )
+                                    with gr.Accordion("📋 批次執行過程", open=False):
+                                        pz_batch_log = gr.Textbox(
+                                            show_label=False,
+                                            lines=10,
+                                            max_lines=16,
+                                            interactive=False,
+                                            autoscroll=True,
+                                        )
+                                with gr.Tab("🔁 自動調 Prompt", id="pz_tune"):
+                                    with gr.Accordion("🔁 本機 Qwen 多輪試畫與構圖評分", open=True) as pz_tune_acc:
+                                        gr.Markdown(
+                                            "描述想要的畫面並選目標構圖，Qwen 每輪自動改寫正面 Prompt、用左側設定＋同一個 Seed 生圖、量臉佔比與相似度評分再微調。（不使用左側 Prompt 欄）",
+                                            elem_classes="desk-hint",
+                                        )
+                                        pz_tune_goal = gr.Textbox(
+                                            label="想要的畫面（中文）",
+                                            lines=2,
+                                            placeholder="例如：穿居家服的女人站在客廳窗邊，傍晚暖光",
+                                        )
+                                        pz_tune_framing = gr.Radio(
+                                            [(v["label"], k) for k, v in prompt_tune.FRAMINGS.items()],
+                                            value="full",
+                                            label="目標構圖",
+                                        )
+                                        with gr.Row():
+                                            pz_tune_rounds = gr.Slider(1, prompt_tune.MAX_ROUNDS, value=3, step=1, label="最多幾輪")
+                                            pz_tune_per_round = gr.Slider(1, prompt_tune.MAX_PER_ROUND, value=2, step=1, label="每輪幾張")
+                                        pz_tune_eta = gr.Markdown(pz_tune_estimate(3, 2, False))
+                                        with gr.Row():
+                                            pz_tune_btn = gr.Button("🔁 開始自動調整", variant="primary")
+                                            pz_tune_stop_btn = gr.Button("⏹ 停止", variant="stop")
+                                        pz_tune_status = gr.Markdown()
+                                        pz_tune_best = gr.Textbox(
+                                            label="最佳 Prompt（可複製回左側 Prompt 欄）",
+                                            lines=3,
+                                            interactive=False,
+                                        )
+                                        pz_tune_wall = gr.Gallery(
+                                            label="每次嘗試（標題含分數）",
+                                            columns=3,
+                                            height=340,
+                                            object_fit="contain",
+                                        )
+                                        with gr.Accordion("📋 自動調整過程", open=False):
+                                            pz_tune_log = gr.Textbox(
+                                                show_label=False,
+                                                lines=10,
+                                                max_lines=16,
+                                                interactive=False,
+                                                autoscroll=True,
+                                            )
+                                with gr.Tab("🎬 接續生影片（H3）", id="pz_video"):
+                                    gr.Markdown(
+                                        "剛生成的圖會自動帶入當首幀（也可改選 Pony 底圖）。本機 5 秒含配音約 8–10 分鐘，完成後自動加入「🎬 導演台」素材庫。",
+                                        elem_classes="lab-intro",
+                                    )
+                                    with gr.Row():
+                                        with gr.Column(scale=5):
+                                            with gr.Row(equal_height=True):
+                                                pz_v_pick = gr.Radio(
+                                                    [("Z-Image 成品", "final"), ("Pony 底圖", "base")],
+                                                    value="final",
+                                                    label="選哪張當首幀",
+                                                    scale=3,
+                                                )
+                                                pz_v_load_btn = gr.Button("➡️ 取用上方圖片", size="sm", scale=2)
+                                            pz_v_image = gr.Image(label="首幀", type="filepath", height=240)
+                                            pz_v_attest = gr.Checkbox(value=False, label=H3_ATTEST_LABEL)
+                                            with gr.Row():
+                                                pz_v_gender = gr.Radio(["女", "男", "一男一女"], value="女", label="人物", scale=3)
+                                                pz_v_seed = gr.Number(value=8201, label="影片 Seed", precision=0, scale=2)
+                                            pz_v_idea = gr.Textbox(label="中文情境（做什麼）", lines=2, placeholder="例如：她笑著轉頭看向鏡頭")
+                                            pz_v_line = gr.Textbox(label="台詞（原樣放進影片，20 字內）", placeholder="例如：你終於來了")
+                                            pz_v_write_btn = gr.Button("✍️ 用 Qwen 寫英文影片描述", size="sm")
+                                            pz_v_desc = gr.Textbox(
+                                                label="影片描述（英文／中文皆可；台詞放 <d>[Chinese] …</d> 內不翻譯）",
+                                                lines=5,
+                                            )
+                                            with gr.Row():
+                                                pz_v_sound = gr.Textbox(label="環境聲（選填）", scale=3)
+                                                pz_v_static = gr.Checkbox(value=False, label="人物與背景保持靜止", scale=2)
+                                            pz_v_btn = gr.Button("🎬 生成影片（本機 H3）", variant="primary", elem_classes="lab-primary")
+                                        with gr.Column(scale=5):
+                                            pz_v_output = gr.Video(label="影片結果")
+                                            pz_v_info = gr.Markdown()
+                                            with gr.Accordion("📋 影片執行過程", open=True):
+                                                pz_v_log = gr.Textbox(
+                                                    show_label=False,
+                                                    lines=9,
+                                                    max_lines=16,
+                                                    autoscroll=True,
+                                                    interactive=False,
+                                                )
                     pz_character.change(refresh_anchors, inputs=pz_character, outputs=[pz_anchor, pz_anchor_preview])
                     pz_anchor.change(lambda path: path, inputs=pz_anchor, outputs=pz_anchor_preview)
-                    _pz_picture_run = pz_btn.click(generate_pony_zimage,
-                                 inputs=[pz_character, pz_anchor, pz_custom_anchor, pz_prompt, pz_scene, pz_tier,
-                                         pz_negative, pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
-                                         pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
-                                         pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_force_local,
-                                         pz_use_faceid],
-                                 outputs=[pz_base_out, pz_final_out, pz_sent_prompt, pz_log], concurrency_id="gpu")
-                    pz_batch_btn.click(generate_pony_zimage_batch,
-                                       inputs=[pz_character, pz_anchor, pz_custom_anchor, pz_prompt, pz_batch_scenes,
-                                               pz_tier, pz_negative, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
-                                               pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
-                                               pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_per_prompt,
-                                               pz_force_local, pz_use_faceid],
-                                       outputs=[pz_wall, pz_batch_status, pz_batch_log], concurrency_id="gpu")
+                    _pz_picture_run = pz_btn.click(
+                        generate_pony_zimage,
+                        inputs=[pz_character, pz_anchor, pz_custom_anchor, pz_prompt, pz_scene, pz_tier,
+                                pz_negative, pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
+                                pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_force_local,
+                                pz_use_faceid],
+                        outputs=[pz_base_out, pz_final_out, pz_sent_prompt, pz_log],
+                        concurrency_id="gpu",
+                    )
+                    pz_batch_btn.click(
+                        generate_pony_zimage_batch,
+                        inputs=[pz_character, pz_anchor, pz_custom_anchor, pz_prompt, pz_batch_scenes,
+                                pz_tier, pz_negative, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
+                                pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_qwen, pz_per_prompt,
+                                pz_force_local, pz_use_faceid],
+                        outputs=[pz_wall, pz_batch_status, pz_batch_log],
+                        concurrency_id="gpu",
+                    )
                     for _count_input in (pz_prompt, pz_batch_scenes, pz_per_prompt):
-                        _count_input.change(pz_batch_count_text, inputs=[pz_prompt, pz_batch_scenes, pz_per_prompt],
-                                            outputs=pz_batch_count, queue=False, show_progress="hidden",
-                                            trigger_mode="always_last")
+                        _count_input.change(
+                            pz_batch_count_text,
+                            inputs=[pz_prompt, pz_batch_scenes, pz_per_prompt],
+                            outputs=pz_batch_count,
+                            queue=False,
+                            show_progress="hidden",
+                            trigger_mode="always_last",
+                        )
                     # no concurrency_id: the stop click must run while the batch holds the "gpu" slot
                     pz_batch_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pz_batch_status)
-                    pz_tune_btn.click(pony_zimage_tune,
-                                      inputs=[pz_tune_goal, pz_tune_framing, pz_tune_rounds, pz_tune_per_round,
-                                              pz_character, pz_anchor, pz_custom_anchor, pz_use_faceid, pz_tier,
-                                              pz_negative, pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
-                                              pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
-                                              pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_force_local],
-                                      outputs=[pz_tune_wall, pz_tune_status, pz_tune_log, pz_tune_best],
-                                      concurrency_id="gpu")
+                    pz_tune_btn.click(
+                        pony_zimage_tune,
+                        inputs=[pz_tune_goal, pz_tune_framing, pz_tune_rounds, pz_tune_per_round,
+                                pz_character, pz_anchor, pz_custom_anchor, pz_use_faceid, pz_tier,
+                                pz_negative, pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength,
+                                pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                                pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_force_local],
+                        outputs=[pz_tune_wall, pz_tune_status, pz_tune_log, pz_tune_best],
+                        concurrency_id="gpu",
+                    )
                     # Qwen only proposes (chat_tune); this click is the user's yes. Step 1 fills the 🔁 controls, and only
                     # when it succeeds does step 2 run - the same handler, routing and thermal gate as pz_tune_btn.
                     (_tune_fill := pz_chat_tune_btn.click(
@@ -4896,62 +6237,38 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                 pz_resolution, pz_pony, pz_denoise, pz_pony_steps, pz_pony_cfg,
                                 pz_zimage_steps, pz_zimage_cfg, pz_skip, pz_force_local],
                         outputs=[pz_tune_wall, pz_tune_status, pz_tune_log, pz_tune_best],
-                        concurrency_id="gpu")
+                        concurrency_id="gpu",
+                    )
                     # the proposal was renamed so it cannot run twice: save that, or a reload would offer it again
-                    _tune_fill.success(pz_chat_save, inputs=[pz_chat, pz_chat_id], outputs=[pz_chat_id, pz_chat_pick],
-                                       queue=False)
+                    _tune_fill.success(
+                        pz_chat_save,
+                        inputs=[pz_chat, pz_chat_id, pz_chat_mode, pz_chat_mem, pz_hist_filter],
+                        outputs=[pz_chat_id, pz_chat_mem, pz_hist_html],
+                        queue=False,
+                    )
+                    _tune_fill.success(
+                        lambda: (gr.Tabs(selected="cat_image"), gr.Tabs(selected="tab_pz"), gr.Tabs(selected="pz_tune")),
+                        inputs=None,
+                        outputs=[main_tabs, img_gen_tabs, pz_work_tabs],
+                        queue=False,
+                    )
                     pz_tune_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pz_tune_status)
                     for _tune_input in (pz_tune_rounds, pz_tune_per_round, pz_skip):
-                        _tune_input.change(pz_tune_estimate, inputs=[pz_tune_rounds, pz_tune_per_round, pz_skip],
-                                           outputs=pz_tune_eta, queue=False, show_progress="hidden")
+                        _tune_input.change(
+                            pz_tune_estimate,
+                            inputs=[pz_tune_rounds, pz_tune_per_round, pz_skip],
+                            outputs=pz_tune_eta,
+                            queue=False,
+                            show_progress="hidden",
+                        )
                     # a finished single picture goes straight into the video section (.then also runs after a failure,
                     # where pz_use_picture leaves the section alone)
-                    _pz_picture_run.then(pz_use_picture, inputs=[pz_v_pick, pz_base_out, pz_final_out],
-                                         outputs=[pz_v_image, pz_v_attest])
-                    _chat_inputs = [pz_chat_msg, pz_chat, pz_chat_auto, pz_denoise, pz_pony_steps, pz_pony_cfg,
-                                    pz_zimage_steps, pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen,
-                                    pz_chat_photoreal, pz_agent_on, pz_agent_budget, pz_agent_code, pz_prompt, pz_scene,
-                                    pz_character, pz_anchor, pz_custom_anchor, pz_use_faceid, pz_tier, pz_negative,
-                                    pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength, pz_pony,
-                                    pz_force_local]
-                    _chat_outputs = [pz_chat, pz_chat_msg, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
-                                     pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev,
-                                     pz_prompt, pz_agent_wall]
-                    # every turn is saved when it ends (.then also runs after a failure, so the user's message is kept)
-                    pz_chat_send_btn.click(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
-                                           concurrency_id=CHAT_QUEUE
-                                          ).then(pz_chat_save, inputs=[pz_chat, pz_chat_id],
-                                                 outputs=[pz_chat_id, pz_chat_pick], queue=False)
-                    pz_chat_msg.submit(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
-                                       concurrency_id=CHAT_QUEUE
-                                      ).then(pz_chat_save, inputs=[pz_chat, pz_chat_id],
-                                             outputs=[pz_chat_id, pz_chat_pick], queue=False)
-                    # no concurrency_id on the stop and apply buttons: they must work while a task holds the chat queue
-                    pz_qwen_build.input(qwen_build_change, inputs=pz_qwen_build, outputs=[pz_qwen_build, pz_qwen_where, page_header], queue=False)
-                    pz_agent_stop_btn.click(agent_stop, inputs=None, outputs=None)
-                    pz_agent_apply_btn.click(agent_apply_patch, inputs=None, outputs=None)
-                    pz_agent_fix_btn.click(lambda: ({"text": AGENT_FIX_TASK, "files": []}, True), inputs=None,
-                                           outputs=[pz_chat_msg, pz_agent_on]
-                                           ).then(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
-                                                  concurrency_id=CHAT_QUEUE
-                                                 ).then(pz_chat_save, inputs=[pz_chat, pz_chat_id],
-                                                        outputs=[pz_chat_id, pz_chat_pick], queue=False)
-                    pz_chat_apply_btn.click(
-                        pz_chat_apply, inputs=[pz_chat, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
-                                               pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen],
-                        outputs=[pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps, pz_zimage_cfg,
-                                 pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev])
-                    pz_chat_undo_btn.click(
-                        pz_chat_restore, inputs=[pz_chat_prev],  # also puts back the prompt box after an agent task
-                        outputs=[pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps, pz_zimage_cfg,
-                                 pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev, pz_prompt])
-                    pz_chat_prompt_btn.click(pz_chat_use_prompt, inputs=[pz_chat], outputs=[pz_prompt])
-                    pz_chat_motion_btn.click(pz_chat_use_motion, inputs=[pz_chat], outputs=[pz_v_idea])
-                    pz_chat_clear_btn.click(pz_chat_new, inputs=None, outputs=[pz_chat, pz_chat_msg, pz_chat_id, pz_chat_pick])
-                    pz_chat_open_btn.click(pz_chat_open, inputs=[pz_chat_pick], outputs=[pz_chat, pz_chat_id, pz_chat_msg])
-                    demo.load(pz_chat_reopen, inputs=None, outputs=[pz_chat, pz_chat_id, pz_chat_pick])  # F5 / restart
-                    pz_v_load_btn.click(pz_use_picture, inputs=[pz_v_pick, pz_base_out, pz_final_out],
-                                        outputs=[pz_v_image, pz_v_attest])
+                    _pz_picture_run.then(
+                        pz_use_picture, inputs=[pz_v_pick, pz_base_out, pz_final_out], outputs=[pz_v_image, pz_v_attest]
+                    )
+                    pz_v_load_btn.click(
+                        pz_use_picture, inputs=[pz_v_pick, pz_base_out, pz_final_out], outputs=[pz_v_image, pz_v_attest]
+                    )
                     pz_v_write_btn.click(
                         write_h3_description_ui,
                         inputs=[pz_v_idea, pz_v_line, pz_v_gender, gr.State(""), gr.State(False)],
@@ -4960,156 +6277,549 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     )
                     _pz_video_run = pz_v_btn.click(
                         generate_h3_local_ui,
-                        inputs=[pz_v_image, pz_v_desc, pz_v_sound, pz_v_static, pz_v_seed, pz_v_attest],
+                        inputs=[pz_v_image, pz_v_desc, pz_v_sound, pz_v_static, pz_v_seed, pz_v_attest,
+                                gr.State(H3_VIDEO_SIZE_AUTO)],
                         outputs=[pz_v_output, pz_v_info, pz_v_desc, pz_v_log],
                         concurrency_id="gpu",
-                    )
-                with gr.Tab("📚 圖庫（圖片＋prompt）") as gallery_tab:
+                    )  # fmt: skip
+
+                with gr.Tab("🧬 人物產生器", id="tab_persona"):
                     gr.Markdown(
-                        "「🧩 Pony × Z-Image 整合」生成的每張圖都會記下當時的 prompt（中文原句、Pony 標籤、Z-Image 句子）和設定。"
-                        "這裡可以挑圖：看它的 prompt、載回生成分頁微調，或**標記為訓練用**再一鍵匯出成 LoRA／微調用的資料夾"
-                        "（圖＋同名說明文字）。圖檔留在原處，只是記錄指向它。\n\n"
-                        "⚠️ 這些圖來自 Pony 系模型，授權不能商用；Z-Image 成品的臉常比底圖老，訓練人物 LoRA 時建議選「Pony 底圖」。"
+                        "🎲 **免想 Prompt 批量產角**：選特徵抽籤 → 微調清單 → 一次生成多位虛構成人（上限 10 位），滿意的可存成模板重複使用。",
+                        elem_classes="lab-intro",
                     )
-                    with gr.Row():
-                        gal_filter = gr.Textbox(label="搜尋（prompt、seed、模型；多個詞都要符合）", scale=3)
-                        gal_marked_only = gr.Checkbox(label="只看已標記訓練用（★）", value=False, scale=1)
-                        gal_kind = gr.Radio(GALLERY_IMAGE_CHOICES, value="final", label="顯示哪一張", scale=2)
-                    with gr.Row():
-                        gal_size = gr.Dropdown(GALLERY_PAGE_SIZES, value=gallery_log.DEFAULT_PAGE_SIZE,
-                                               label="每頁顯示幾張", scale=1)
-                        gal_first_btn = gr.Button("⏮ 第一頁", scale=1)
-                        gal_prev_btn = gr.Button("◀ 上一頁", scale=1)
-                        gal_page = gr.Number(label="頁碼", value=1, precision=0, minimum=1, scale=1)
-                        gal_next_btn = gr.Button("下一頁 ▶", scale=1)
-                        gal_last_btn = gr.Button("最後一頁 ⏭", scale=1)
-                    with gr.Row():
-                        gal_refresh_btn = gr.Button("🔄 重新整理")
-                        gal_import_btn = gr.Button("📥 補進舊批次的圖")
-                    gal_status = gr.Markdown()
-                    gal_ids = gr.State([])
-                    gal_sel = gr.State("")
-                    with gr.Row():
-                        with gr.Column(scale=3):
-                            gal = gr.Gallery(columns=4, height=560, object_fit="contain", allow_preview=True,
-                                             show_label=False)
-                        with gr.Column(scale=2):
-                            gal_detail = gr.Markdown(GALLERY_NO_SELECTION)
-                            gal_orig = gr.Textbox(label="中文原句", lines=2, interactive=False)
-                            gal_pony = gr.Textbox(label="Pony 標籤（英文）", lines=3, interactive=False)
-                            gal_zimg = gr.Textbox(label="Z-Image 句子（英文；一般翻譯時空白）", lines=3, interactive=False)
-                            gal_neg = gr.Textbox(label="額外負面詞", lines=1, interactive=False)
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            gr.Markdown("### ① 抽籤條件", elem_classes="lab-step")
                             with gr.Row():
-                                gal_mark_btn = gr.Button("⭐ 標記／取消標記為訓練用")
-                                gal_use_btn = gr.Button("📋 載入到生成分頁")
+                                pr_gender = gr.CheckboxGroup(
+                                    [g[0] for g in persona_roll.GENDERS],
+                                    value=[g[0] for g in persona_roll.GENDERS],
+                                    label="性別（都勾＝隨機男女）",
+                                )
+                                pr_count = gr.Slider(1, persona_roll.MAX_PEOPLE, value=4, step=1, label="一次產生幾位")
+                            with gr.Accordion("🎛️ 外觀與場景特徵（沒選＝隨機，可複選）", open=False):
+                                pr_trait_boxes = []
+                                for _i in range(0, len(persona_roll.TRAITS), 3):
+                                    with gr.Row():
+                                        for _key, _name, _choices, _only in persona_roll.TRAITS[_i:_i + 3]:
+                                            pr_trait_boxes.append(
+                                                gr.Dropdown(persona_roll.labels(_key), value=[], multiselect=True, label=_name)
+                                            )
+                            pr_roll_btn = gr.Button("🎲 產生人物清單（不用顯卡）", variant="secondary")
+                            pr_table = gr.Markdown()
+                            gr.Markdown("### ② 清單與生成設定", elem_classes="lab-step")
+                            pr_prompts = gr.Textbox(label="英文 Prompt 清單（每行一位，可直接編輯或刪行）", lines=6)
+                            with gr.Accordion("中文描述與 Qwen 改寫（選用）", open=False):
+                                pr_zh = gr.Textbox(label="中文描述（勾選下方 Qwen 改寫時使用）", lines=4)
+                                pr_qwen = gr.Checkbox(
+                                    value=False,
+                                    label="用本機 Qwen 改寫（qwen3.5:9b，每位約多 10–30 秒）",
+                                )
                             with gr.Row():
-                                gal_open_btn = gr.Button("📂 開啟這張圖的資料夾")
-                                gal_open_root_btn = gr.Button("📁 開啟圖片總資料夾")
-                                gal_swap_btn = gr.Button("🔄 拿來換臉")
-                    with gr.Accordion("匯出訓練資料夾（只匯出有 ★ 標記的圖）", open=False):
+                                pr_tier = gr.Radio(["safe", "suggestive"], value="safe", label="內容分級")
+                                pr_resolution = gr.Radio(
+                                    [RESOLUTION_PORTRAIT, RESOLUTION_SQUARE],
+                                    value=RESOLUTION_PORTRAIT,
+                                    label="畫布比例",
+                                )
+                            with gr.Row():
+                                pr_skip = gr.Checkbox(value=False, label="只出 Pony 底圖（較快，先看長相）")
+                                pr_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
+                            with gr.Row():
+                                pr_btn = gr.Button("🧬 生成這些人物", variant="primary", elem_classes="lab-primary")
+                                pr_stop_btn = gr.Button("⏹ 停止", variant="stop")
+                        with gr.Column(scale=7):
+                            pr_wall = gr.Gallery(
+                                label="人物結果牆（點圖在下方看大圖對照，也可存成模板）",
+                                columns=3,
+                                height=380,
+                                object_fit="contain",
+                                allow_preview=True,
+                            )
+                            with gr.Row():
+                                pr_prev_base = gr.Image(label="Pony 底圖", type="filepath", interactive=False, height=400)
+                                pr_prev_final = gr.Image(label="Z-Image 質感成品", type="filepath", interactive=False, height=400)
+                            pr_status = gr.Markdown()
+                            with gr.Accordion("📋 執行過程", open=False):
+                                pr_log = gr.Textbox(show_label=False, lines=8, max_lines=16, interactive=False, autoscroll=True)
+                    with gr.Accordion("📌 我的角色模板（把滿意的結果存起來重複套用）", open=False):
+                        gr.Markdown(
+                            "**存**：在結果牆點一張圖 → 取名字 → 「存成模板」。**用**：點模板縮圖 → 加入清單或直接填入「🧩 Pony × Z-Image 整合」分頁（Prompt＋Seed）。"
+                            "模板存在 `outputs/persona_templates/`。",
+                            elem_classes="desk-hint",
+                        )
+                        pr_pick_seed = gr.State(None)
+                        pr_picked = gr.Markdown("還沒選圖：請先在上方結果牆點一張。")
+                        with gr.Row(equal_height=True):
+                            pr_tpl_name = gr.Textbox(label="模板名字", max_lines=1, scale=3)
+                            pr_tpl_save_btn = gr.Button("💾 存成模板", variant="primary", scale=1)
+                        pr_tpl_status = gr.Markdown()
+                        pr_tpl_gallery = gr.Gallery(
+                            value=persona_templates.gallery_items(),
+                            label="已儲存模板（點一張操作）",
+                            columns=5,
+                            height=240,
+                            object_fit="contain",
+                            allow_preview=True,
+                        )
+                        pr_tpl_id = gr.State(None)
+                        pr_tpl_text = gr.Markdown()
                         with gr.Row():
-                            gal_name = gr.Textbox(label="資料集名稱（英數字、底線）", value="my_dataset")
-                            gal_trigger = gr.Textbox(label="觸發詞（選填，會加在每張說明文字最前面）")
-                            gal_repeats = gr.Number(label="重複次數（資料夾名前綴）", value=10, precision=0)
-                        with gr.Row():
-                            gal_caption_kind = gr.Radio(GALLERY_CAPTION_CHOICES, value="pony", label="說明文字用哪一種")
-                            gal_image_kind = gr.Radio(GALLERY_IMAGE_CHOICES, value="base", label="匯出哪一張圖")
-                        gal_export_btn = gr.Button("匯出", variant="primary")
-                        gal_export_status = gr.Markdown()
-                    _gal_filters = [gal_filter, gal_marked_only, gal_kind, gal_size, gal_page]
-                    _gal_view = [gal, gal_ids, gal_status, gal_page]
-                    gallery_tab.select(gallery_refresh, inputs=_gal_filters, outputs=_gal_view)
-                    gal_refresh_btn.click(gallery_refresh, inputs=_gal_filters, outputs=_gal_view)
-                    gal_page.submit(gallery_refresh, inputs=_gal_filters, outputs=_gal_view)
-                    gal_filter.submit(gallery_first, inputs=_gal_filters, outputs=_gal_view)
-                    gal_marked_only.change(gallery_first, inputs=_gal_filters, outputs=_gal_view)
-                    gal_kind.change(gallery_first, inputs=_gal_filters, outputs=_gal_view)
-                    gal_size.change(gallery_first, inputs=_gal_filters, outputs=_gal_view)
-                    gal_first_btn.click(gallery_first, inputs=_gal_filters, outputs=_gal_view)
-                    gal_prev_btn.click(gallery_prev, inputs=_gal_filters, outputs=_gal_view)
-                    gal_next_btn.click(gallery_next, inputs=_gal_filters, outputs=_gal_view)
-                    gal_last_btn.click(gallery_last, inputs=_gal_filters, outputs=_gal_view)
-                    gal_import_btn.click(gallery_import_batches, inputs=_gal_filters, outputs=_gal_view)
-                    gal.select(gallery_select, inputs=[gal_ids],
-                               outputs=[gal_sel, gal_detail, gal_orig, gal_pony, gal_zimg, gal_neg])
-                    gal_mark_btn.click(gallery_toggle_mark, inputs=[gal_sel, gal_filter, gal_marked_only, gal_kind, gal_size, gal_page], outputs=_gal_view)
-                    gal_use_btn.click(gallery_use, inputs=[gal_sel], outputs=[pz_prompt, pz_seed, pz_denoise])
-                    gal_open_btn.click(gallery_open_folder, inputs=[gal_sel, gal_kind], outputs=None)
-                    gal_open_root_btn.click(gallery_open_root, inputs=None, outputs=None)
-                    gal_export_btn.click(gallery_export,
-                                         inputs=[gal_name, gal_repeats, gal_caption_kind, gal_image_kind, gal_trigger],
-                                         outputs=gal_export_status)
+                            pr_tpl_add_btn = gr.Button("➡️ 放進人物清單")
+                            pr_tpl_main_btn = gr.Button("➡️ 填入 🧩 整合分頁（Prompt＋Seed）", variant="primary")
+                            pr_tpl_refresh_btn = gr.Button("🔄 重新整理")
+                            pr_tpl_delete_btn = gr.Button("🗑 刪除模板", variant="stop")
+                    pr_roll_btn.click(persona_roll_ui, inputs=[pr_count, pr_gender] + pr_trait_boxes,
+                                      outputs=[pr_prompts, pr_zh, pr_table])  # fmt: skip
+                    pr_btn.click(
+                        persona_generate,
+                        inputs=[pr_prompts, pr_zh, pr_qwen, pr_tier, pr_resolution, pr_skip, pr_force_local],
+                        outputs=[pr_wall, pr_status, pr_log],
+                        concurrency_id="gpu",
+                    )
+                    # no concurrency_id: the stop click must run while the batch holds the "gpu" slot
+                    pr_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pr_status)
+                    pr_wall.select(persona_pick, inputs=None, outputs=[pr_pick_seed, pr_picked, pr_prev_final, pr_prev_base])
+                    pr_tpl_save_btn.click(
+                        persona_template_save,
+                        inputs=[pr_tpl_name, pr_pick_seed],
+                        outputs=[pr_tpl_status, pr_tpl_gallery, pr_tpl_name],
+                    )
+                    pr_tpl_gallery.select(persona_template_pick, inputs=None, outputs=[pr_tpl_id, pr_tpl_text])
+                    pr_tpl_add_btn.click(persona_template_add, inputs=[pr_tpl_id, pr_prompts], outputs=pr_prompts)
+                    pr_tpl_main_btn.click(
+                        persona_template_to_main, inputs=[pr_tpl_id], outputs=[pz_prompt, pz_seed]
+                    ).success(
+                        lambda: (gr.Tabs(selected="cat_image"), gr.Tabs(selected="tab_pz")),
+                        inputs=None,
+                        outputs=[main_tabs, img_gen_tabs],
+                        queue=False,
+                    )
+                    pr_tpl_refresh_btn.click(persona_template_refresh, inputs=None, outputs=pr_tpl_gallery)
+                    pr_tpl_delete_btn.click(
+                        persona_template_delete,
+                        inputs=[pr_tpl_id],
+                        outputs=[pr_tpl_status, pr_tpl_gallery, pr_tpl_id, pr_tpl_text],
+                    )
+
+                with gr.Tab("🎯 圖片選擇生圖", id="tab_picker"):
+                    gr.Markdown(
+                        "🖱️ **點圖就生圖，不用打 Prompt**：依序點選 1. 人物、2. 姿勢、3. 場景，右側即時預覽組好的 Prompt 與實際使用的引擎（SDXL/Pony 走 FaceID＋ControlNet，Z-Image/SD1.5 自動轉文字描述）。",
+                        elem_classes="lab-intro",
+                    )
+                    pick_char_state = gr.State(None)
+                    pick_pose_state = gr.State(None)
+                    pick_scene_state = gr.State(None)
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=6):
+                            with gr.Row(equal_height=True):
+                                gr.Markdown("### 1. 人物", elem_classes="lab-step")
+                                pick_char_clear = gr.Button("清除人物", size="sm", scale=0)
+                            pick_char_gallery = gr.Gallery(
+                                value=_gallery_value(picker_characters()),
+                                columns=5,
+                                height=230,
+                                allow_preview=False,
+                                object_fit="cover",
+                                show_label=False,
+                                buttons=[],
+                            )
+                            _picker_skipped = [t for t in sorted(gc.CHARACTERS) if not gc.picker_anchor_path(t)]
+                            if _picker_skipped:
+                                gr.Markdown(
+                                    f"（{'、'.join(_picker_skipped)} 還沒有 anchor 圖，用 `generate_character.py anchors` 產生後會自動出現）",
+                                    elem_classes="desk-hint",
+                                )
+                            with gr.Row(equal_height=True):
+                                gr.Markdown("### 2. 姿勢", elem_classes="lab-step")
+                                pick_pose_clear = gr.Button("清除姿勢", size="sm", scale=0)
+                            pick_pose_gallery = gr.Gallery(
+                                value=_gallery_value(picker_pose_items()),
+                                columns=6,
+                                height=270,
+                                allow_preview=False,
+                                object_fit="contain",
+                                show_label=False,
+                                buttons=[],
+                            )
+                            with gr.Row(equal_height=True):
+                                gr.Markdown("### 3. 場景", elem_classes="lab-step")
+                                pick_scene_clear = gr.Button("清除場景", size="sm", scale=0)
+                            pick_scene_gallery = gr.Gallery(
+                                value=_gallery_value(picker_scene_items("safe")),
+                                columns=5,
+                                height=230,
+                                allow_preview=False,
+                                object_fit="cover",
+                                show_label=False,
+                                buttons=[],
+                            )
+                        with gr.Column(scale=4, elem_classes="lab-card"):
+                            gr.Markdown("### 生成設定與預覽", elem_classes="lab-step")
+                            pick_checkpoint = gr.Dropdown(
+                                CHECKPOINT_CHOICES, value=CHECKPOINT_DEFAULT, label="Checkpoint 模型"
+                            )
+                            with gr.Row():
+                                pick_tier = gr.Radio(
+                                    ["safe", "suggestive"],
+                                    value="safe",
+                                    label="內容分級（suggestive 含海灘/泳池場景）",
+                                    scale=3,
+                                )
+                                # Distinct from every other tab's default (9000: 自訂生圖/GIF; 6001: AnimateDiff/SVD)
+                                pick_seed = gr.Number(value=4001, label="Seed", precision=0, scale=2)
+                            pick_extra = gr.Textbox(
+                                label="補充描述（選填，中文會自動翻英文）",
+                                lines=2,
+                                placeholder="例如：手上拿著紙杯、戴著耳機",
+                            )
+                            pick_preview = gr.Textbox(
+                                label="實際送出的 Prompt（即時預覽）",
+                                lines=5,
+                                interactive=False,
+                            )
+                            pick_notice = gr.Markdown("選一個場景或姿勢（或填補充描述）即可看到預覽。")
+                            pick_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
+                            pick_btn = gr.Button("🎯 生成圖片", variant="primary", elem_classes="lab-primary")
+                            pick_output = gr.Image(label="結果")
+
+                    _preview_inputs = [pick_char_state, pick_pose_state, pick_scene_state,
+                                       pick_checkpoint, pick_tier, pick_extra]
+                    _preview_outputs = [pick_preview, pick_notice]
+                    pick_char_gallery.select(select_picker_character, inputs=None, outputs=pick_char_state).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_pose_gallery.select(select_picker_pose, inputs=None, outputs=pick_pose_state).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_scene_gallery.select(select_picker_scene, inputs=[pick_tier], outputs=pick_scene_state).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_char_clear.click(
+                        lambda: (None, gr.update(selected_index=None)), inputs=None,
+                        outputs=[pick_char_state, pick_char_gallery]).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_pose_clear.click(
+                        lambda: (None, gr.update(selected_index=None)), inputs=None,
+                        outputs=[pick_pose_state, pick_pose_gallery]).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_scene_clear.click(
+                        lambda: (None, gr.update(selected_index=None)), inputs=None,
+                        outputs=[pick_scene_state, pick_scene_gallery]).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_tier.change(
+                        refresh_picker_scenes, inputs=pick_tier, outputs=[pick_scene_gallery, pick_scene_state]).then(
+                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_checkpoint.change(update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_extra.change(update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
+                    pick_btn.click(
+                        generate_from_picker,
+                        inputs=[pick_char_state, pick_pose_state, pick_scene_state, pick_checkpoint,
+                                pick_tier, pick_seed, pick_extra, pick_force_local],
+                        outputs=pick_output,
+                        concurrency_id="gpu",
+                    )
+
+                with gr.Tab("🖼️ 自訂生圖", id="tab_custom"):
+                    gr.Markdown(
+                        "🛠️ **全參數進階生圖**：自由切換 SDXL／Pony／Z-Image／SD1.5、HQ 兩段式、ADetailer、ControlNet 骨架與 Pony 關鍵字。　"
+                        "💡 局部重繪、自動修手腳、真實膚質、舊照修復與資料夾分析已獨立整理到上方「🩹 修圖與後製」分類；全域模型版本已移至「⚙️ 系統與排程」。",
+                        elem_classes="lab-intro",
+                    )
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            gr.Markdown("### ① 核心輸入與模型", elem_classes="lab-step")
+                            prompt = gr.Textbox(
+                                label="Prompt",
+                                lines=3,
+                                placeholder="例如: sitting in a cozy library, reading a book, warm afternoon light",
+                            )
+                            translate_btn = gr.Button(
+                                "🌐 翻譯成英文（CLIP 對中文支援不佳；已是英文不會更動）",
+                                size="sm",
+                            )
+                            negative_prompt = gr.Textbox(label="額外負面詞（選填，一次性追加）", lines=1)
+                            checkpoint_choice = gr.Dropdown(
+                                CHECKPOINT_CHOICES, value=CHECKPOINT_DEFAULT, label="Checkpoint 模型"
+                            )
+                            capability_box = gr.Markdown(capability_notice(CHECKPOINT_DEFAULT)["value"])
+                            resolution = gr.Radio(
+                                RESOLUTION_CHOICES,
+                                value=RESOLUTION_AUTO,
+                                label="畫布比例（HQ：正方 1248²／直式 1056×1536／橫式 1536×1056）",
+                            )
+                            with gr.Row():
+                                tier = gr.Radio(
+                                    ["safe", "suggestive"],
+                                    value="suggestive",
+                                    label="內容分級（露骨內容一律封鎖）",
+                                    scale=3,
+                                )
+                                seed = gr.Number(value=9000, label="Seed", precision=0, scale=2)
+                            with gr.Row(equal_height=True):
+                                custom_route = gr.Markdown()
+                                custom_route_btn = gr.Button("🔄 重新判斷", size="sm", scale=0)
+                            btn = gr.Button("🖼️ 開始生成", variant="primary", elem_classes="lab-primary")
+
+                            with gr.Accordion("✨ 畫質與精修（預設已開啟 HQ 兩段式＋臉／手部精修）", open=False):
+                                use_hq = gr.Checkbox(
+                                    value=True,
+                                    label="啟用 HQ 兩段式（低解析度 → ESRGAN 放大 → 細節重畫）",
+                                    info="修正失真與 3D 感，並在有角色 LoRA 時自動套用；關閉則走單段式",
+                                )
+                                with gr.Row():
+                                    hires_denoise = gr.Slider(
+                                        0.2, 0.6, value=client.HIRES_DENOISE, step=0.05,
+                                        label="Hires 重畫強度（建議 0.4）",
+                                    )
+                                    character_lora_strength = gr.Slider(
+                                        0.0, 1.2, value=client.CHARACTER_LORA_STRENGTH, step=0.05,
+                                        label="角色 LoRA 強度",
+                                    )
+                                use_facedetailer = gr.Checkbox(
+                                    value=True,
+                                    label="啟用臉部／手部精修（ADetailer）",
+                                    info="生成後自動偵測臉＋手裁切放大重繪；HQ 模式可與骨架同時使用",
+                                )
+                                with gr.Row():
+                                    face_denoise = gr.Slider(
+                                        0.0, 1.0, value=client.FACEDETAILER_FACE_DENOISE, step=0.05,
+                                        label="臉部精修強度",
+                                    )
+                                    hand_denoise = gr.Slider(
+                                        0.0, 1.0, value=client.FACEDETAILER_HAND_DENOISE, step=0.05,
+                                        label="手部精修強度",
+                                    )
+                                facedetailer_backend = gr.Radio(
+                                    FACEDETAILER_BACKEND_CHOICES,
+                                    value=FACEDETAILER_BACKEND_YOLO,
+                                    label="臉部偵測方式（HQ 模式固定 YOLO）",
+                                )
+
+                            with gr.Accordion("👤 角色鎖臉、骨架姿勢與整圖參考（選填）", open=False):
+                                with gr.Row():
+                                    character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填）", value=NO_CHARACTER)
+                                    anchor = gr.Dropdown([], label="Anchor 圖（選了角色才需要）")
+                                with gr.Row():
+                                    anchor_preview = gr.Image(label="Anchor 圖預覽", interactive=False, height=160)
+                                    custom_anchor = gr.Image(
+                                        label="或自行上傳身分參考圖（僅限虛構/AI 角色，禁止真人照片）",
+                                        type="filepath",
+                                        height=160,
+                                    )
+                                ip_weight = gr.Slider(
+                                    0.0, 3.0, value=client.IP_ADAPTER_WEIGHT, step=0.05,
+                                    label="IP-Adapter 權重（FaceID，有選角色才生效）",
+                                )
+                                gr.Markdown("#### 骨架姿勢控制（ControlNet）")
+                                with gr.Row():
+                                    pose_library = gr.Dropdown(
+                                        [POSE_NONE] + pose_skeletons.list_names(),
+                                        value=POSE_NONE,
+                                        label="內建姿勢骨架庫（壓住文字壓不住的姿勢）",
+                                    )
+                                    controlnet_strength = gr.Slider(
+                                        0.0, 1.5, value=client.CONTROLNET_STRENGTH, step=0.05,
+                                        label="骨架控制強度",
+                                    )
+                                with gr.Row():
+                                    skeleton_preview = gr.Image(label="骨架預覽", interactive=False, height=160)
+                                    pose_reference = gr.Image(
+                                        label="或自訂姿勢參考照（僅抽骨架，不保留身分）",
+                                        type="filepath",
+                                        height=160,
+                                    )
+                                gr.Markdown("#### 整圖參考重畫（img2img，不鎖臉）")
+                                ref_image = gr.Image(
+                                    label="整圖參考底圖（放圖會停用 Anchor、骨架、Hires 與精修；僅支援 SDXL / Pony）",
+                                    type="filepath",
+                                    height=180,
+                                )
+                                ref_denoise = gr.Slider(
+                                    0.2, 0.9, value=0.55, step=0.05,
+                                    label="重畫強度（0.4–0.6 最常用）",
+                                )
+                                pose_library.change(_pose_preview, inputs=pose_library, outputs=skeleton_preview)
+
+                            with gr.Accordion("🏷️ 提示詞輔助（以圖生詞／Pony 關鍵字／風格詞預設）", open=False):
+                                with gr.Accordion("📷 依圖片產生 Prompt（BLIP 描述 / WD14 標籤）", open=False):
+                                    caption_upload = gr.Image(label="上傳圖片", type="filepath", height=200)
+                                    with gr.Row():
+                                        caption_btn = gr.Button("產生自然語言描述（BLIP）")
+                                        tag_btn = gr.Button("產生 booru 標籤（WD14，Pony 適用）")
+                                    caption_output = gr.Textbox(label="結果（已同步帶入 Prompt，可自行編輯）", lines=2, interactive=False)
+                                with gr.Accordion("🔖 Pony 關鍵字點選器（必備 4 類 ＋ 其他 9 類）", open=False):
+                                    gr.Markdown(
+                                        f"{PONY_TAG_QUALITY_NOTE}\n\n"
+                                        "非 Pony 系會自動收起 `score_*`、`source_*`、`rating_*`；自然語言也會自動推導 booru 標籤，這裡用於明確指定。",
+                                        elem_classes="desk-hint",
+                                    )
+                                    pony_tag_groups = [
+                                        gr.CheckboxGroup(
+                                            pony_tags.choices(_cat),
+                                            value=[],
+                                            label=f"{'必備' if _cat['role'] == 'required' else '其他'}｜{_cat['name_zh']}",
+                                            info=_cat["note_zh"],
+                                        )
+                                        for _cat in PONY_TAG_INITIAL
+                                    ]
+                                    pony_tag_preview_box = gr.Textbox(
+                                        label="會加進去的內容（唯讀預覽）",
+                                        value=PONY_TAG_PREVIEW_HINT,
+                                        lines=3,
+                                        interactive=False,
+                                    )
+                                    with gr.Row():
+                                        pony_tag_append_btn = gr.Button("加入 Prompt", variant="secondary")
+                                        pony_tag_clear_btn = gr.Button("清除勾選", size="sm", scale=0)
+                                with gr.Accordion("🎨 風格正／負面詞預設（可一鍵切換 18–25 歲清新成年風格）", open=False):
+                                    gr.Markdown(
+                                        "覺得臉偏成熟或法令紋太重時可切「✨ 清新成年」；年齡與露骨封鎖詞永遠強制套用、無法移除。",
+                                        elem_classes="desk-hint",
+                                    )
+                                    style_preset = gr.Radio(
+                                        ["預設寫實（顆粒肌理）", "✨ 清新成年（18–25 歲，不顯老）"],
+                                        value="預設寫實（顆粒肌理）",
+                                        label="快速風格預設",
+                                    )
+                                    style_positive = gr.Textbox(label="風格正面詞", value=gc.REALISTIC_STYLE, lines=2)
+                                    style_negative = gr.Textbox(label="風格負面詞", value=gc.REALISTIC_NEGATIVE, lines=2)
+
+                                    def _apply_style_preset(choice):
+                                        if "18–25" in (choice or ""):
+                                            return gc.FRESH_ADULT_STYLE, gc.FRESH_ADULT_NEGATIVE
+                                        return gc.REALISTIC_STYLE, gc.REALISTIC_NEGATIVE
+
+                                    style_preset.change(
+                                        fn=_apply_style_preset,
+                                        inputs=[style_preset],
+                                        outputs=[style_positive, style_negative],
+                                    )
+
+                            with gr.Accordion("⚙️ 進階選項與模型選用指南（LoRA／RunPod／資源建議）", open=False):
+                                lora_strength = gr.Slider(
+                                    0.0, 3.0, value=0.0, step=0.1,
+                                    label="寫實風格 LoRA 強度（僅 Juggernaut 用，Pony 系建議 0）",
+                                )
+                                use_cloud = gr.Checkbox(
+                                    value=False,
+                                    label="用 RunPod 雲端 GPU 生成（需先在「☁️ 雲端算力 → ☁️ 雲端影片」設定 endpoint 與 RUNPOD_API_KEY）",
+                                )
+                                custom_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
+                                gr.Markdown(
+                                    "**模型選用速查**：\n"
+                                    "- **SDXL / Pony 系列**：支援 Anchor 鎖臉、骨架控制、臉／手精修；Pony 品質標籤會自動補上。\n"
+                                    "- **Z-Image Turbo**：純文字寫實度、手部與中文字最強，可直接打中文，但不支援鎖臉／骨架／精修。\n"
+                                    "- **SD1.5 系列**：原生 512×768 純文字生圖，不支援鎖臉／骨架／精修。",
+                                    elem_classes="desk-hint",
+                                )
+                        with gr.Column(scale=7):
+                            output = gr.Image(label="生成結果", type="filepath", height=640)
+
+                    character.change(refresh_anchors, inputs=character, outputs=[anchor, anchor_preview])
+                    anchor.change(lambda path: path, inputs=anchor, outputs=anchor_preview)
+                    _pony_tag_inputs = pony_tag_groups + [tier, checkpoint_choice]
+                    checkpoint_choice.change(reset_resolution_for_sd15, inputs=checkpoint_choice, outputs=resolution).then(
+                        pony_tag_refresh, inputs=_pony_tag_inputs, outputs=pony_tag_groups).then(
+                        pony_tag_preview, inputs=_pony_tag_inputs, outputs=pony_tag_preview_box).then(
+                        capability_notice, inputs=checkpoint_choice, outputs=capability_box)
+                    tier.change(pony_tag_refresh, inputs=_pony_tag_inputs, outputs=pony_tag_groups).then(
+                        pony_tag_preview, inputs=_pony_tag_inputs, outputs=pony_tag_preview_box)
+                    for _group in pony_tag_groups:
+                        _group.change(pony_tag_preview, inputs=_pony_tag_inputs, outputs=pony_tag_preview_box)
+                    pony_tag_append_btn.click(
+                        pony_tag_append,
+                        inputs=pony_tag_groups + [tier, checkpoint_choice, prompt, negative_prompt],
+                        outputs=[prompt, negative_prompt],
+                    )
+                    pony_tag_clear_btn.click(
+                        pony_tag_clear, inputs=None, outputs=pony_tag_groups + [pony_tag_preview_box])
+                    caption_btn.click(caption_uploaded_image, inputs=caption_upload, outputs=[caption_output, prompt])
+                    tag_btn.click(tag_uploaded_image, inputs=caption_upload, outputs=[caption_output, prompt])
+                    translate_btn.click(translate_prompt_to_english, inputs=prompt, outputs=prompt)
+                    btn.click(
+                        generate,
+                        inputs=[character, anchor, custom_anchor, prompt, tier, negative_prompt, seed, ip_weight,
+                                pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise,
+                                character_lora_strength, use_facedetailer, face_denoise, hand_denoise,
+                                facedetailer_backend, style_positive, style_negative, checkpoint_choice, lora_strength,
+                                use_cloud, custom_force_local, ref_image, ref_denoise],
+                        outputs=output,
+                        concurrency_id="gpu",
+                    )
+                    _custom_route_inputs = [checkpoint_choice, use_hq, pose_library, pose_reference, use_cloud,
+                                            custom_force_local]
+                    for _source in (use_hq, pose_library, pose_reference, use_cloud, custom_force_local):
+                        _source.change(custom_route_preview, inputs=_custom_route_inputs, outputs=custom_route)
+                    checkpoint_choice.change(custom_route_preview, inputs=_custom_route_inputs, outputs=custom_route)
+                    custom_route_btn.click(custom_route_preview, inputs=_custom_route_inputs, outputs=custom_route)
+                    demo.load(custom_route_preview, inputs=_custom_route_inputs, outputs=custom_route)
+
+        # =====================================================================
+        # 2. 🩹 修圖與後製（獨立整理：換臉 → 局部重繪 → 自動修手腳 → 真實膚質 → 舊照修復 → 批次分析）
+        # =====================================================================
+        with gr.Tab("🩹 修圖與後製", id="cat_edit"):
+            with gr.Tabs(elem_classes="lab-sub-tabs") as edit_tabs:
                 with gr.Tab("🔄 換臉（虛構角色）") as fs_tab:
                     gr.Markdown(
-                        "把一張圖裡的臉，換成另一個**虛構成人角色**的臉（InsightFace inswapper_128，在 CPU 上跑，約一兩秒）。"
-                        "兩張圖都必須是虛構／AI 生成的成人角色：**本工具生成的圖**（圖庫、角色 Anchor）免聲明，"
-                        "**上傳的圖**要勾下面的聲明；真人照片不能用，程式分辨不出真人，所以聲明是你的責任。"
-                        "每次換臉會在結果圖旁存一份紀錄（兩張圖的檔名和雜湊、有沒有聲明）。\n\n"
-                        "⚠️ 換臉模型的授權只限非商用研究，成品不能商用（跟 Pony 底圖一樣）。換完的臉會偏軟（模型只做 128 像素），"
-                        "可以勾「換完用 Z-Image 重畫」用低強度修一下質感。"
+                        "🔄 **虛構角色換臉**（InsightFace inswapper_128，CPU 約 1–2 秒）：兩張圖均須為虛構／AI 成人角色（禁止真人照片），授權僅限非商用研究。",
+                        elem_classes="lab-intro",
                     )
                     fs_status = gr.Markdown(face_swap_status())
                     fs_target_origin = gr.State("")  # where the picture in the box came from, when it was the gallery
-                    with gr.Row():
-                        with gr.Column():
-                            fs_target = gr.Image(label="要換臉的圖（可從圖庫按「🔄 拿來換臉」帶進來，或自己上傳）", type="filepath",
-                                                 height=380)  # fmt: skip
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            gr.Markdown("### ① 要換臉的目標圖", elem_classes="lab-step")
+                            fs_target = gr.Image(
+                                label="目標圖（可從圖庫點「🔄 拿來換臉」，或自行上傳）",
+                                type="filepath",
+                                height=320,
+                            )  # fmt: skip
                             fs_which = gr.Dropdown(FS_WHICH_CHOICES, value="largest", label="換圖裡的哪張臉")
-                            fs_check = gr.Markdown()  # is this a good face to swap onto? (head angle, mouth, size)
-                        with gr.Column():
+                            fs_check = gr.Markdown()
+                            with gr.Accordion("🔎 從圖庫挑適合換臉的圖（正面／嘴閉合／臉夠大優先）", open=False):
+                                with gr.Row(equal_height=True):
+                                    fs_find_count = gr.Dropdown(FS_FIND_COUNTS, value=50, label="看最新幾張", scale=1)
+                                    fs_find_kind = gr.Radio(GALLERY_IMAGE_CHOICES, value="final", label="看哪一張", scale=2)
+                                    fs_find_btn = gr.Button("🔎 找", scale=1)
+                                fs_find_status = gr.Markdown()
+                                fs_cands = gr.Gallery(
+                                    columns=4, height=260, allow_preview=False, object_fit="cover", show_label=False
+                                )  # fmt: skip
+                                fs_cand_paths = gr.State([])
+                            gr.Markdown("### ② 來源臉", elem_classes="lab-step")
                             fs_source_mode = gr.Radio(FS_SOURCE_CHOICES, value="anchor", label="臉從哪裡來")
-                            fs_character = gr.Dropdown(CHARACTER_CHOICES, label="角色", value=NO_CHARACTER)
-                            fs_anchor = gr.Dropdown([], label="Anchor 圖（選了角色才有）")
-                            fs_anchor_preview = gr.Image(label="Anchor 預覽", interactive=False, height=170)
-                            fs_upload = gr.Image(label="或上傳臉的來源圖（要勾聲明）", type="filepath", height=200)
-                            fs_source_check = gr.Markdown()  # is the picture the face is taken from a good one?
-                    with gr.Accordion("🔎 從圖庫挑適合換臉的圖（接近正面、嘴沒張很開、臉夠大的排前面）", open=False):
-                        with gr.Row():
-                            fs_find_count = gr.Dropdown(FS_FIND_COUNTS, value=50, label="看圖庫最新幾張", scale=1)
-                            fs_find_kind = gr.Radio(GALLERY_IMAGE_CHOICES, value="final", label="看哪一張", scale=2)
-                            fs_find_btn = gr.Button("🔎 找", scale=1)
-                        fs_find_status = gr.Markdown()
-                        fs_cands = gr.Gallery(columns=6, height=320, allow_preview=False, object_fit="cover",
-                                              show_label=False)  # fmt: skip
-                        fs_cand_paths = gr.State([])
-                    with gr.Row():
-                        fs_refine = gr.Checkbox(value=False, label="換完用 Z-Image 重畫（修臉部偏軟，需要 ComfyUI，約 30 秒）")
-                        fs_refine_denoise = gr.Slider(0.1, 0.4, value=0.15, step=0.05, label="重畫強度", info="越低越像換臉後的樣子")
-                    with gr.Accordion("🩹 修正變形（膚色、嘴、眼睛）", open=True):
-                        gr.Markdown(
-                            "換臉模型只在 128 像素上換，常見的壞處：換上的臉膚色和脖子不一樣、張開的嘴變形（牙齒舌頭變黑洞）、"
-                            "閉著的眼睛變半睜。這裡可以修：**膚色校正**不影響像不像；**把嘴裡面換回原圖**相似度約掉 0.02–0.05；"
-                            "**把眼睛換回原圖**約掉 0.05–0.07；整個嘴換回原圖約掉 0.13–0.2。換回原圖的部分就不是換上的臉，所以越多越不像來源。",
-                            elem_classes="desk-hint")  # fmt: skip
-                        with gr.Row():
-                            fs_fix_color = gr.Checkbox(value=True, label="膚色校正（讓換上的臉的顏色貼近原圖）", scale=2)
-                            fs_fix_mouth = gr.Dropdown(FS_MOUTH_CHOICES, value="auto", label="嘴", scale=3)
-                            fs_fix_eyes = gr.Dropdown(FS_EYES_CHOICES, value="auto", label="眼睛", scale=3)
-                    with gr.Accordion("🎭 角度／表情校正（Face Enactment，側臉或張嘴時用）", open=False):
-                        gr.Markdown(
-                            "換臉模型對側臉、低頭、張大嘴的目標會把臉換變形。打開後：先用 LivePortrait 把**要換臉的圖**調成來源臉的角度和表情"
-                            "（正面、閉嘴），換臉，再把換好的臉**調回原圖的角度和表情**。多兩次 LivePortrait（每次幾秒到十幾秒，用 GPU），"
-                            "整張臉會被重畫兩次所以會再軟一點；預設關閉，正臉不需要。",
-                            elem_classes="desk-hint")  # fmt: skip
-                        fs_enact = gr.Checkbox(value=False, label="用角度／表情校正換臉")
-                        fs_enact_status = gr.Markdown(face_enact_status())
-                    with gr.Accordion("✨ 臉部修復（GFPGAN／CodeFormer，修換完偏軟）", open=False):
-                        gr.Markdown(
-                            "換臉模型只做 128 像素，換完的臉偏軟。這裡用 512 像素的臉部修復模型（CPU，約 2–5 秒）把換上的臉變清楚。"
-                            "實測（4 張）臉明顯變銳，但**相似度會掉 0.03–0.12**（強度越高掉越多，側臉最明顯）：強度 0.7 是折衷。"
-                            "GFPGAN 是 Apache-2.0；CodeFormer 只限非商用。模型檔要自己下載，缺檔時會告訴你網址。",
-                            elem_classes="desk-hint")  # fmt: skip
-                        with gr.Row():
-                            fs_restore_model = gr.Dropdown([("不修復", "none"), *face_restore.CHOICES], value="none", label="臉部修復模型", scale=3)
-                            fs_restore_strength = gr.Slider(0.2, 1.0, value=0.7, step=0.1, label="修復強度", scale=3)
-                    fs_declared = gr.Checkbox(value=False, label=f"聲明：{face_swap.DECLARATION}（上傳的圖才需要）")
-                    fs_btn = gr.Button("🔄 換臉", variant="primary")
-                    fs_result = gr.Image(label="結果", interactive=False, height=520)
-                    fs_info = gr.Markdown()
-                    with gr.Accordion("執行過程（即時更新，終端機也看得到）", open=True):
-                        fs_log = gr.Textbox(show_label=False, lines=8, max_lines=16, autoscroll=True, interactive=False)
+                            with gr.Row():
+                                fs_character = gr.Dropdown(CHARACTER_CHOICES, label="角色", value=NO_CHARACTER)
+                                fs_anchor = gr.Dropdown([], label="Anchor 圖")
+                            with gr.Row():
+                                fs_anchor_preview = gr.Image(label="Anchor 預覽", interactive=False, height=150)
+                                fs_upload = gr.Image(label="或上傳來源臉（須勾聲明）", type="filepath", height=150)
+                            fs_source_check = gr.Markdown()
+                            with gr.Accordion("🩹 修正變形（膚色、嘴、眼睛；預設已啟用自動修正）", open=False):
+                                gr.Markdown(
+                                    "膚色校正不影響相似度；嘴內換回原圖約降 0.02–0.05；眼睛換回原圖約降 0.05–0.07。",
+                                    elem_classes="desk-hint",
+                                )  # fmt: skip
+                                fs_fix_color = gr.Checkbox(value=True, label="膚色校正（貼近原圖膚色）")
+                                with gr.Row():
+                                    fs_fix_mouth = gr.Dropdown(FS_MOUTH_CHOICES, value="auto", label="嘴部處理")
+                                    fs_fix_eyes = gr.Dropdown(FS_EYES_CHOICES, value="auto", label="眼睛處理")
+                            with gr.Accordion("✨ 清晰度與角度強化（Z-Image 重畫 / GFPGAN / 角度校正）", open=False):
+                                with gr.Row():
+                                    fs_refine = gr.Checkbox(value=False, label="換完用 Z-Image 重畫（需 ComfyUI，約 30 秒）")
+                                    fs_refine_denoise = gr.Slider(0.1, 0.4, value=0.15, step=0.05, label="重畫強度")
+                                with gr.Row():
+                                    fs_restore_model = gr.Dropdown([("不修復", "none"), *face_restore.CHOICES], value="none", label="臉部修復模型")
+                                    fs_restore_strength = gr.Slider(0.2, 1.0, value=0.7, step=0.1, label="修復強度（折衷 0.7）")
+                                fs_enact = gr.Checkbox(value=False, label="用角度／表情校正換臉")
+                                fs_enact_status = gr.Markdown(face_enact_status())
+                            fs_declared = gr.Checkbox(value=False, label=f"聲明：{face_swap.DECLARATION}（上傳的圖才需要）")
+                            fs_btn = gr.Button("🔄 開始換臉", variant="primary", elem_classes="lab-primary")
+                        with gr.Column(scale=7):
+                            fs_result = gr.Image(label="換臉結果", interactive=False, height=540)
+                            fs_info = gr.Markdown()
+                            with gr.Accordion("📋 執行過程（即時更新）", open=True):
+                                fs_log = gr.Textbox(show_label=False, lines=8, max_lines=16, autoscroll=True, interactive=False)
                     fs_character.change(refresh_anchors, inputs=fs_character, outputs=[fs_anchor, fs_anchor_preview])
-                    # choosing a character, or putting a picture in the upload box, says which face is meant
                     fs_character.change(lambda c: "anchor" if c and c != NO_CHARACTER else gr.update(),
                                         inputs=fs_character, outputs=fs_source_mode)  # fmt: skip
                     fs_upload.upload(lambda: "upload", inputs=None, outputs=fs_source_mode)
@@ -5119,7 +6829,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     fs_find_btn.click(face_swap_find, inputs=[fs_find_count, fs_find_kind],
                                       outputs=[fs_cands, fs_cand_paths, fs_find_status])  # fmt: skip
                     fs_cands.select(face_swap_pick, inputs=fs_cand_paths, outputs=[fs_target, fs_target_origin])
-                    fs_target.upload(lambda: "", inputs=None, outputs=fs_target_origin)  # an upload is nobody's own picture
+                    fs_target.upload(lambda: "", inputs=None, outputs=fs_target_origin)
                     fs_target.clear(lambda: "", inputs=None, outputs=fs_target_origin)
                     fs_btn.click(
                         face_swap_run,
@@ -5132,164 +6842,247 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     for _fs_source_event in (fs_upload.upload, fs_upload.clear, fs_anchor.change, fs_source_mode.input):
                         _fs_source_event(face_swap_source_check, inputs=[fs_source_mode, fs_character, fs_anchor, fs_upload],
                                          outputs=fs_source_check, show_progress="hidden")  # fmt: skip
-                    fs_tab.select(face_swap_status, inputs=None, outputs=fs_status)  # the model may have been downloaded since
+                    fs_tab.select(face_swap_status, inputs=None, outputs=fs_status)
                     fs_tab.select(face_enact_status, inputs=None, outputs=fs_enact_status)
-                    gal_swap_btn.click(gallery_to_swap, inputs=[gal_sel, gal_kind], outputs=[fs_target, fs_target_origin])
-                with gr.Tab("🧬 人物產生器"):
+
+                with gr.Tab("🖌️ 局部重繪（塗遮罩）", id="tab_inpaint"):
                     gr.Markdown(
-                        "不用自己想 prompt：選你想要的**常見特徵**（年齡層、長相風格、髮型髮色、眼睛、臉型、身材、特徵、穿搭、表情、場景、鏡頭），"
-                        "按「產生人物清單」就會隨機湊出一批**不同的人**。每個欄位**沒選＝隨機**，選了就只在你選的範圍裡抽；"
-                        "髮色、眼睛、膚色沒選時會配合長相風格（例如台灣人不會抽到藍眼睛）。\n\n"
-                        "清單出來後可以直接改英文 prompt、刪掉不要的行，再按「生成這些人物」：用 Pony 底圖＋Z-Image 重畫，"
-                        "每位一張、各自隨機 seed，一次最多 10 位。**全部是虛構成人**（年齡層從 20 出頭起），沒有姓名欄，不能指定真人。"
+                        "🖌️ **手動塗遮罩修部位**：用筆刷塗掉壞掉的手／部位再描述要變成什麼，其餘像素維持原樣。沿用「🖼️ 自訂生圖」的模型／Seed／風格設定（僅支援 SDXL / Pony）。",
+                        elem_classes="lab-intro",
                     )
-                    with gr.Row():
-                        pr_gender = gr.CheckboxGroup([g[0] for g in persona_roll.GENDERS], value=[g[0] for g in persona_roll.GENDERS],
-                                                     label="性別（都勾＝隨機男女）")
-                        pr_count = gr.Slider(1, persona_roll.MAX_PEOPLE, value=4, step=1, label="一次產生幾位")
-                    with gr.Accordion("🎛️ 特徵（沒選＝隨機，可複選）", open=True):
-                        pr_trait_boxes = []
-                        for _i in range(0, len(persona_roll.TRAITS), 3):
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=6, elem_classes="lab-card"):
+                            inpaint_editor = gr.ImageEditor(
+                                type="filepath",
+                                label="要修的圖（用白色筆刷塗要重畫的部位）",
+                                brush=gr.Brush(colors=["#ffffff"], default_color="#ffffff", color_mode="fixed"),
+                                sources=["upload", "clipboard"],
+                                layers=True,
+                                height=500,
+                            )
+                            inpaint_prompt = gr.Textbox(
+                                label="塗起來的部位要變成什麼（英文，例如 a hand with five fingers, holding a cup）",
+                                lines=2,
+                            )
                             with gr.Row():
-                                for _key, _name, _choices, _only in persona_roll.TRAITS[_i:_i + 3]:
-                                    pr_trait_boxes.append(gr.Dropdown(persona_roll.labels(_key), value=[], multiselect=True,
-                                                                      label=_name))
-                    pr_roll_btn = gr.Button("🎲 產生人物清單（不用顯卡）", variant="primary")
-                    pr_table = gr.Markdown()
-                    pr_prompts = gr.Textbox(label="每行一位的英文 prompt（可以直接改、刪掉不要的行）", lines=8)
-                    pr_zh = gr.Textbox(label="每行一位的中文描述（勾「用 Qwen 改寫」時送這個；一樣可以改、刪行）", lines=4)
-                    pr_qwen = gr.Checkbox(value=False, label="用本機 Qwen 改寫（qwen3.5:9b：把上面的中文描述寫成 Pony 標籤＋Z-Image 句子，"
-                                                              "每位約多 10–30 秒；沒勾就直接用英文 prompt）")
-                    with gr.Row():
-                        pr_tier = gr.Radio(["safe", "suggestive"], value="safe", label="內容分級")
-                        pr_resolution = gr.Radio([RESOLUTION_PORTRAIT, RESOLUTION_SQUARE], value=RESOLUTION_PORTRAIT,
-                                                 label="畫布比例")
-                    with gr.Row():
-                        pr_skip = gr.Checkbox(value=False, label="只出 Pony 底圖，不做 Z-Image 重畫（比較快，先看長相）")
-                        pr_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
-                    with gr.Row():
-                        pr_btn = gr.Button("生成這些人物", variant="primary")
-                        pr_stop_btn = gr.Button("⏹ 停止", variant="stop")
-                    pr_wall = gr.Gallery(label="人物結果牆（標題有編號與 seed；點一張會在下面看大圖，也能全螢幕）", columns=3,
-                                         height=420, object_fit="contain", allow_preview=True)
-                    with gr.Row():
-                        pr_prev_base = gr.Image(label="Pony 底圖（點牆上的圖）", type="filepath", interactive=False, height=620)
-                        pr_prev_final = gr.Image(label="Z-Image 重畫成品", type="filepath", interactive=False, height=620)
-                    pr_status = gr.Markdown()
-                    pr_log = gr.Textbox(label="執行過程（終端機也看得到）", lines=10, max_lines=16, interactive=False,
-                                        autoscroll=True)
-                    with gr.Accordion("📌 模板：把滿意的結果存起來，之後點圖就帶入提示詞", open=True):
+                                inpaint_denoise = gr.Slider(
+                                    0.3, 1.0, value=0.5, step=0.05,
+                                    label="重畫強度",
+                                    info="結構壞掉 0.7–0.9；只修細節 0.4–0.6",
+                                )
+                                inpaint_grow = gr.Slider(
+                                    0, 128, value=12, step=2,
+                                    label="遮罩向外擴張（像素）",
+                                )
+                            with gr.Row():
+                                inpaint_reshape = gr.Checkbox(
+                                    value=False,
+                                    label="改變部位大小／形狀（清空重畫，強度 1.0）",
+                                )
+                                inpaint_fooocus = gr.Checkbox(
+                                    value=False,
+                                    label="用 Fooocus 修補模型（接縫與光影更自然）",
+                                    info=r"需要 ComfyUI-Inpaint-Nodes 與 models\inpaint 的 Fooocus 檔案",
+                                )
+                            inpaint_mosaic = gr.Checkbox(
+                                value=False,
+                                label="馬賽克修復模式（自動對齊邊緣、清除方塊並以周圍像素對色）",
+                                info="大略塗過馬賽克即可，Prompt 可留空或補充描述",
+                            )
+                            with gr.Accordion("⚙️ 進階邊緣柔化設定（預設自動自適應）", open=False):
+                                inpaint_adaptive = gr.Checkbox(
+                                    value=True,
+                                    label="依圖片自適應柔化（取消勾選才套用下方手動滑桿）",
+                                )
+                                with gr.Row():
+                                    inpaint_feather = gr.Slider(0, 31, value=8, step=1, label="接縫柔化（像素）")
+                                    inpaint_soften = gr.Slider(0, 6, value=1, step=1, label="重畫部分柔化（0=原樣）")
+                            inpaint_btn = gr.Button("🖌️ 重畫塗起來的部分", variant="primary", elem_classes="lab-primary")
+                        with gr.Column(scale=6):
+                            inpaint_output = gr.Image(label="局部重繪結果", type="filepath", height=620)
+
+                with gr.Tab("🤖 自動修手腳（Qwen）", id="tab_autoinpaint"):
+                    gr.Markdown(
+                        "🤖 **Qwen 自動偵測並批次修手腳**：本機視覺 Qwen 自動框出畫壞的手臂／手腳（最多 "
+                        f"{auto_inpaint.MAX_REGIONS} 處）並產生多個候選版本讓你點選留用，臉部與其他區域不變動。沿用「🖼️ 自訂生圖」的模型／Seed／風格設定。",
+                        elem_classes="lab-intro",
+                    )
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            ai_image = gr.Image(label="要修的圖", type="filepath", height=320)
+                            ai_use_btn = gr.Button("➡️ 取用「🖼️ 自訂生圖」的結果", size="sm")
+                            with gr.Row():
+                                ai_variants = gr.Slider(1, auto_inpaint.MAX_VARIANTS, value=3, step=1, label="候選版本數")
+                                ai_denoise = gr.Slider(0.3, 1.0, value=0.5, step=0.05, label="重畫強度")
+                            ai_grow = gr.Slider(0, 128, value=12, step=2, label="遮罩向外擴張（像素）")
+                            ai_fooocus = gr.Checkbox(
+                                value=False,
+                                label="用 Fooocus 修補模型（接縫、膚色、光影較自然）",
+                                info=r"需要 ComfyUI-Inpaint-Nodes 與 models\inpaint 裡的 Fooocus 檔案",
+                            )
+                            with gr.Row():
+                                ai_btn = gr.Button("🤖 開始自動重繪", variant="primary", elem_classes="lab-primary")
+                                ai_stop_btn = gr.Button("⏹ 停止", variant="stop")
+                            ai_status = gr.Markdown()
+                            with gr.Accordion("📋 執行過程", open=False):
+                                ai_log = gr.Textbox(show_label=False, lines=8, max_lines=14, interactive=False, autoscroll=True)
+                        with gr.Column(scale=7):
+                            ai_wall = gr.Gallery(
+                                label="重畫候選結果（點圖＝留用／取消）",
+                                columns=3,
+                                height=360,
+                                object_fit="contain",
+                                allow_preview=False,
+                            )
+                            ai_kept_gallery = gr.Gallery(
+                                label="已留用清單",
+                                columns=3,
+                                height=220,
+                                object_fit="contain",
+                                allow_preview=False,
+                            )
+                            ai_kept_text = gr.Markdown()
+                            ai_save_btn = gr.Button("💾 存下留用的圖", variant="primary")
+                            ai_paths = gr.State([])
+                            ai_kept = gr.State([])
+
+                with gr.Tab("✨ 臉部真實膚質", id="tab_realism"):
+                    gr.Markdown(
+                        "✨ **消除 AI 塑膠臉**：偵測畫面中的臉（最多 4 張）以 Z-Image 低強度補上毛孔與自然膚色細節再貼回，自動比對相似度避免變臉，臉以外像素完全不動。",
+                        elem_classes="lab-intro",
+                    )
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            fr_image = gr.Image(label="要修正膚質的圖", type="filepath", height=420)
+                            fr_strength = gr.Radio(
+                                [("輕（保守，最像原本）", "light"), ("中（推薦）", "medium"), ("強（質感明顯，較易變臉）", "strong")],
+                                value="medium",
+                                label="質感強度",
+                            )
+                            fr_btn = gr.Button("✨ 修正臉的質感", variant="primary", elem_classes="lab-primary")
+                        with gr.Column(scale=7):
+                            fr_output = gr.Image(label="修正結果", type="filepath", height=520)
+                            fr_status = gr.Markdown()
+
+                with gr.Tab("🖼️ 舊照片／低畫質修復", id="tab_restore"):
+                    gr.Markdown(
+                        "🖼️ **老照片與低畫質修復（純 CPU，不佔顯卡）**：自動提亮 → 色彩修正 → EDSR 放大 → 臉部修復 → 刮痕去除，原圖不會被覆蓋。",
+                        elem_classes="lab-intro",
+                    )
+                    with gr.Accordion("📖 修復建議（解析度低／黑白照／刮痕處理）", open=False):
                         gr.Markdown(
-                            "**存**：在上面的結果牆點一張圖 → 取名字 → 「存成模板」。**用**：點下面模板的縮圖 → 「放進人物清單」"
-                            "（加到上面清單的最後一行）或「填入 🧩 整合分頁」（Prompt 和 Seed 一起帶過去，同 seed 同 prompt 會得到差不多的圖）。"
-                            "模板存在 `outputs/persona_templates/`。",
-                            elem_classes="desk-hint")
-                        pr_pick_seed = gr.State(None)
-                        pr_picked = gr.Markdown("還沒選圖：在結果牆點一張。")
-                        with gr.Row():
-                            pr_tpl_name = gr.Textbox(label="模板名字", max_lines=1, scale=3)
-                            pr_tpl_save_btn = gr.Button("💾 存成模板", variant="primary", scale=1)
-                        pr_tpl_status = gr.Markdown()
-                        pr_tpl_gallery = gr.Gallery(value=persona_templates.gallery_items(), label="我的模板（點一張）",
-                                                    columns=5, height=260, object_fit="contain", allow_preview=True)
-                        pr_tpl_id = gr.State(None)
-                        pr_tpl_text = gr.Markdown()
-                        with gr.Row():
-                            pr_tpl_add_btn = gr.Button("➡️ 放進人物清單")
-                            pr_tpl_main_btn = gr.Button("➡️ 填入 🧩 整合分頁（Prompt＋Seed）")
-                            pr_tpl_refresh_btn = gr.Button("重新整理")
-                            pr_tpl_delete_btn = gr.Button("🗑 刪除這個模板", variant="stop")
-                    pr_roll_btn.click(persona_roll_ui, inputs=[pr_count, pr_gender] + pr_trait_boxes,
-                                      outputs=[pr_prompts, pr_zh, pr_table])  # fmt: skip
-                    pr_btn.click(persona_generate, inputs=[pr_prompts, pr_zh, pr_qwen, pr_tier, pr_resolution, pr_skip,
-                                         pr_force_local],
-                                 outputs=[pr_wall, pr_status, pr_log], concurrency_id="gpu")
-                    # no concurrency_id: the stop click must run while the batch holds the "gpu" slot
-                    pr_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=pr_status)
-                    pr_chat_add_btn.click(persona_chat_add, inputs=[pz_chat, pr_prompts], outputs=pr_prompts)
-                    pr_wall.select(persona_pick, inputs=None, outputs=[pr_pick_seed, pr_picked, pr_prev_final, pr_prev_base])
-                    pr_tpl_save_btn.click(persona_template_save, inputs=[pr_tpl_name, pr_pick_seed],
-                                          outputs=[pr_tpl_status, pr_tpl_gallery, pr_tpl_name])
-                    pr_tpl_gallery.select(persona_template_pick, inputs=None, outputs=[pr_tpl_id, pr_tpl_text])
-                    pr_tpl_add_btn.click(persona_template_add, inputs=[pr_tpl_id, pr_prompts], outputs=pr_prompts)
-                    pr_tpl_main_btn.click(persona_template_to_main, inputs=[pr_tpl_id], outputs=[pz_prompt, pz_seed])
-                    pr_tpl_refresh_btn.click(persona_template_refresh, inputs=None, outputs=pr_tpl_gallery)
-                    pr_tpl_delete_btn.click(persona_template_delete, inputs=[pr_tpl_id],
-                                            outputs=[pr_tpl_status, pr_tpl_gallery, pr_tpl_id, pr_tpl_text])
-                with gr.Tab("☁️ Colab 生成") as colab_tab:
+                            "- 單純解析度低的照片，臉部修復建議選「不修」（實測加了較容易不像本人）；黑白照片修完仍維持黑白。\n"
+                            "- **刮痕和灰塵**：自動偵測可能誤把髮絲或電線當刮痕，請看右下角「修補範圍」確認；想要最準確請展開「手動塗要修的地方」。"
+                        )
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            rs_image = gr.Image(label="舊照片／低畫質圖片", type="filepath", height=280)
+                            with gr.Row():
+                                rs_color = gr.Radio(
+                                    [("不改顏色", "off"), ("自動（褪色才改）", "auto"), ("強（一定改）", "strong")],
+                                    value="auto",
+                                    label="色彩修正",
+                                )
+                                rs_scale = gr.Radio(
+                                    [("不放大", 1), ("2 倍", 2), ("4 倍", 4)],
+                                    value=2,
+                                    label=f"放大（長邊 >{restore_photo.MAX_UPSCALE_SIDE}px 不放大）",
+                                )
+                            with gr.Row():
+                                rs_face = gr.Radio(
+                                    [("不修", "none"), ("GFPGAN（可商用）", "gfpgan"), ("CodeFormer（非商用）", "codeformer")],
+                                    value="gfpgan",
+                                    label="臉部修復",
+                                )
+                                rs_strength = gr.Slider(0.1, 1.0, value=0.7, step=0.05, label="臉部修復強度（越低越像原圖）")
+                            with gr.Row():
+                                rs_brighten = gr.Checkbox(label="曝光不足時自動提亮", value=True)
+                                rs_small = gr.Checkbox(
+                                    label=f"小臉也照修（<{restore_photo.MIN_FACE_PX}px，易變臉）",
+                                    value=False,
+                                )
+                            rs_scratches = gr.Radio(
+                                [("不去除", "off"), ("輕（誤判最少）", "light"), ("一般", "normal"), ("強（誤判較多）", "strong")],
+                                value="off",
+                                label="刮痕與灰塵（自動偵測）",
+                            )
+                            with gr.Accordion("🖌️ 或：手動塗要修的刮痕／破損（比自動偵測可靠）", open=False):
+                                rs_editor = gr.ImageEditor(
+                                    type="filepath",
+                                    label="上傳照片後用筆刷塗刮痕；有塗的話會改用這張圖",
+                                    brush=gr.Brush(colors=["#ffffff"], default_color="#ffffff", color_mode="fixed"),
+                                    sources=["upload", "clipboard"],
+                                    layers=True,
+                                    height=460,
+                                )
+                            rs_btn = gr.Button("🖼️ 開始修復照片", variant="primary", elem_classes="lab-primary")
+                        with gr.Column(scale=7):
+                            rs_output = gr.Image(label="修復結果", type="filepath", height=480)
+                            with gr.Accordion("🔍 修補範圍遮罩（白色＝被去除的刮痕／灰塵）", open=False):
+                                rs_mask = gr.Image(show_label=False, type="filepath", height=320)
+                            rs_status = gr.Markdown()
+
+                with gr.Tab("📂 批次分析資料夾", id="tab_batch_analyze") as ib_acc:
                     gr.Markdown(
-                        "在這裡直接叫 Colab 生圖（Z-Image）和生影片（MiniMax H3），並看到每一步的狀態——不需要 Claude。"
-                        "流程：**填欄位 → 按「預估」看花費 → 勾「我了解會花 Colab 運算單位」→ 按「開始」**；"
-                        "沒有勾選或沒按預估，什麼都不會送出，也不會花運算單位。\n\n"
-                        "要你自己做的事：**Docker Desktop 要開著**；**每台新的 Colab VM 會開 Google Drive 同意頁**，"
-                        "按完後回來按「我按好了」（沒按也能跑，只是會重新下載約 20 GB 且什麼都不存）；第一次要登入 Google。"
-                        "影片的首幀只能是下面作品牆上的圖（本專案 Colab 生的虛構成人圖），**不能上傳**，這是年齡安全的規則。"
+                        "📂 **資料夾批次分類＋反推 Prompt（只讀不生圖、不改原檔）**：先選只放自己生成的虛構成人圖資料夾 → 點圖選取 → 依臉偵測分類構圖並用視覺 Qwen 依已裝模型各寫一份 Prompt 存成報告。",
+                        elem_classes="lab-intro",
                     )
-                    with gr.Row():
-                        colab_check_btn = gr.Button("🔍 檢查環境（免費）", size="sm")
-                        colab_stop_btn = gr.Button("🛑 強制停止 Colab（避免繼續計費）", size="sm", variant="stop")
-                    colab_check_out = gr.Textbox(label="環境檢查／停止結果", lines=6, interactive=False, visible=True)
-                    gr.Markdown("## 目前的工作")
-                    colab_card = gr.Markdown(colab_panel.describe_job(colab_panel.current_job()))
-                    with gr.Row(visible=False) as colab_consent_row:
-                        gr.Markdown("**🙋 Google Drive 同意頁已在瀏覽器開啟。** 按完「允許」之後，按右邊的按鈕讓流程繼續。")
-                        colab_consent_btn = gr.Button("✅ 我按好了", variant="primary")
-                    colab_cancel_btn = gr.Button("⏹ 取消目前的工作（進行中的 session 會先跑完）", visible=False, size="sm")
-                    colab_log = gr.Textbox(label="即時日誌（每 4 秒更新；Colab 每個步驟都在這裡）", lines=14, max_lines=22,
-                                           interactive=False, autoscroll=True)
-                    with gr.Row():
-                        with gr.Column():
-                            gr.Markdown("## 🖼️ 生圖（Z-Image Turbo，Colab L4）")
-                            colab_prompt = gr.Textbox(label="Prompt（中文或英文；圖裡的人一定是成年人）", lines=3,
-                                                      placeholder="例如：一位三十歲的成年女性在咖啡廳窗邊看書，午後的陽光")
-                            with gr.Row():
-                                colab_aspect = gr.Radio(list(studio_api.ASPECTS), value="9:16", label="比例")
-                                colab_count = gr.Slider(1, studio_api.MAX_IMAGES, value=2, step=1, label="張數")
-                            colab_img_est_btn = gr.Button("預估")
-                            colab_img_est = gr.Markdown()
-                            colab_img_sure = gr.Checkbox(value=False, label="我了解會花 Colab 運算單位")
-                            colab_img_btn = gr.Button("開始生圖", variant="primary")
-                        with gr.Column():
-                            gr.Markdown("## 🎬 生影片（MiniMax H3，Colab A100）")
-                            colab_pick_id = gr.State(None)
-                            colab_picked = gr.Markdown("先在下面「作品牆」點一張圖當首幀。")
-                            colab_desc = gr.Textbox(label="影片描述（英文或中文：首幀裡有什麼、做一個動作、運鏡）", lines=3)
-                            colab_sound = gr.Textbox(label="環境聲（選填）")
-                            with gr.Row():
-                                colab_duration = gr.Radio(list(studio_api.DURATIONS), value=5, label="秒數")
-                                colab_locked = gr.Checkbox(value=False, label="固定鏡頭")
-                                colab_static = gr.Checkbox(value=False, label="人物保持靜止")
-                            colab_vid_est_btn = gr.Button("預估")
-                            colab_vid_est = gr.Markdown()
-                            colab_vid_sure = gr.Checkbox(value=False, label="我了解會花 Colab 運算單位")
-                            colab_vid_btn = gr.Button("開始生影片", variant="primary")
-                    gr.Markdown("## 作品牆")
-                    colab_wall_sig = gr.State([])
-                    colab_img_wall = gr.Gallery(value=colab_panel.wall("image"), label="圖片（點一張當影片首幀）", columns=4,
-                                                height=300, object_fit="contain", allow_preview=True)
-                    colab_vid_wall = gr.Gallery(value=colab_panel.wall("video"), label="影片", columns=3, height=260,
-                                                object_fit="contain", allow_preview=True)
-                    gr.Markdown("## 最近的工作")
-                    colab_jobs = gr.Markdown(colab_panel.jobs_table())
-                    colab_timer = gr.Timer(4)
-                    colab_timer.tick(colab_refresh, inputs=[colab_wall_sig],
-                                     outputs=[colab_card, colab_consent_row, colab_cancel_btn, colab_log, colab_jobs,
-                                              colab_img_wall, colab_vid_wall, colab_wall_sig], show_progress="hidden")
-                    colab_check_btn.click(colab_check, inputs=None, outputs=colab_check_out)
-                    colab_stop_btn.click(colab_stop, inputs=None, outputs=colab_check_out)
-                    colab_img_est_btn.click(colab_images_estimate, inputs=[colab_prompt, colab_aspect, colab_count],
-                                            outputs=colab_img_est)
-                    colab_img_btn.click(colab_images_start, inputs=[colab_prompt, colab_aspect, colab_count, colab_img_sure],
-                                        outputs=colab_img_sure)
-                    colab_img_wall.select(colab_pick_image, inputs=None, outputs=[colab_pick_id, colab_picked])
-                    colab_vid_est_btn.click(colab_video_estimate,
-                                            inputs=[colab_pick_id, colab_desc, colab_sound, colab_duration, colab_locked,
-                                                    colab_static], outputs=colab_vid_est)
-                    colab_vid_btn.click(colab_video_start,
-                                        inputs=[colab_pick_id, colab_desc, colab_sound, colab_duration, colab_locked,
-                                                colab_static, colab_vid_sure], outputs=colab_vid_sure)
-                    colab_consent_btn.click(colab_consent_done, inputs=None, outputs=None)
-                    colab_cancel_btn.click(colab_cancel, inputs=None, outputs=None)
+                    with gr.Row(equal_height=True, elem_classes="lab-toolbar"):
+                        ib_cwd = gr.Textbox(
+                            label="【必選】資料夾路徑（按右側選擇，或貼路徑按 Enter）",
+                            scale=5,
+                            placeholder=r"例如 D:\AI-Image-Lab\outputs",
+                        )
+                        ib_pick_btn = gr.Button("📁 選擇資料夾", scale=1, min_width=130)
+                        ib_max = gr.Slider(
+                            1, image_batch.HARD_MAX_IMAGES, value=image_batch.MAX_IMAGES, step=1,
+                            label="單次上限張數", scale=2,
+                        )
+                    ib_info = gr.Markdown()
+                    with gr.Row(equal_height=True):
+                        ib_sel_text = gr.Markdown()
+                        ib_all_btn = gr.Button("全選（至上限）", size="sm", scale=0, min_width=130)
+                        ib_none_btn = gr.Button("全部取消", size="sm", scale=0, min_width=110)
+                    ib_wall = gr.Gallery(
+                        label="圖牆：點圖＝選取／取消（名稱前有 ✔ 會分析）",
+                        columns=5,
+                        height=380,
+                        object_fit="contain",
+                        allow_preview=False,
+                        interactive=False,
+                    )
+                    ib_files = gr.State([])
+                    ib_selected = gr.State([])
+                    with gr.Column(elem_classes="lab-card"):
+                        gr.Markdown("### ⚠️ 必選聲明與分析選項", elem_classes="lab-step")
+                        ib_attest = gr.Checkbox(value=False, label="【必選】" + image_batch.ATTEST_LABEL)
+                        with gr.Row():
+                            ib_prompts = gr.Checkbox(value=True, label="用 Qwen 看圖寫 Prompt（取消則只做構圖分類）")
+                            ib_photoreal = gr.Checkbox(
+                                value=False,
+                                label="寫實風格不因「像真人照片」跳過（截圖／露骨／疑似未成年仍一律跳過）",
+                            )
+                        with gr.Row():
+                            ib_btn = gr.Button("📂 開始批次分析", variant="primary", elem_classes="lab-primary")
+                            ib_stop_btn = gr.Button("⏹ 停止", variant="stop")
+                    ib_status = gr.Markdown()
+                    ib_gallery = gr.Gallery(
+                        label="結果縮圖（對應下表，完整比例不裁切）",
+                        columns=4,
+                        height=420,
+                        object_fit="contain",
+                        allow_preview=True,
+                        interactive=False,
+                    )
+                    ib_table = gr.Dataframe(headers=IMAGE_BATCH_HEADERS, interactive=False, wrap=True)
+                    with gr.Accordion("📋 執行過程", open=False):
+                        ib_log = gr.Textbox(show_label=False, lines=8, max_lines=14, interactive=False, autoscroll=True)
+
+        # =====================================================================
+        # 3. 🎬 影片與剪輯（導演台 → 本機 H3 → 對嘴 → AnimateDiff → SVD → GIF）
+        # =====================================================================
+        with gr.Tab("🎬 影片與剪輯", id="cat_video"):
+            with gr.Tabs(elem_classes="lab-sub-tabs") as video_tabs:
                 with gr.Tab("🎬 導演台") as desk_tab:
                     _desk_items, _desk_paths = desk_library()
                     with gr.Column(elem_classes="dk-app"):
@@ -5347,7 +7140,7 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                         desk_sel_info = gr.Markdown("點下方時間軸的片段來編輯它")
                                         desk_transition = gr.Dropdown(
                                             choices=list(H3_DESK_TRANSITIONS), value=H3_DESK_TRANSITIONS[0],
-                                            label="進場轉場", interactive=False)  # fmt: skip
+                                            label="進場轉場（FFmpeg 9 xfade）", interactive=False)  # fmt: skip
                                         desk_image_secs = gr.Slider(0.5, 15, value=3, step=0.5, label="圖片秒數",
                                                                     visible=False)
                                         with gr.Row():
@@ -5356,11 +7149,44 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                             desk_trim_out = gr.Number(label="出點（用到第幾秒）", precision=2, step=0.1,
                                                                       visible=False, min_width=90)
                                         with gr.Row():
+                                            desk_speed = gr.Slider(0.25, 4.0, value=1.0, step=0.05, label="速度（倍速）")
+                                            desk_fit = gr.Dropdown(
+                                                choices=list(_director_pro.FIT_MODES),
+                                                value=_director_pro.DEFAULT_FIT, label="畫面填滿方式",
+                                            )
+                                        with gr.Row():
+                                            desk_reverse = gr.Checkbox(value=False, label="倒放（Reverse）")
+                                            desk_hflip = gr.Checkbox(value=False, label="水平翻轉")
+                                        desk_motion = gr.Dropdown(
+                                            choices=list(_ae_motion.CAMERA_KEYFRAMES),
+                                            value=_ae_motion.DEFAULT_CAMERA_KEYFRAME,
+                                            label="AE 鏡頭動態關鍵幀",
+                                        )
+                                        desk_fx_apply_btn = gr.Button("✅ 套用速度／畫面／動態設定", size="sm", variant="primary")
+                                        with gr.Row():
                                             desk_left_btn = gr.Button("◀ 前移", size="sm")
                                             desk_right_btn = gr.Button("後移 ▶", size="sm")
                                         with gr.Row():
                                             desk_remove_btn = gr.Button("🗑 移除", size="sm", variant="stop")
                                             desk_clear_btn = gr.Button("清空全部", size="sm")
+                                    with gr.Tab("調色", id="color"):
+                                        gr.Markdown("參考 DaVinci Color / Lumetri：監看器即時預覽，輸出時由 FFmpeg 燒入。",
+                                                    elem_classes="desk-hint")
+                                        desk_color_preset = gr.Dropdown(
+                                            choices=list(_director_pro.COLOR_PRESETS),
+                                            value=_director_pro.DEFAULT_COLOR_PRESET, label="電影調色預設（LUT 風格）",
+                                        )
+                                        desk_brightness = gr.Slider(-0.5, 0.5, value=0.0, step=0.02, label="亮度")
+                                        desk_contrast = gr.Slider(0.5, 2.0, value=1.0, step=0.02, label="對比度")
+                                        desk_saturation = gr.Slider(0.0, 2.5, value=1.0, step=0.05, label="飽和度")
+                                        desk_sharpen = gr.Slider(0.0, 2.0, value=0.0, step=0.1, label="銳利化（unsharp）")
+                                        with gr.Row():
+                                            desk_vignette = gr.Checkbox(value=False, label="暗角（Vignette）")
+                                            desk_denoise = gr.Checkbox(value=False, label="畫面降噪（hqdn3d）")
+                                        with gr.Row():
+                                            desk_color_apply_btn = gr.Button("✅ 套用到這段", size="sm", variant="primary")
+                                            desk_color_all_btn = gr.Button("套用全部", size="sm")
+                                            desk_color_reset_btn = gr.Button("重設", size="sm")
                                     with gr.Tab("文字", id="text"):
                                         desk_text = gr.Textbox(label="文字", placeholder="例如：今天跟她去哪？")
                                         with gr.Row():
@@ -5370,8 +7196,54 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                             desk_text_pos = gr.Radio(["上方", "中間", "下方"], value="上方", label="位置")
                                             desk_text_size = gr.Radio(["小", "中", "大"], value="中", label="大小")
                                         with gr.Row():
+                                            desk_text_anim = gr.Dropdown(
+                                                choices=list(_ae_motion.TEXT_ANIMATIONS),
+                                                value=_ae_motion.DEFAULT_TEXT_ANIM,
+                                                label="AE 動畫",
+                                            )
+                                            desk_text_style = gr.Dropdown(
+                                                choices=list(_ae_motion.TEXT_STYLE_PRESETS),
+                                                value=_ae_motion.DEFAULT_TEXT_STYLE,
+                                                label="文字樣式",
+                                            )
+                                        with gr.Row():
                                             desk_text_add = gr.Button("＋ 加到文字軌", size="sm", variant="primary")
                                             desk_text_undo_btn = gr.Button("↶ 移除最後一段", size="sm")
+                                        with gr.Accordion("🎙️ Whisper 自動上字幕", open=False):
+                                            gr.Markdown(f"**偵測狀態**：{_whisper_sub.status_summary()}",
+                                                        elem_classes="desk-hint")
+                                            with gr.Row():
+                                                desk_wh_lang = gr.Dropdown(
+                                                    choices=list(_whisper_sub.LANGUAGES),
+                                                    value=_whisper_sub.DEFAULT_LANGUAGE_LABEL, label="語言",
+                                                )
+                                                desk_wh_model = gr.Dropdown(
+                                                    choices=list(_whisper_sub.MODEL_SIZES),
+                                                    value=_whisper_sub.DEFAULT_MODEL_SIZE, label="模型大小",
+                                                )
+                                            desk_wh_backend = gr.Dropdown(
+                                                choices=list(_whisper_sub.BACKENDS),
+                                                value=_whisper_sub.DEFAULT_BACKEND, label="辨識後端",
+                                            )
+                                            desk_wh_model_path = gr.Textbox(
+                                                label="指定模型路徑（選填）",
+                                                placeholder=r"例如 D:\AI-Image-Lab\models\whisper\ggml-small.bin",
+                                            )
+                                            desk_wh_download = gr.Checkbox(
+                                                value=False,
+                                                label="允許下載 Whisper .pt 模型（首次約 140～460 MB 到快取）",
+                                            )
+                                            with gr.Row():
+                                                desk_wh_clip_btn = gr.Button("🎙️ 辨識選中片段", size="sm", variant="primary")
+                                                desk_wh_all_btn = gr.Button("🎬 辨識整條時間軸", size="sm")
+                                            desk_wh_info = gr.Markdown()
+                                        with gr.Accordion("批次匯入 SRT 字幕", open=False):
+                                            desk_srt_file = gr.File(label="上傳 .srt 檔", file_types=[".srt", ".txt"])
+                                            desk_srt_text = gr.Textbox(
+                                                label="或直接貼上 SRT 內容", lines=4,
+                                                placeholder="1\n00:00:00,000 --> 00:00:02,500\n開場字幕",
+                                            )
+                                            desk_srt_import_btn = gr.Button("📥 匯入 SRT 到文字軌", size="sm")
                                     with gr.Tab("疊圖", id="overlay"):
                                         desk_overlay_pick = gr.Dropdown(choices=_overlay_choices(),
                                                                         label="圖片（匯入的或①生成的）")
@@ -5381,6 +7253,11 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                         desk_overlay_pos = gr.Radio(["左上", "右上", "中間", "左下", "右下"], value="右上",
                                                                     label="位置")
                                         desk_overlay_scale = gr.Slider(5, 100, value=25, step=1, label="寬度（畫面的 %）")
+                                        desk_overlay_anim = gr.Dropdown(
+                                            choices=list(_ae_motion.OVERLAY_ANIMATIONS),
+                                            value=_ae_motion.DEFAULT_OVERLAY_ANIM,
+                                            label="AE 動畫",
+                                        )
                                         with gr.Row():
                                             desk_overlay_add = gr.Button("＋ 加到疊圖軌", size="sm", variant="primary")
                                             desk_overlay_undo_btn = gr.Button("↶ 移除最後一張", size="sm")
@@ -5392,6 +7269,13 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                         with gr.Row():
                                             desk_sfx_add = gr.Button("＋ 加到音效軌", size="sm", variant="primary")
                                             desk_sfx_undo_btn = gr.Button("↶ 移除最後一段", size="sm")
+                                        with gr.Accordion("選中片段原聲設定（Fairlight）", open=False):
+                                            desk_clip_vol = gr.Slider(-40, 12, value=0, step=1, label="片段音量調整 dB")
+                                            desk_clip_mute = gr.Checkbox(value=False, label="靜音這個片段")
+                                            with gr.Row():
+                                                desk_clip_fade_in = gr.Slider(0, 3, value=0, step=0.1, label="淡入秒")
+                                                desk_clip_fade_out = gr.Slider(0, 3, value=0, step=0.1, label="淡出秒")
+                                            desk_audio_apply_btn = gr.Button("✅ 套用片段音量", size="sm")
                                     with gr.Tab("字卡", id="cards"):
                                         cut_title1 = gr.Textbox(label="片頭標題", placeholder="例如：一起去約會")
                                         cut_title2 = gr.Textbox(label="片頭副標（選填）", placeholder="例如：三個地方，三種心情")
@@ -5403,8 +7287,33 @@ with gr.Blocks(title="AI Image Lab") as demo:
                                         cut_music = gr.Audio(label="配樂（不上傳 = 沒有配樂）", type="filepath")
                                         cut_music_db = gr.Slider(6, 30, value=18, step=1, label="比人聲低幾 dB（越大越小聲）")
                                         cut_music_fade = gr.Slider(0, 5, value=1.5, step=0.5, label="結尾淡出秒數")
+                                        cut_music_duck = gr.Checkbox(value=True, label="人聲／音效自動閃避配樂（sidechaincompress）")
                                         cut_bed = gr.Checkbox(value=False, label="加極輕的環境底噪（−48 LUFS）")
                                         cut_ai_label = gr.Checkbox(value=False, label="每一格加「AI 生成影片｜MiniMax H3」標示")
+                                    with gr.Tab("匯出", id="export"):
+                                        gr.Markdown(f"**引擎狀態**：{_director_pro.engine_summary()}", elem_classes="desk-hint")
+                                        cut_export_preset = gr.Dropdown(
+                                            choices=list(_director_pro.EXPORT_PRESETS),
+                                            value=_director_pro.DEFAULT_EXPORT_PRESET, label="輸出規格（解析度／FPS）",
+                                        )
+                                        cut_quality = gr.Dropdown(
+                                            choices=list(_director_pro.EXPORT_QUALITIES),
+                                            value=_director_pro.DEFAULT_QUALITY, label="畫質（CRF）",
+                                        )
+                                        cut_encoder = gr.Dropdown(
+                                            choices=list(_director_pro.ENCODERS),
+                                            value=_director_pro.DEFAULT_ENCODER, label="編碼器",
+                                        )
+                                        cut_loudness = gr.Dropdown(
+                                            choices=list(_director_pro.LOUDNESS_TARGETS),
+                                            value=_director_pro.DEFAULT_LOUDNESS_LABEL, label="目標響度（LUFS）",
+                                        )
+                                        with gr.Accordion("專案檔存檔／讀取（.desk.json）", open=False):
+                                            desk_proj_save_btn = gr.Button("💾 儲存目前剪輯專案", size="sm")
+                                            desk_proj_download = gr.File(label="下載專案檔", interactive=False)
+                                            desk_proj_upload = gr.File(label="讀取專案檔（.desk.json）", file_types=[".json"])
+                                            desk_proj_load_btn = gr.Button("📂 載入專案檔", size="sm")
+                                            desk_proj_info = gr.Markdown()
                                     with gr.Tab("Qwen", id="qwen"):
                                         gr.Markdown(
                                             "請 Qwen 幫忙想字幕、片頭、片尾的字句：它看得到目前的片段和文字軌。它**不會直接改時間軸**，"
@@ -5518,14 +7427,14 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         desk_add_text,
                         inputs=[desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
                                 cut_end_secs, cut_music, desk_text, desk_text_start, desk_text_end, desk_text_pos,
-                                desk_text_size],
+                                desk_text_size, desk_text_anim, desk_text_style],
                         outputs=desk_out,
                     )  # fmt: skip
                     desk_overlay_add.click(
                         desk_add_overlay,
                         inputs=[desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
                                 cut_end_secs, cut_music, desk_overlay_pick, desk_overlay_start, desk_overlay_end,
-                                desk_overlay_pos, desk_overlay_scale],
+                                desk_overlay_pos, desk_overlay_scale, desk_overlay_anim],
                         outputs=desk_out,
                     )  # fmt: skip
                     desk_sfx_add.click(
@@ -5554,11 +7463,71 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     cut_btn.click(
                         render_cut_ui,
                         inputs=[desk_state, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
-                                cut_end_secs, cut_music, cut_music_db, cut_music_fade, cut_bed, cut_ai_label],
+                                cut_end_secs, cut_music, cut_music_db, cut_music_fade, cut_bed, cut_ai_label,
+                                cut_export_preset, cut_quality, cut_encoder, cut_loudness, cut_music_duck],
                         outputs=[desk_program, cut_info, cut_log, desk_monitor_tabs],
                         concurrency_id="ffmpeg",  # CPU only: never queued behind a GPU job, one cut at a time
                         concurrency_limit=1,
                     )  # fmt: skip
+                    desk_fx_apply_btn.click(
+                        desk_apply_clip_fx,
+                        inputs=[desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1,
+                                cut_end2, cut_end_secs, cut_music, desk_speed, desk_reverse, desk_fit, desk_hflip,
+                                desk_motion],
+                        outputs=desk_out,
+                    )
+                    _color_inputs = [desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs,
+                                     cut_end1, cut_end2, cut_end_secs, cut_music, desk_color_preset, desk_brightness,
+                                     desk_contrast, desk_saturation, desk_sharpen, desk_vignette, desk_denoise]
+                    desk_color_apply_btn.click(desk_apply_color, inputs=_color_inputs, outputs=desk_out)
+                    desk_color_all_btn.click(desk_apply_color_all, inputs=_color_inputs, outputs=desk_out)
+                    desk_color_reset_btn.click(
+                        desk_reset_color, inputs=desk_in,
+                        outputs=[*desk_out, desk_color_preset, desk_brightness, desk_contrast, desk_saturation,
+                                 desk_sharpen, desk_vignette, desk_denoise],
+                    )
+                    desk_audio_apply_btn.click(
+                        desk_apply_audio,
+                        inputs=[desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1,
+                                cut_end2, cut_end_secs, cut_music, desk_clip_vol, desk_clip_mute, desk_clip_fade_in,
+                                desk_clip_fade_out],
+                        outputs=desk_out,
+                    )
+                    desk_srt_import_btn.click(
+                        desk_import_srt,
+                        inputs=[desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1,
+                                cut_end2, cut_end_secs, cut_music, desk_srt_file, desk_srt_text, desk_text_pos,
+                                desk_text_size, desk_text_anim, desk_text_style],
+                        outputs=desk_out,
+                    )
+                    _wh_in = [desk_state, desk_sel, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1,
+                              cut_end2, cut_end_secs, cut_music, desk_wh_lang, desk_wh_model, desk_wh_backend,
+                              desk_wh_model_path, desk_wh_download, desk_text_pos, desk_text_size,
+                              desk_text_anim, desk_text_style]
+                    desk_wh_clip_btn.click(
+                        desk_whisper_clip, inputs=_wh_in, outputs=[*desk_out, desk_srt_text, desk_wh_info],
+                        concurrency_id="ffmpeg",
+                    )
+                    desk_wh_all_btn.click(
+                        desk_whisper_all, inputs=_wh_in, outputs=[*desk_out, desk_srt_text, desk_wh_info],
+                        concurrency_id="ffmpeg",
+                    )
+                    desk_proj_save_btn.click(
+                        desk_save_project_ui,
+                        inputs=[desk_state, desk_tracks, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2,
+                                cut_end_secs, cut_music_db, cut_music_fade, cut_bed, cut_ai_label,
+                                cut_export_preset, cut_quality, cut_encoder, cut_loudness, cut_music_duck],
+                        outputs=[desk_proj_download, desk_proj_info],
+                    )
+                    desk_proj_load_btn.click(
+                        desk_load_project_ui,
+                        inputs=[desk_proj_upload, desk_state, desk_sel, desk_tracks, cut_title1, cut_title2,
+                                cut_title_secs, cut_end1, cut_end2, cut_end_secs, cut_music],
+                        outputs=[*desk_out, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2, cut_end_secs,
+                                 cut_music_db, cut_music_fade, cut_bed, cut_ai_label,
+                                 cut_export_preset, cut_quality, cut_encoder, cut_loudness, cut_music_duck,
+                                 desk_proj_info],
+                    )
                     _desk_chat_in = [desk_chat_msg, desk_chatbot, desk_state, desk_tracks, cut_title1, cut_title2,
                                      cut_title_secs, cut_end1, cut_end2, cut_end_secs]
                     desk_chat_send_btn.click(desk_chat_send, inputs=_desk_chat_in, outputs=[desk_chatbot, desk_chat_msg],
@@ -5585,686 +7554,287 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         outputs=[*desk_out, cut_title1, cut_title2, cut_title_secs, cut_end1, cut_end2, cut_end_secs,
                                  desk_history, desk_plan_state, desk_plan_apply_btn],
                     )  # fmt: skip
+                    desk_sel.change(
+                        desk_sync_inspector,
+                        inputs=[desk_state, desk_sel],
+                        outputs=[desk_speed, desk_reverse, desk_fit, desk_hflip, desk_motion,
+                                 desk_color_preset, desk_brightness, desk_contrast, desk_saturation,
+                                 desk_sharpen, desk_vignette, desk_denoise,
+                                 desk_clip_vol, desk_clip_mute, desk_clip_fade_in, desk_clip_fade_out],
+                        show_progress="hidden",
+                    )
                     desk_tab.select(desk_library_refresh, inputs=None,  # the drive is read when the tab is opened, not on page load
                                     outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick])  # fmt: skip
 
-        with gr.Tab("🧰 其他分類"):
-            with gr.Tabs():
-                with gr.Tab("🎬 圖片→影片（本機）"):
+                with gr.Tab("🎬 圖片→影片（本機）", id="tab_h3_local"):
                     gr.Markdown(
-                        "兩個區塊：**① 生成圖片**（文字 → 首幀圖，Z-Image 或 Qwen-Image 2.1）、**② 生成影片**"
-                        "（首幀 → 5 秒帶配音的 MiniMax H3 影片）。都跑在這台顯示卡上，不花 Colab 運算單元。"
-                        "①生好按「➡️ 用這張當首幀」就會帶到②；也可以直接在②上傳自己的圖。\n\n"
-                        "**要先知道**：圖片 Z-Image 約 30 秒、Qwen 約 2 分鐘；影片本機 5 秒約 8～10 分鐘，顯存幾乎滿"
-                        "（約 15.7／16 GB），RAM 會用到分頁檔、SSD 會接近 100%。一次只做一件事，聊天模型會被卸載。"
-                        "超過 5 秒本機沒量過，所以固定 5 秒。所有描述都先過跟 Colab 版一樣的內容過濾，有禁字就拒絕。"
+                        "🎥 **本機兩步驟做 5 秒有聲影片**（不花 Colab CU，**預設解析度 `384×672`**）：① 先用 Z-Image／Pony + Z-Image／Qwen-Image 生首幀圖 → ② 送 MiniMax H3 生 5 秒含配音影片（`384×672` 約 4.5–5.5 分鐘，期間會卸載聊天模型）。　"
+                        "💡 輸出資料夾與執行指標圖表已移至「⚙️ 系統與排程」。",
+                        elem_classes="lab-intro",
                     )
-                    with gr.Accordion("📁 輸出位置（圖片、影片、成片存在哪）", open=True):
-                        with gr.Row(equal_height=True):
-                            out_dir_box = gr.Textbox(
-                                value=od.current(), label="輸出資料夾（完整路徑）", scale=6,
-                                placeholder="例如 D:\\Videos\\H3　（要回到預設請按「恢復預設」）")  # fmt: skip
-                            out_apply_btn = gr.Button("套用", variant="primary", scale=1, min_width=80)
-                            out_reset_btn = gr.Button("↩ 恢復預設", scale=1, min_width=110)
-                            out_open_btn = gr.Button("📂 開啟", scale=1, min_width=80)
-                        out_dir_info = gr.Markdown(_output_dir_note(), elem_classes="desk-hint")
-                    gr.Markdown("## ① 生成圖片")
-                    with gr.Row():
-                        with gr.Column():
-                            still_prompt = gr.Textbox(
-                                label="圖片描述（中文或英文都行，中文會先自動翻成英文；人物要是成年人）", lines=4,
-                                placeholder="例如：a young adult Taiwanese woman in her mid-twenties wearing a cream apron, "
-                                            "laughing in a home kitchen, steam rising from a pot")
-                            with gr.Row():
-                                still_model = gr.Radio(
-                                    [v["label"] for v in H3_STILL_MODELS.values()],
-                                    value=next(iter(H3_STILL_MODELS.values()))["label"], label="圖片模型")
-                                still_seed = gr.Number(value=8201, label="Seed", precision=0)
-                            still_negative = gr.Textbox(
-                                label="負面詞（選填，中文英文都行；加在系統固定的安全負面詞後面，固定的那些拿不掉）", lines=2,
-                                placeholder="例如：模糊, 多餘的手指, 文字, 浮水印")
-                            still_people = gr.Radio(
-                                [v[0] for v in H3_PEOPLE.values()], value=H3_PEOPLE[1][0],
-                                label="畫面人數（都是成年人；2 人以上描述裡也可以自己寫誰在做什麼）")
-                            still_btn = gr.Button("生成圖片", variant="primary")
-                        with gr.Column():
-                            still_output = gr.Image(label="圖片結果", type="filepath", interactive=False)
-                            still_info = gr.Markdown()
-                            still_use_btn = gr.Button("➡️ 用這張當首幀（帶到下面的影片區塊）")
-                    still_log = gr.Textbox(label="執行過程（即時更新）", lines=10, max_lines=18, autoscroll=True, interactive=False)
-
-                    gr.Markdown("## ② 生成影片")
-                    with gr.Row():
-                        with gr.Column():
-                            h3_image = gr.Image(label="首幀（①帶過來的，或自己上傳／拖進來的圖）", type="filepath")
-                            # Right under the picture: a picture uploaded here (not made by ①) needs the owner's declaration once.
-                            h3_attest = gr.Checkbox(value=False, label=H3_ATTEST_LABEL)
-                            with gr.Row():
-                                h3_gender = gr.Radio(["女", "男", "一男一女"], value="女", label="人物（一男一女：女 S1、男 S2 都在畫面裡）")
-                                h3_seed = gr.Number(value=8201, label="Seed", precision=0)
-                            h3_idea_box = gr.Textbox(label="中文情境（做什麼）", lines=2,
-                                                     placeholder="例如：她笑著指向冒煙的鍋子")
-                            h3_line = gr.Textbox(label="台詞（原樣放進影片，20 字內；一男一女時是女生說的）", placeholder="例如：快！關小火！")
-                            h3_others = gr.Checkbox(
-                                value=False, label="畫面裡可以有其他成年人（只有主角說話；背景人物容易變形，先試一次看看）")
-                            h3_line2 = gr.Textbox(label="男生的回答（選填，只有「一男一女」才用；兩個人同時說話的配音沒有驗證過）")
-                            h3_write_btn = gr.Button("✍️ 用 Qwen 寫描述")
-                            h3_desc = gr.Textbox(
-                                label="影片描述（英文；改成中文也行，會先自動翻譯；台詞要放在 <d>[Chinese] …</d> 裡，不會被翻）", lines=7)
-                            h3_sound = gr.Textbox(label="環境聲（選填，中文英文都行）", placeholder="例如：Home kitchen: a soft sizzle ...")
-                            h3_static = gr.Checkbox(value=False, label="人物與背景保持靜止（貓、蒸氣、背景最容易變形時勾）")
-                            h3_btn = gr.Button("生成影片（本機 H3）", variant="primary")
-                        with gr.Column():
-                            h3_output = gr.Video(label="影片結果")
-                            h3_info = gr.Markdown()
-                    h3_log = gr.Textbox(label="執行過程（即時更新）", lines=10, max_lines=18, autoscroll=True, interactive=False)
-
-                    with gr.Accordion("📈 執行指標（折線圖：看溫度、顯存、RAM、分頁檔，找出慢在哪）", open=True):
-                        with gr.Row(equal_height=True):
-                            metrics_pick = gr.Dropdown(choices=_metrics_choices(), label="選一次執行（預設最新的一次）", scale=6)
-                            metrics_refresh_btn = gr.Button("🔄 重新整理", scale=1, min_width=110)
-                        metrics_notes = gr.Markdown()
-                        metrics_chart = gr.HTML()
-                    still_btn.click(
-                        generate_h3_still_ui,
-                        inputs=[still_prompt, still_model, still_seed, still_people, still_negative],
-                        outputs=[still_output, still_info, still_prompt, still_log],
-                        concurrency_id="gpu",
-                    ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # also after a failure
-                    still_use_btn.click(use_still_as_first_frame, inputs=still_output, outputs=[h3_image, h3_attest])
+                    with gr.Tabs(elem_classes="lab-sub-tabs"):
+                        with gr.Tab("① 生成首幀圖片"):
+                            with gr.Row(equal_height=False):
+                                with gr.Column(scale=5, elem_classes="lab-card"):
+                                    still_prompt = gr.Textbox(
+                                        label="圖片描述（中英文皆可，中文自動翻英文；人物須為成年人）",
+                                        lines=4,
+                                        placeholder="例如：a young adult Taiwanese woman in her mid-twenties wearing a cream apron, laughing in a home kitchen",
+                                    )
+                                    with gr.Row():
+                                        still_model = gr.Radio(
+                                            [v["label"] for v in H3_STILL_MODELS.values()],
+                                            value=next(iter(H3_STILL_MODELS.values()))["label"],
+                                            label="圖片模型",
+                                            scale=3,
+                                        )
+                                        still_seed = gr.Number(value=8201, label="Seed", precision=0, scale=2)
+                                    still_people = gr.Radio(
+                                        [v[0] for v in H3_PEOPLE.values()],
+                                        value=H3_PEOPLE[1][0],
+                                        label="畫面人數（皆為成年人）",
+                                    )
+                                    still_size = gr.Radio(
+                                        [v[0] for v in H3_STILL_SIZES.values()],
+                                        value=H3_STILL_SIZES["384x672"][0],
+                                        label="首幀解析度（預設 384×672；MiniMax H3 最低每邊 256px、32 的倍數）",
+                                    )
+                                    still_negative = gr.Textbox(
+                                        label="額外負面詞（選填，系統固定安全詞不可移除）",
+                                        lines=2,
+                                        placeholder="例如：模糊, 多餘的手指, 文字, 浮水印",
+                                    )
+                                    still_btn = gr.Button("🖼️ 生成首幀圖片", variant="primary", elem_classes="lab-primary")
+                                with gr.Column(scale=7):
+                                    still_output = gr.Image(label="圖片結果", type="filepath", interactive=False, height=460)
+                                    still_info = gr.Markdown()
+                                    still_use_btn = gr.Button("➡️ 用這張當首幀（帶到「② 生成影片」）", variant="secondary")
+                                    with gr.Accordion("📋 執行過程", open=False):
+                                        still_log = gr.Textbox(
+                                            show_label=False, lines=8, max_lines=16, autoscroll=True, interactive=False
+                                        )
+                        with gr.Tab("② 生成影片（本機 H3）"):
+                            with gr.Row(equal_height=False):
+                                with gr.Column(scale=5, elem_classes="lab-card"):
+                                    h3_image = gr.Image(label="首幀（由 ① 帶過來，或上傳／拖入）", type="filepath", height=260)
+                                    h3_video_size = gr.Dropdown(
+                                        list(H3_VIDEO_SIZES),
+                                        value=H3_VIDEO_SIZE_AUTO,
+                                        label="調整影片輸出解析度（上傳圖片後可手動選擇）",
+                                    )
+                                    h3_size_display = gr.Markdown(_h3_size_label(None, H3_VIDEO_SIZE_AUTO))
+                                    h3_attest = gr.Checkbox(value=False, label=H3_ATTEST_LABEL)
+                                    with gr.Row():
+                                        h3_gender = gr.Radio(
+                                            ["女", "男", "一男一女"], value="女", label="人物（一男一女：女 S1、男 S2）", scale=3
+                                        )
+                                        h3_seed = gr.Number(value=8201, label="Seed", precision=0, scale=2)
+                                    h3_idea_box = gr.Textbox(label="中文情境（做什麼）", lines=2, placeholder="例如：她笑著指向冒煙的鍋子")
+                                    h3_line = gr.Textbox(label="台詞（原樣放進影片，20 字內；一男一女時為女生說的）", placeholder="例如：快！關小火！")
+                                    with gr.Accordion("多人與第二人台詞（選填）", open=False):
+                                        h3_others = gr.Checkbox(value=False, label="畫面裡可以有其他成年人（背景人物較易變形）")
+                                        h3_line2 = gr.Textbox(label="男生的回答（僅「一男一女」模式使用）")
+                                    h3_write_btn = gr.Button("✍️ 用 Qwen 寫英文影片描述", size="sm")
+                                    h3_desc = gr.Textbox(
+                                        label="影片描述（中英文皆可；台詞放 <d>[Chinese] …</d> 內不翻譯）",
+                                        lines=6,
+                                    )
+                                    with gr.Row():
+                                        h3_sound = gr.Textbox(label="環境聲（選填）", placeholder="例如：Home kitchen: a soft sizzle ...", scale=3)
+                                        h3_static = gr.Checkbox(value=False, label="人物與背景保持靜止", scale=2)
+                                    h3_btn = gr.Button("🎬 生成影片（本機 H3）", variant="primary", elem_classes="lab-primary")
+                                with gr.Column(scale=7):
+                                    h3_output = gr.Video(label="影片結果")
+                                    h3_info = gr.Markdown()
+                                    with gr.Accordion("📋 執行過程（即時更新）", open=True):
+                                        h3_log = gr.Textbox(
+                                            show_label=False, lines=10, max_lines=18, autoscroll=True, interactive=False
+                                        )
+                        with gr.Tab("③ Wan 2.2 5B（輕量無聲）"):
+                            with gr.Row(equal_height=False):
+                                with gr.Column(scale=5, elem_classes="lab-card"):
+                                    gr.Markdown(
+                                        "⚡ **Wan 2.2 5B**（Apache 2.0，權重約 **16.9 GB**，**預設 `704×1248`**；**無聲音**，要配音可接導演台／Kokoro／SadTalker）。\n\n"
+                                        "📊 **`704×1248` 本機實測狀況**（RTX 5060 Ti 16 GB／32 GB RAM，5 秒 121 幀）："
+                                        "耗時 **10 分 14 秒（614 秒）**｜RAM 最低剩餘 **9.6 GB（不吃分頁檔）**｜顯存峰值 **15.2 GB**（取樣期 ~10.6 GB）｜GPU 最高 **74°C**｜"
+                                        "臉部與服裝細節最清晰、有抬起右手，唯中段右手略帶動態模糊、尾格鞋尖略貼底邊。"
+                                    )
+                                    wan_image = gr.Image(label="首幀（上傳／拖入）", type="filepath", height=260)
+                                    wan_size = gr.Dropdown(
+                                        list(WAN_SIZE_CHOICES),
+                                        value=next(iter(WAN_SIZE_CHOICES)),
+                                        label="影片輸出解析度（32 的倍數）",
+                                    )
+                                    wan_prompt = gr.Textbox(
+                                        label="動作與鏡頭描述（英文最準，中文自動翻譯）",
+                                        lines=4,
+                                        placeholder="例如：The woman smiles warmly and waves her right hand gently. Steady camera.",
+                                    )
+                                    wan_negative = gr.Textbox(
+                                        label="額外負面詞（選填，系統固定安全詞不可移除）",
+                                        lines=1,
+                                    )
+                                    with gr.Row():
+                                        wan_seconds = gr.Slider(2, 8, value=5, step=0.5, label="秒數（24 fps）", scale=2)
+                                        wan_seed = gr.Number(value=8201, label="Seed", precision=0, scale=1)
+                                    with gr.Row():
+                                        wan_steps = gr.Slider(10, 40, value=20, step=1, label="Steps")
+                                        wan_cfg = gr.Slider(1.5, 10.0, value=5.0, step=0.5, label="CFG（最低 1.5）")
+                                    wan_btn = gr.Button("⚡ 生成 Wan 2.2 影片（無聲）", variant="primary", elem_classes="lab-primary")
+                                with gr.Column(scale=7):
+                                    wan_output = gr.Video(label="Wan 2.2 影片結果")
+                                    wan_info = gr.Markdown()
+                                    with gr.Accordion("📋 執行過程（即時更新）", open=True):
+                                        wan_log = gr.Textbox(
+                                            show_label=False, lines=10, max_lines=18, autoscroll=True, interactive=False
+                                        )
+                    still_use_btn.click(
+                        use_still_as_first_frame, inputs=still_output, outputs=[h3_image, h3_attest, h3_size_display]
+                    )
+                    h3_image.change(
+                        _h3_size_label,
+                        inputs=[h3_image, h3_video_size],
+                        outputs=h3_size_display,
+                        show_progress="hidden",
+                    )
+                    h3_video_size.change(
+                        _h3_size_label,
+                        inputs=[h3_image, h3_video_size],
+                        outputs=h3_size_display,
+                        show_progress="hidden",
+                    )
                     h3_write_btn.click(
                         write_h3_description_ui,
                         inputs=[h3_idea_box, h3_line, h3_gender, h3_line2, h3_others],
                         outputs=[h3_desc, h3_log],
-                        concurrency_id="gpu",  # the local Qwen takes ~6.7 GB of the card while it answers
-                    )
-                    _h3_run = h3_btn.click(
-                        generate_h3_local_ui,
-                        inputs=[h3_image, h3_desc, h3_sound, h3_static, h3_seed, h3_attest],
-                        outputs=[h3_output, h3_info, h3_desc, h3_log],
-                        concurrency_id="gpu",
-                    )
-                    _metrics_out = [metrics_pick, metrics_chart, metrics_notes]
-                    metrics_refresh_btn.click(metrics_refresh, inputs=None, outputs=_metrics_out)
-                    metrics_pick.input(metrics_show, inputs=metrics_pick, outputs=[metrics_chart, metrics_notes])
-
-                # Wiring that connects this tab's output folder / run chart / finished videos to the director desk's media
-                # bin. It lives here, after the tab it uses, because a component must exist before an event refers to it.
-                _out_view = [out_dir_box, out_dir_info, desk_library_gallery, desk_media, desk_overlay_pick,
-                             desk_sfx_pick, desk_import_info]  # fmt: skip
-                out_apply_btn.click(output_dir_apply, inputs=out_dir_box, outputs=_out_view)
-                out_dir_box.submit(output_dir_apply, inputs=out_dir_box, outputs=_out_view)
-                out_reset_btn.click(output_dir_reset, inputs=None, outputs=_out_view)
-                out_open_btn.click(output_dir_open, inputs=None, outputs=out_dir_info)
-                demo.load(output_dir_show, inputs=None, outputs=[out_dir_box, out_dir_info])  # F5 shows the saved setting
-                _pz_video_run.then(desk_library_refresh, inputs=None,
-                                   outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick]
-                ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # fmt: skip
-                _h3_run.then(desk_library_refresh, inputs=None,
-                             outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick]
-                ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # fmt: skip
-
-                with gr.Tab("🎯 圖片選擇生圖"):
-                    gr.Markdown(
-                        "**點圖就好，不用自己想 prompt。**選人物、姿勢、場景各一張，系統會依照你選的 checkpoint "
-                        "組出它聽得懂的敘述——Pony 系自動加品質標籤、SD1.5 自動加性別權重，"
-                        "而且在 SDXL/Pony 上姿勢是走 ControlNet 骨架、臉是走 FaceID，不是只用文字講。\n\n"
-                        "Z-Image 跟 SD1.5 沒有這兩個功能，選到那些 checkpoint 時姿勢和臉會**自動改成文字描述**，"
-                        "下方會明講哪些被降級了。送出的完整 prompt 會即時顯示在預覽欄，不用猜。"
-                    )
-                    pick_char_state = gr.State(None)
-                    pick_pose_state = gr.State(None)
-                    pick_scene_state = gr.State(None)
-                    with gr.Row():
-                        with gr.Column(scale=3):
-                            with gr.Row():
-                                gr.Markdown("### 1. 人物")
-                                pick_char_clear = gr.Button("清除人物", size="sm", scale=0)
-                            pick_char_gallery = gr.Gallery(
-                                value=_gallery_value(picker_characters()), columns=5, height=250,
-                                allow_preview=False, object_fit="cover", show_label=False, buttons=[],
-                            )
-                            _picker_skipped = [t for t in sorted(gc.CHARACTERS) if not gc.picker_anchor_path(t)]
-                            if _picker_skipped:
-                                gr.Markdown(
-                                    f"（{'、'.join(_picker_skipped)} 還沒有 anchor 圖，先不列在這裡——"
-                                    "用 `generate_character.py anchors` 產生後就會自動出現）"
-                                )
-                            with gr.Row():
-                                gr.Markdown("### 2. 姿勢")
-                                pick_pose_clear = gr.Button("清除姿勢", size="sm", scale=0)
-                            pick_pose_gallery = gr.Gallery(
-                                value=_gallery_value(picker_pose_items()), columns=6, height=300,
-                                allow_preview=False, object_fit="contain", show_label=False, buttons=[],
-                            )
-                            with gr.Row():
-                                gr.Markdown("### 3. 場景")
-                                pick_scene_clear = gr.Button("清除場景", size="sm", scale=0)
-                            pick_scene_gallery = gr.Gallery(
-                                value=_gallery_value(picker_scene_items("safe")), columns=5, height=250,
-                                allow_preview=False, object_fit="cover", show_label=False, buttons=[],
-                            )
-                        with gr.Column(scale=2):
-                            pick_checkpoint = gr.Dropdown(
-                                CHECKPOINT_CHOICES, value=CHECKPOINT_DEFAULT, label="Checkpoint 模型",
-                            )
-                            pick_tier = gr.Radio(
-                                ["safe", "suggestive"], value="safe",
-                                label="內容分級（suggestive 會多出海灘/泳池等場景；露骨內容依然封鎖）",
-                            )
-                            # Distinct from every other tab's default (9000: 自訂生圖/GIF; 6001: AnimateDiff/SVD) -
-                            # measured 2026-09-12: two GUI sessions both defaulting to 9000 submitted around the
-                            # same time and one clobbered gui_seed9000.png before the other's client read it back,
-                            # so a tab's own client displayed a completely different generation as its result.
-                            # Different defaults across tabs reduce how often that collision fires; it doesn't
-                            # eliminate it (nothing stops someone typing 9000 here too, or two picker tabs racing
-                            # each other), since output filenames are seed-keyed rather than job-id-keyed.
-                            pick_seed = gr.Number(value=4001, label="Seed", precision=0)
-                            pick_extra = gr.Textbox(
-                                label="補充描述（選填，中文也可以，送出前會自動翻成英文）", lines=2,
-                                placeholder="例如：手上拿著紙杯、戴著耳機",
-                            )
-                            pick_preview = gr.Textbox(
-                                label="實際送出的 prompt（唯讀，含這個 checkpoint 需要的標籤）",
-                                lines=6, interactive=False,
-                            )
-                            pick_notice = gr.Markdown("選一個場景或姿勢（或填補充描述）就會在這裡看到實際送出的 prompt。")
-                            pick_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
-                            pick_btn = gr.Button("生成", variant="primary")
-                            pick_output = gr.Image(label="結果")
-
-                    _preview_inputs = [pick_char_state, pick_pose_state, pick_scene_state,
-                                       pick_checkpoint, pick_tier, pick_extra]
-                    _preview_outputs = [pick_preview, pick_notice]
-                    pick_char_gallery.select(select_picker_character, inputs=None, outputs=pick_char_state).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_pose_gallery.select(select_picker_pose, inputs=None, outputs=pick_pose_state).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_scene_gallery.select(select_picker_scene, inputs=[pick_tier], outputs=pick_scene_state).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_char_clear.click(
-                        lambda: (None, gr.update(selected_index=None)), inputs=None,
-                        outputs=[pick_char_state, pick_char_gallery]).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_pose_clear.click(
-                        lambda: (None, gr.update(selected_index=None)), inputs=None,
-                        outputs=[pick_pose_state, pick_pose_gallery]).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_scene_clear.click(
-                        lambda: (None, gr.update(selected_index=None)), inputs=None,
-                        outputs=[pick_scene_state, pick_scene_gallery]).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_tier.change(
-                        refresh_picker_scenes, inputs=pick_tier, outputs=[pick_scene_gallery, pick_scene_state]).then(
-                        update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_checkpoint.change(update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_extra.change(update_picker_preview, inputs=_preview_inputs, outputs=_preview_outputs)
-                    pick_btn.click(
-                        generate_from_picker,
-                        inputs=[pick_char_state, pick_pose_state, pick_scene_state, pick_checkpoint,
-                                pick_tier, pick_seed, pick_extra, pick_force_local],
-                        outputs=pick_output,
                         concurrency_id="gpu",
                     )
 
-                with gr.Tab("🖼️ 自訂生圖"):
-                    with gr.Row():
-                        with gr.Column():
-                            character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填，選了會用該角色身分）", value=NO_CHARACTER)
-                            anchor = gr.Dropdown([], label="Anchor 圖（選了角色才需要）")
-                            anchor_preview = gr.Image(label="Anchor 圖預覽", interactive=False, height=200)
-                            custom_anchor = gr.Image(
-                                label="或自行上傳身分參考圖（會覆蓋上面的 Anchor 選擇）— 僅限虛構/AI生成的角色照，禁止上傳真人照片",
-                                type="filepath",
-                            )
-                            with gr.Accordion("依圖片產生 Prompt（上傳一張圖，自動轉成英文 prompt）", open=False):
-                                caption_upload = gr.Image(label="上傳圖片", type="filepath")
-                                with gr.Row():
-                                    caption_btn = gr.Button("產生描述（自然語言）")
-                                    tag_btn = gr.Button("產生標籤（WD14，Pony 系適用）")
-                                caption_output = gr.Textbox(label="結果（僅供參考，可自行編輯後使用）", lines=2, interactive=False)
-                                gr.Markdown(
-                                    "「描述」用 BLIP 出自然語言句子，juggernaut 和 SD1.5 吃這種。"
-                                    "「標籤」用 WD14 出 booru 標籤（`1girl, solo, long hair, ...`），"
-                                    "Pony 系 checkpoint 是用這種格式訓練的，通常不必再自己補太多字。"
-                                    "標籤模式需要 ComfyUI（第一次按會自動啟動），單張約 3 秒。"
-                                )
-                            with gr.Accordion("HQ 兩段式生成（預設開啟，5 分鐘內高品質）", open=True):
-                                use_hq = gr.Checkbox(
-                                    value=True,
-                                    label="啟用 HQ 兩段式",
-                                    info="先低解析度生成 → ESRGAN 放大 → 低強度重畫補細節 → 臉部/手部精修。"
-                                         "修正失真與「3D render」感，並在有訓練好的角色 LoRA 時自動套用。關掉則走舊的單段式",
-                                )
-                                hires_denoise = gr.Slider(0.2, 0.6, value=client.HIRES_DENOISE, step=0.05,
-                                                          label="Hires 第二段重畫強度", info="0.4 建議；太高會讓臉飄移，太低補不到細節")
-                                character_lora_strength = gr.Slider(0.0, 1.2, value=client.CHARACTER_LORA_STRENGTH, step=0.05,
-                                                                     label="角色 LoRA 強度（僅在該角色有訓練好的 LoRA 時作用，否則忽略）")
-                            with gr.Accordion("整圖參考重畫（不需要臉，選填）", open=False):
-                                ref_image = gr.Image(
-                                    label="整圖參考底圖（用整張圖的構圖／色彩／服裝重畫，不鎖臉，偵測不到臉也能用）。"
-                                          "⚠️ 放了圖就會停用 anchor、骨架、Hires、臉部精修（只支援 SDXL / Pony）",
-                                    type="filepath",
-                                )
-                                ref_denoise = gr.Slider(0.2, 0.9, value=0.55, step=0.05,
-                                                        label="重畫強度", info="低＝接近原圖，高＝更自由；0.4–0.6 最常用")
-                            with gr.Accordion("局部重繪（手動塗遮罩修身體部位，選填）", open=False):
-                                gr.Markdown("上傳要修的圖，用筆刷把**壞掉的部位**塗起來（手、手臂、腿…），在下方描述它該變成什麼，"
-                                            "按「重畫塗起來的部分」。只有塗到的地方會變，其他像素維持原樣。"
-                                            "用上方的模型版本／seed／風格設定；不鎖臉，只支援 SDXL / Pony。不滿意就換 seed 再按。")
-                                inpaint_editor = gr.ImageEditor(
-                                    type="filepath", label="要修的圖（用筆刷塗要重畫的部位）",
-                                    brush=gr.Brush(colors=["#ffffff"], default_color="#ffffff", color_mode="fixed"),
-                                    sources=["upload", "clipboard"], layers=True, height=520,
-                                )
-                                inpaint_prompt = gr.Textbox(
-                                    label="塗起來的部位要變成什麼（英文，例如 a hand with five fingers, holding a cup）", lines=2)
-                                with gr.Row():
-                                    inpaint_denoise = gr.Slider(0.3, 1.0, value=0.5, step=0.05,
-                                                                label="重畫強度", info="結構壞掉要高一點 0.7–0.9；只修細節 0.4–0.6")
-                                    inpaint_grow = gr.Slider(0, 128, value=12, step=2,
-                                                             label="遮罩向外擴張（像素；要把部位變大就加大，新的輪廓只能長在遮罩裡）")
-                                inpaint_reshape = gr.Checkbox(
-                                    value=False,
-                                    label="改變部位的大小／形狀",
-                                    info="把原本塗的地方清空重畫，重畫強度自動用 1.0。"
-                                         "要變大：塗到它「變大後會佔的範圍」，prompt 寫 larger / bigger，並勾這個")
-                                inpaint_adaptive = gr.Checkbox(
-                                    value=True,
-                                    label="依圖片自適應柔化",
-                                    info="量周圍的細節程度，把重畫處調到一樣；接縫寬度跟著塗的範圍大小。取消勾選才用下面兩個手動滑桿")
-                                with gr.Row():
-                                    inpaint_feather = gr.Slider(0, 31, value=8, step=1,
-                                                                label="接縫柔化（像素；邊緣有明顯一圈就加大）")
-                                    inpaint_soften = gr.Slider(0, 6, value=1, step=1,
-                                                               label="重畫部分柔化（0=原樣；覺得比周圍銳利就加大 1–3）")
-                                inpaint_fooocus = gr.Checkbox(
-                                    value=False,
-                                    label="用 Fooocus 修補模型（接縫、膚色、光影比較自然，不像貼上去）",
-                                    info="需要 ComfyUI-Inpaint-Nodes 與 models\inpaint 裡的 Fooocus 檔案（缺的話會列出來）；第一次要多載入約 1.3 GB")
-                                inpaint_btn = gr.Button("重畫塗起來的部分", variant="primary")
-                                inpaint_output = gr.Image(label="局部重繪結果", type="filepath")
-                            with gr.Accordion("Qwen 自動批次局部重繪（Qwen 看圖找壞掉的手腳，重畫多個版本讓你挑，選填）", open=False):
-                                gr.Markdown(
-                                    "放一張生好的圖：本機 Qwen 會**看圖**找出畫壞的手／手臂／腿／腳並框出來（最多 "
-                                    f"{auto_inpaint.MAX_REGIONS} 個），每個框用 Qwen 寫的英文描述重畫；整張圖重複幾個版本（不同 seed），"
-                                    "結果牆點圖片＝留用、再點一次＝取消，最後按「存下留用的圖」。其他像素維持原樣，臉不會動。\n\n"
-                                    "用上方的模型版本／seed／風格設定，只支援 SDXL / Pony。每次重畫前會等顯卡降溫、先卸載 Qwen。"
-                                    "**Qwen 模型要有視覺能力**，沒有的話會直接告訴你，不會亂畫。")
-                                ai_image = gr.Image(label="要修的圖", type="filepath")
-                                ai_use_btn = gr.Button("➡️ 取用右邊的生成結果", size="sm")
-                                with gr.Row():
-                                    ai_variants = gr.Slider(1, auto_inpaint.MAX_VARIANTS, value=3, step=1,
-                                                            label="版本數（每個版本都是整張圖所有壞部位重畫一遍）")
-                                    ai_denoise = gr.Slider(0.3, 1.0, value=0.5, step=0.05, label="重畫強度", info="0.5 左右最接近原圖膚色；結構壞得很嚴重再調高")
-                                    ai_grow = gr.Slider(0, 128, value=12, step=2, label="遮罩向外擴張（像素）")
-                                ai_fooocus = gr.Checkbox(
-                                    value=False,
-                                    label="用 Fooocus 修補模型（接縫、膚色、光影比較自然，不像貼上去）",
-                                    info="需要 ComfyUI-Inpaint-Nodes 與 models\inpaint 裡的 Fooocus 檔案（缺的話會列出來）；第一次要多載入約 1.3 GB")
-                                with gr.Row():
-                                    ai_btn = gr.Button("開始自動重繪", variant="primary")
-                                    ai_stop_btn = gr.Button("⏹ 停止", variant="stop")
-                                ai_status = gr.Markdown()
-                                ai_wall = gr.Gallery(label="重畫結果（點圖片＝留用／取消）", columns=3, height=360,
-                                                     object_fit="contain", allow_preview=False)
-                                ai_kept_gallery = gr.Gallery(label="已留用", columns=3, height=240, object_fit="contain",
-                                                             allow_preview=False)
-                                ai_kept_text = gr.Markdown()
-                                ai_save_btn = gr.Button("💾 存下留用的圖")
-                                ai_log = gr.Textbox(label="執行過程", lines=8, max_lines=14, interactive=False,
-                                                    autoscroll=True)
-                                ai_paths = gr.State([])
-                                ai_kept = gr.State([])
-                            with gr.Accordion("📂 批次分析資料夾（分類圖片類型＋依已安裝的模型寫 prompt，選填）", open=False) as ib_acc:
-                                gr.Markdown(
-                                    "用下面的按鈕選到**只放你自己生成的虛構成人角色圖**的資料夾（只讀選到的那一層，不含子資料夾）。圖會列在圖牆上，**點圖選你要分析的**，"
-                                    "一次最多幾張可以自己設定。每張圖先用臉偵測分成**特寫／半身／全身／多人／沒偵測到臉**；"
-                                    "有視覺能力的 Qwen 會再看圖，**真人照片、網站或影片的截圖與封面、含裸露或性內容、可能未滿 18 歲的圖一律跳過**，"
-                                    "其餘的寫一句中文情境，再依已安裝的模型各寫一份 prompt（Pony 系列與 SD1.5 用標籤、Z-Image 與其他用句子）。"
-                                    "**不會生圖、不會改資料夾裡的檔案**，結果存成報告，要重繪再用上面的功能一張一張送。"
-                                    "Qwen 沒有視覺能力時只做分類。")
-                                with gr.Row():
-                                    ib_cwd = gr.Textbox(
-                                        label="【必選】資料夾路徑（按右邊的按鈕選，或直接貼上路徑後按 Enter）", scale=5,
-                                        placeholder=r"例如 D:\AI-Image-Lab\outputs")
-                                    ib_pick_btn = gr.Button("📁 選擇資料夾", scale=1, min_width=140)
-                                ib_info = gr.Markdown()
-                                ib_max = gr.Slider(1, image_batch.HARD_MAX_IMAGES, value=image_batch.MAX_IMAGES, step=1,
-                                                   label="一次最多分析幾張（選的張數不能超過這個數字）")
-                                ib_sel_text = gr.Markdown()
-                                ib_wall = gr.Gallery(label="圖牆：點圖＝選取／取消（名字前有 ✔ 的會分析）", columns=5, height=420,
-                                                     object_fit="contain", allow_preview=False, interactive=False)
-                                with gr.Row():
-                                    ib_all_btn = gr.Button("全選（最多到上限）", min_width=140)
-                                    ib_none_btn = gr.Button("全部取消", min_width=140)
-                                ib_files = gr.State([])
-                                ib_selected = gr.State([])
-                                gr.Markdown("### ⚠️ 必選：先勾選下面這一格聲明，才能按「開始批次分析」")
-                                ib_attest = gr.Checkbox(value=False, label="【必選】" + image_batch.ATTEST_LABEL)
-                                ib_prompts = gr.Checkbox(value=True, label="用 Qwen 看圖寫 prompt（要有視覺能力；取消只做分類）")
-                                ib_photoreal = gr.Checkbox(
-                                    value=False,
-                                    label="寫實風格不因「像真人照片」而跳過（寫實 checkpoint 生的圖會像照片；截圖／封面、裸露或性內容、"
-                                          "可能未滿 18 歲照樣跳過。取消勾選＝像真人照片就跳過）")
-                                with gr.Row():
-                                    ib_btn = gr.Button("開始批次分析", variant="primary")
-                                    ib_stop_btn = gr.Button("⏹ 停止", variant="stop")
-                                ib_status = gr.Markdown()
-                                ib_gallery = gr.Gallery(label="結果縮圖（依序對應下表；完整比例，不裁切）", columns=4, height=480,
-                                                        object_fit="contain", allow_preview=True, interactive=False)
-                                ib_table = gr.Dataframe(headers=IMAGE_BATCH_HEADERS, interactive=False, wrap=True)
-                                ib_log = gr.Textbox(label="執行過程", lines=8, max_lines=14, interactive=False,
-                                                    autoscroll=True)
-                            with gr.Accordion("AI 臉轉真實膚質（臉太光滑、像塑膠時用，選填）", open=False):
-                                gr.Markdown(
-                                    "放一張圖：偵測到的每張臉（最多 4 張）會用 Z-Image Turbo 以低強度重畫，補上毛孔、膚色不均這類真人皮膚的細節，"
-                                    "再用柔邊遮罩貼回；臉以外的地方一個像素都不動。**這是讓同一個虛構人物看起來像拍出來的，不是換成某個真人。**\n\n"
-                                    "每張臉重畫後會比對像不像原本的臉，不像就自動降低強度重來，降到底還是不像就維持原樣。"
-                                    "用上方的內容分級、額外負面詞、seed 與風格設定；需要 Z-Image Turbo 模型。")
-                                fr_image = gr.Image(label="要修的圖", type="filepath")
-                                fr_strength = gr.Radio([("輕（保守，最像原本）", "light"), ("中", "medium"), ("強（質感最明顯，較容易變臉）", "strong")],
-                                                       value="medium", label="質感強度")
-                                fr_btn = gr.Button("修正臉的質感", variant="primary")
-                                fr_output = gr.Image(label="結果", type="filepath")
-                                fr_status = gr.Markdown()
-                            with gr.Accordion("舊照片／低畫質修復（含色彩修正，選填）", open=False):
-                                gr.Markdown(
-                                    "修復褪色、泛黃、偏暗、模糊或解析度低的照片：提亮 → 色彩修正 → EDSR 放大 → 臉部修復，全部在 CPU 上跑，不佔顯卡，"
-                                    "放大可能要幾分鐘。原圖不會被改。**修出來的細節是模型推測的**，臉可能和本人有些差異。\n\n"
-                                    "只是解析度低的照片，臉部修復建議選「不修」（實測加了反而比較不像）。黑白照片修完仍是黑白。\n\n"
-                                    "**刮痕和灰塵**：自動偵測只抓得到一部分，也可能誤把電線、髮絲當成刮痕，請看右下的修補範圍；"
-                                    "手動塗最可靠。大面積破損、撕裂不適合。")
-                                rs_image = gr.Image(label="舊照片", type="filepath")
-                                rs_color = gr.Radio([("不改顏色", "off"), ("自動（偵測到褪色才改）", "auto"), ("強（一定改）", "strong")],
-                                                    value="auto", label="色彩修正")
-                                rs_scale = gr.Radio([("不放大", 1), ("2 倍", 2), ("4 倍", 4)], value=2,
-                                                    label=f"放大（長邊超過 {restore_photo.MAX_UPSCALE_SIDE} 像素的圖不放大）")
-                                rs_face = gr.Radio([("不修", "none"), ("GFPGAN（可商用）", "gfpgan"),
-                                                    ("CodeFormer（限非商用）", "codeformer")], value="gfpgan", label="臉部修復")
-                                rs_strength = gr.Slider(0.1, 1.0, value=0.7, step=0.05, label="臉部修復強度（越低越像原圖）")
-                                rs_brighten = gr.Checkbox(label="曝光不足時自動提亮", value=True)
-                                rs_small = gr.Checkbox(
-                                    label=f"太小的臉也照樣修（原圖寬度不到 {restore_photo.MIN_FACE_PX} 像素；容易變成別人）",
-                                    value=False)
-                                rs_scratches = gr.Radio([("不去除", "off"), ("輕（誤判最少）", "light"), ("一般", "normal"),
-                                                         ("強（誤判較多）", "strong")], value="off", label="刮痕和灰塵（自動偵測）")
-                                with gr.Accordion("或：手動塗要修的地方（比自動偵測可靠）", open=False):
-                                    rs_editor = gr.ImageEditor(
-                                        type="filepath", label="上傳照片後用筆刷塗刮痕；有塗的話會用這張圖",
-                                        brush=gr.Brush(colors=["#ffffff"], default_color="#ffffff", color_mode="fixed"),
-                                        sources=["upload", "clipboard"], layers=True, height=520,
-                                    )
-                                rs_btn = gr.Button("修復照片", variant="primary")
-                                rs_output = gr.Image(label="修復結果", type="filepath")
-                                rs_mask = gr.Image(label="修補範圍（白色是被修掉的地方）", type="filepath")
-                                rs_status = gr.Markdown()
-                            with gr.Accordion("骨架姿勢控制（ControlNet，選填）", open=False):
-                                pose_library = gr.Dropdown(
-                                    [POSE_NONE] + pose_skeletons.list_names(), value=POSE_NONE,
-                                    label="姿勢骨架庫（選一個內建姿勢；用來壓住 checkpoint 靠文字壓不住的姿勢，例如各種躺姿）。"
-                                          "若同時上傳了下方的參考照片，以照片為準",
-                                )
-                                skeleton_preview = gr.Image(label="骨架預覽", interactive=False, height=200)
-                                pose_reference = gr.Image(
-                                    label="或：自訂姿勢參考照片（自動抽取骨架）。此圖只抽取關節骨架，"
-                                          "不會保留臉部/身分資訊，可以是任何照片",
-                                    type="filepath",
-                                )
-                                controlnet_strength = gr.Slider(0.0, 1.5, value=client.CONTROLNET_STRENGTH, step=0.05,
-                                                                 label="骨架控制強度（0=忽略骨架，1=嚴格鎖定姿勢）")
-                                gr.Markdown("ℹ️ 內建骨架庫用預先畫好的骨架直接餵 ControlNet（跳過 preprocessor），"
-                                            "不掛 FaceID 時單張約 60-90 秒。上傳照片則多一道骨架抽取。")
-                                pose_library.change(_pose_preview, inputs=pose_library, outputs=skeleton_preview)
-                            with gr.Accordion("臉部/手部精修（ADetailer，HQ 模式預設開啟）", open=True):
-                                use_facedetailer = gr.Checkbox(
-                                    value=True,
-                                    label="啟用臉部／手部精修",
-                                    info="生成後自動偵測臉部+手部，各自裁切放大重繪一次，修正常見的小瑕疵。"
-                                         "HQ 模式可與骨架姿勢控制同時使用",
-                                )
-                                face_denoise = gr.Slider(0.0, 1.0, value=client.FACEDETAILER_FACE_DENOISE, step=0.05,
-                                                         label="臉部精修的重畫強度", info="0=不變，1=該區域完全重畫")
-                                hand_denoise = gr.Slider(0.0, 1.0, value=client.FACEDETAILER_HAND_DENOISE, step=0.05,
-                                                         label="手部精修的重畫強度", info="手部通常用比臉部略低的值，避免重畫出更糟的手")
-                                facedetailer_backend = gr.Radio(
-                                    FACEDETAILER_BACKEND_CHOICES, value=FACEDETAILER_BACKEND_YOLO,
-                                    label="臉部偵測方式（HQ 模式一律用 YOLO；MediaPipe 只在關掉 HQ 的舊單段式路徑有作用）",
-                                )
-                            resolution = gr.Radio(RESOLUTION_CHOICES, value=RESOLUTION_AUTO, label="畫布比例（HQ 最終尺寸：正方形→1248×1248、直式→1056×1536、橫式→1536×1056；正方形沒有足夠垂直空間放全身，會被裁成上半身）")
-                            with gr.Accordion("Pony 關鍵字（點選代替打字：必備 4 類 ＋ 其他 9 類）", open=False):
-                                gr.Markdown(
-                                    "「必備」是 Pony 系 checkpoint 的標配：品質分數、來源風格、內容分級、主體與人數。"
-                                    "少了它們畫面會偏插畫，人數和年齡也比較不受控。"
-                                    "「其他」是想到才加的：鏡頭、姿勢、表情、髮型體態、服裝、光線、場景、風格、額外負面詞。\n\n"
-                                    f"{PONY_TAG_QUALITY_NOTE}\n\n"
-                                    "非 Pony 系（juggernaut / SD1.5 / Z-Image）會自動收起 `score_*`、`source_*`、"
-                                    "`rating_*` 這幾類——它們沒有被這樣訓練過；描述性的字則所有 checkpoint 都能用。\n\n"
-                                    "打自然語言本來就會自動補上推導出的 booru 標籤（`prompt_adapter`），"
-                                    "這裡是想「明確指定」時用的——特別是 `rating_*` / `source_*`，那是句子推不出來的。"
-                                )
-                                pony_tag_groups = [
-                                    gr.CheckboxGroup(
-                                        pony_tags.choices(_cat), value=[],
-                                        label=f"{'必備' if _cat['role'] == 'required' else '其他'}｜{_cat['name_zh']}",
-                                        info=_cat["note_zh"],
-                                    )
-                                    for _cat in PONY_TAG_INITIAL
-                                ]
-                                pony_tag_preview_box = gr.Textbox(
-                                    label="會加進去的內容（唯讀預覽）", value=PONY_TAG_PREVIEW_HINT,
-                                    lines=3, interactive=False,
-                                )
-                                with gr.Row():
-                                    pony_tag_append_btn = gr.Button("加入 Prompt", variant="secondary")
-                                    pony_tag_clear_btn = gr.Button("清除勾選", size="sm", scale=0)
-                            prompt = gr.Textbox(label="Prompt", lines=3, placeholder="例如: sitting in a cozy library, reading a book, warm afternoon light")
-                            translate_btn = gr.Button("翻譯成英文（CLIP 對中文支援不佳，建議先翻譯再送出；已經是英文按下去不會被改動）")
-                            negative_prompt = gr.Textbox(label="額外負面詞（選填，一次性追加，不影響下面的風格詞預設值）", lines=1)
-                            with gr.Accordion("風格正/負面詞（進階 - 可直接在這裡調整寫實感等風格用詞，不用改程式碼）", open=False):
-                                gr.Markdown(
-                                    "下面兩欄會自動接在 prompt/negative prompt 後面，預設值就是目前程式碼裡用的寫實化詞彙。"
-                                    "**這裡改不到年齡保護詞、露骨內容封鎖詞**，那些永遠固定套用、不會因為這裡的設定被移除或減弱。"
-                                )
-                                style_positive = gr.Textbox(label="風格正面詞", value=gc.REALISTIC_STYLE, lines=2)
-                                style_negative = gr.Textbox(label="風格負面詞", value=gc.REALISTIC_NEGATIVE, lines=2)
-                            gr.Markdown(
-                                "**目前預設（cyberrealistic_pony + HQ + 精修）就是實測最真實、失真最少的組合，不用改就能直接用。**"
-                                "純文字生圖、不需要鎖臉/姿勢/精修時，`z_image_turbo` 寫實度和手部更好，可以切過去試試。\n\n"
-                                "**什麼時候要切換 checkpoint：**\n"
-                                "- 需要「Anchor 身分鎖定」「骨架姿勢控制」或「臉部/手部精修」任一項 → 只能選 SDXL 系列"
-                                "（juggernaut / pony / cyberrealistic_pony / pony_realism），這三個功能都是接在 SDXL 專用模型檔上，"
-                                "選 SD1.5 送出時會直接跳錯誤。\n"
-                                "- 只要純文字生圖、想要更自然語言的 prompt、或想要 512×768 左右的原生解析度 → 可以切到 SD1.5 系列"
-                                "（realistic_vision / cyberrealistic），但切過去後 anchor / 姿勢控制 / 精修都會被鎖住，畫布比例也只能選「自動」。\n"
-                                "- pony / cyberrealistic_pony / pony_realism 需要的 `score_9, score_8_up, score_7_up` 品質 tag 前綴"
-                                "會自動加上，Prompt 欄位一樣打自然語言就好，不用自己記得加。"
-                                "下面的「寫實風格 LoRA 強度」建議切到 0（這顆 LoRA 是針對 juggernaut 調的，套在 pony 系會打架）。"
-                                "\n- `z_image_turbo`（Z-Image Turbo）→ 純文字生圖，寫實度、手指跟畫面裡的文字（包括中文字）都比 SDXL 好，"
-                                "Prompt 可以直接打中文不用翻譯；但沒有 anchor 鎖臉、姿勢控制、精修（選了角色只會用文字描述），"
-                                "要先依 README 下載模型，第一張要載入約 11 GB 模型，會比較久。"
-                            )
-                            with gr.Accordion("模型版本（完整版 / 量化版）", open=False):
-                                gr.Markdown(
-                                    "SDXL / Pony 四個模型可以各自選「完整版」或「量化版 fp8」。量化版把主模型權重存成 fp8，"
-                                    "VRAM、記憶體和硬碟用量比較少，換模型時搬得比較快；在這張 RTX 2070 上運算仍是 fp16，不會算得比較快。"
-                                    "這是全域設定：這裡、批次 GIF 和 CLI 都會套用，按「儲存」後下一張就生效。"
-                                    "選了量化版但還沒轉出量化檔時，會自動改用完整版並提示轉換指令；骨架姿勢（ControlNet）一律用完整版。"
-                                )
-                                variant_radios = [
-                                    gr.Radio([("完整版", "full"), ("量化版 fp8", "quant")], value=_row["chosen"],
-                                             label=_variant_label(_row), interactive=not _row["unsupported"])
-                                    for _row in client.variant_status()
-                                ]
-                                variant_table = gr.Markdown(_variant_table())
-                                with gr.Row():
-                                    variant_save_btn = gr.Button("儲存模型版本設定")
-                                    variant_refresh_btn = gr.Button("重新檢查檔案")
-                            checkpoint_choice = gr.Dropdown(
-                                CHECKPOINT_CHOICES, value=CHECKPOINT_DEFAULT, label="Checkpoint 模型",
-                            )
-                            capability_box = gr.Markdown(capability_notice(CHECKPOINT_DEFAULT)["value"])
-                            lora_strength = gr.Slider(
-                                0.0, 3.0, value=0.0, step=0.1,
-                                label="寫實風格 LoRA 強度（針對 Juggernaut 調的，換成 pony 等其他 checkpoint 時建議調到 0）",
-                            )
-                            use_cloud = gr.Checkbox(
-                                value=False,
-                                label="用 RunPod 雲端 GPU 生成（同一套 workflow 送到雲端跑，不佔本機 8GB 卡；"
-                                      "需先在「☁️ 雲端影片」分頁設定 endpoint 與環境變數 RUNPOD_API_KEY）",
-                            )
-                            tier = gr.Radio(["safe", "suggestive"], value="suggestive", label="內容分級（suggestive 上限跟 test-suggestive 一樣，露骨內容依然封鎖）")
-                            seed = gr.Number(value=9000, label="Seed", precision=0)
-                            ip_weight = gr.Slider(0.0, 3.0, value=client.IP_ADAPTER_WEIGHT, step=0.05, label="IP-Adapter 權重（FaceID 量表，有選角色才有作用）")
-                            custom_force_local = gr.Checkbox(value=True, label=FORCE_LOCAL_LABEL)
-                            with gr.Row():
-                                custom_route = gr.Markdown()
-                                custom_route_btn = gr.Button("🔄 重新判斷", size="sm", scale=0)
-                            btn = gr.Button("生成", variant="primary")
-                        with gr.Column():
-                            output = gr.Image(label="結果", type="filepath")
-
-                    character.change(refresh_anchors, inputs=character, outputs=[anchor, anchor_preview])
-                    anchor.change(lambda path: path, inputs=anchor, outputs=anchor_preview)
-                    # The Pony keyword groups follow both the tier and the checkpoint: the tier decides
-                    # whether the suggestive-only entries exist at all, the checkpoint whether the
-                    # score/source/rating categories apply. Chained onto the existing resolution reset
-                    # rather than replacing it - a second .change() on the same component would not
-                    # remove the first, but keeping them in one chain makes the order explicit.
-                    _pony_tag_inputs = pony_tag_groups + [tier, checkpoint_choice]
-                    checkpoint_choice.change(reset_resolution_for_sd15, inputs=checkpoint_choice, outputs=resolution).then(
-                        pony_tag_refresh, inputs=_pony_tag_inputs, outputs=pony_tag_groups).then(
-                        pony_tag_preview, inputs=_pony_tag_inputs, outputs=pony_tag_preview_box).then(
-                        capability_notice, inputs=checkpoint_choice, outputs=capability_box)
-                    tier.change(pony_tag_refresh, inputs=_pony_tag_inputs, outputs=pony_tag_groups).then(
-                        pony_tag_preview, inputs=_pony_tag_inputs, outputs=pony_tag_preview_box)
-                    for _group in pony_tag_groups:
-                        _group.change(pony_tag_preview, inputs=_pony_tag_inputs, outputs=pony_tag_preview_box)
-                    pony_tag_append_btn.click(
-                        pony_tag_append,
-                        inputs=pony_tag_groups + [tier, checkpoint_choice, prompt, negative_prompt],
-                        outputs=[prompt, negative_prompt],
-                    )
-                    pony_tag_clear_btn.click(
-                        pony_tag_clear, inputs=None, outputs=pony_tag_groups + [pony_tag_preview_box])
-                    variant_save_btn.click(save_variant_choices, inputs=variant_radios, outputs=variant_table)
-                    variant_refresh_btn.click(refresh_variant_status, inputs=None, outputs=variant_radios + [variant_table])
-                    caption_btn.click(caption_uploaded_image, inputs=caption_upload, outputs=[caption_output, prompt])
-                    tag_btn.click(tag_uploaded_image, inputs=caption_upload, outputs=[caption_output, prompt])
-                    translate_btn.click(translate_prompt_to_english, inputs=prompt, outputs=prompt)
-                    # concurrency_id="gpu" on every generation button in this file: Gradio's default
-                    # concurrency_limit=1 is PER LISTENER, so without a shared id one browser tab could
-                    # start "生成" while another starts "生成 GIF" - two jobs aimed at the same 8GB card.
-                    # comfyui_client's own lock would serialise them anyway, but the second user would
-                    # just see their button spin with no explanation; a shared concurrency_id makes
-                    # Gradio queue it visibly instead. Includes the SadTalker button, which does not go
-                    # through ComfyUI but competes for the same VRAM.
-                    btn.click(generate, inputs=[character, anchor, custom_anchor, prompt, tier, negative_prompt, seed, ip_weight, pose_reference, pose_library, controlnet_strength, resolution, use_hq, hires_denoise, character_lora_strength, use_facedetailer, face_denoise, hand_denoise, facedetailer_backend, style_positive, style_negative, checkpoint_choice, lora_strength, use_cloud, custom_force_local, ref_image, ref_denoise], outputs=output, concurrency_id="gpu")
-                    inpaint_btn.click(inpaint_region, inputs=[inpaint_editor, inpaint_prompt, tier, negative_prompt, seed, inpaint_denoise, inpaint_grow, inpaint_adaptive, inpaint_reshape, inpaint_feather, inpaint_soften, inpaint_fooocus, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=inpaint_output, concurrency_id="gpu")
-                    fr_btn.click(face_realism_run, inputs=[fr_image, fr_strength, tier, negative_prompt, seed, style_positive, style_negative, custom_force_local], outputs=[fr_output, fr_status], concurrency_id="gpu")
-                    ai_btn.click(auto_inpaint_run, inputs=[ai_image, ai_variants, ai_denoise, ai_grow, ai_fooocus, tier, negative_prompt, seed, checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local], outputs=[ai_wall, ai_paths, ai_status, ai_log], concurrency_id="gpu")
-                    ai_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ai_status)
-                    rs_btn.click(restore_photo_run,
-                                 inputs=[rs_image, rs_color, rs_scale, rs_face, rs_strength, rs_brighten, rs_small,
-                                         rs_scratches, rs_editor],
-                                 outputs=[rs_output, rs_mask, rs_status])
-                    ib_btn.click(image_batch_run, inputs=[ib_cwd, ib_selected, ib_max, ib_attest, ib_prompts, ib_photoreal],
-                                 outputs=[ib_table, ib_status, ib_log, ib_gallery], concurrency_id="gpu")
-                    ib_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ib_status)
-                    _ib_load_outputs = [ib_info, ib_wall, ib_files, ib_selected, ib_sel_text]
-                    ib_pick_btn.click(image_batch_pick, inputs=[ib_cwd, ib_max], outputs=[ib_cwd, *_ib_load_outputs])
-                    ib_cwd.submit(image_batch_load, inputs=[ib_cwd, ib_max], outputs=_ib_load_outputs)
-                    ib_wall.select(image_batch_toggle, inputs=[ib_cwd, ib_files, ib_selected, ib_max],
-                                   outputs=[ib_wall, ib_selected, ib_sel_text])
-                    ib_all_btn.click(image_batch_select_all, inputs=[ib_cwd, ib_files, ib_max],
-                                     outputs=[ib_wall, ib_selected, ib_sel_text])
-                    ib_none_btn.click(image_batch_select_none, inputs=[ib_cwd, ib_files, ib_max],
-                                      outputs=[ib_wall, ib_selected, ib_sel_text])
-                    ib_max.change(image_batch_selection_text, inputs=[ib_selected, ib_max], outputs=ib_sel_text)
-                    ai_use_btn.click(lambda path: path, inputs=output, outputs=ai_image)
-                    ai_wall.select(auto_inpaint_toggle, inputs=[ai_paths, ai_kept], outputs=[ai_kept, ai_kept_gallery, ai_kept_text])
-                    ai_save_btn.click(auto_inpaint_save, inputs=ai_kept, outputs=ai_kept_text)
-                    _custom_route_inputs = [checkpoint_choice, use_hq, pose_library, pose_reference, use_cloud,
-                                            custom_force_local]
-                    for _source in (use_hq, pose_library, pose_reference, use_cloud, custom_force_local):
-                        _source.change(custom_route_preview, inputs=_custom_route_inputs, outputs=custom_route)
-                    checkpoint_choice.change(custom_route_preview, inputs=_custom_route_inputs, outputs=custom_route)
-                    custom_route_btn.click(custom_route_preview, inputs=_custom_route_inputs, outputs=custom_route)
-                    demo.load(custom_route_preview, inputs=_custom_route_inputs, outputs=custom_route)
-
-                with gr.Tab("🎬 AnimateDiff 動態影片"):
+                with gr.Tab("🗣️ SadTalker 對嘴影片", id="tab_sadtalker"):
                     gr.Markdown(
-                        "跟「自訂生圖」分頁是分開的 workflow，用 SD1.5 + AnimateDiff motion module 生成短動態影片，"
-                        "並用 IPAdapter-FaceID 鎖住整段影片的臉部身分，再把所有影格的臉部一起重新採樣精修（不會一幀一個樣）——"
-                        "解決純 SVD img2vid（見 README「幫已有的圖片配上動作」）常見的臉部變形/融化問題。"
-                        "**目前預設（realistic_vision、高清開、精修開、LCM 關）就是實測畫質最完整的組合，不用改就能直接用；"
-                        "只有女性角色、想省時間才建議勾 LCM 快速模式——男性角色開 LCM 常常會被畫成女生，見下方勾選框說明。**"
-                        "預設流程：採樣 512² → 二段式高清 768² → 臉部精修 → ESRGAN 放大到長邊 1024 → mp4。"
-                        "第一次執行會比較久（SD1.5 checkpoint、motion module、FaceID SD1.5 模型是分開載入的新模型組合）。"
+                        "🗣️ **人像＋語音 → 說話對嘴影片**（獨立環境，會自動請 ComfyUI 釋放顯存）：來源人像僅限虛構／AI 臉，禁止真人照片。半身／全身圖建議選 `full`＋勾 `still`。",
+                        elem_classes="lab-intro",
                     )
-                    with gr.Row():
-                        with gr.Column():
-                            video_character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填，選了會用該角色身分敘述）", value=NO_CHARACTER)
-                            video_face_ref = gr.Image(
-                                label="臉部參考圖（FaceID 用，僅限虛構/AI生成，禁止上傳真人照片）",
-                                type="filepath",
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            talk_image = gr.Image(label="來源人像（僅限虛構/AI 生成，禁止真人照片）", type="filepath", height=260)
+                            talk_audio = gr.Audio(label="語音檔（wav/mp3，自動轉 16kHz wav）", type="filepath")
+                            with gr.Row():
+                                talk_size = gr.Radio(list(talking_head.SIZES), value=512, label="渲染尺寸（256 較快／512 較清晰）")
+                                talk_preprocess = gr.Dropdown(
+                                    list(talking_head.PREPROCESS_MODES),
+                                    value="crop",
+                                    label="範圍（crop 僅臉／full 貼回全圖）",
+                                )
+                            with gr.Row():
+                                talk_still = gr.Checkbox(value=False, label="still（頭部少動，配 full 用）")
+                                talk_enhancer = gr.Dropdown(
+                                    [TALK_ENHANCER_NONE] + list(talking_head.ENHANCERS),
+                                    value=TALK_ENHANCER_NONE,
+                                    label="臉部修復（GFPGAN 首次下載 ~348MB）",
+                                )
+                            with gr.Accordion("⚙️ 進階表情與頭部動作", open=False):
+                                with gr.Row():
+                                    talk_expression = gr.Slider(0.5, 2.0, value=1.0, step=0.1, label="表情／嘴型幅度")
+                                    talk_pose_style = gr.Slider(0, 45, value=0, step=1, label="頭部動作風格")
+                                talk_force_local = gr.Checkbox(value=False, label=FORCE_LOCAL_LABEL)
+                            talk_btn = gr.Button("🗣️ 生成說話影片", variant="primary", elem_classes="lab-primary")
+                        with gr.Column(scale=7):
+                            talk_output = gr.Video(label="結果")
+
+                    talk_btn.click(
+                        generate_talking_head_ui,
+                        inputs=[talk_image, talk_audio, talk_size, talk_preprocess, talk_still, talk_expression,
+                                talk_enhancer, talk_pose_style, talk_force_local],
+                        outputs=talk_output,
+                        concurrency_id="gpu",
+                    )
+
+                with gr.Tab("🎬 AnimateDiff 動態影片", id="tab_animatediff"):
+                    gr.Markdown(
+                        "🎞️ **SD1.5 + AnimateDiff + FaceID 鎖臉短片**：預設（realistic_vision＋高清＋精修＋LCM 關）即為實測最佳組合，直接輸入 Prompt 與參考臉即可生成。",
+                        elem_classes="lab-intro",
+                    )
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            gr.Markdown("### ① 描述動作與角色", elem_classes="lab-step")
+                            video_prompt = gr.Textbox(
+                                label="Prompt", lines=3,
+                                placeholder="例如: sitting by a window, gentle breeze, turning head slightly",
                             )
-                            video_prompt = gr.Textbox(label="Prompt", lines=3, placeholder="例如: sitting by a window, gentle breeze, turning head slightly")
-                            video_translate_btn = gr.Button("翻譯成英文（已經是英文按下去不會被改動）")
+                            video_translate_btn = gr.Button("🌐 翻譯成英文（已是英文不會更動）", size="sm")
                             video_negative_prompt = gr.Textbox(label="額外負面詞（選填）", lines=1)
-                            video_tier = gr.Radio(["safe", "suggestive"], value="safe", label="內容分級（露骨內容依然封鎖）")
+                            with gr.Row():
+                                video_character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填）", value=NO_CHARACTER)
+                                video_tier = gr.Radio(["safe", "suggestive"], value="safe", label="內容分級")
+                            video_face_ref = gr.Image(
+                                label="臉部參考圖（FaceID 用，僅限虛構/AI 生成，禁止真人照片）",
+                                type="filepath",
+                                height=220,
+                            )
                             with gr.Row():
                                 video_seed = gr.Number(value=6001, label="Seed", precision=0)
-                                video_ip_weight = gr.Slider(0.0, 3.0, value=client.IP_ADAPTER_WEIGHT, step=0.05, label="IP-Adapter 權重")
-                            with gr.Row():
-                                video_frames = gr.Slider(8, 16, value=client.ANIMATEDIFF_FRAMES, step=1, label="採樣影格數（motion module 訓練上限 16）")
-                                video_fps = gr.Slider(0, 32, value=0, step=1, label="輸出 FPS（0 = 自動：8 × 補幀倍數，片長不變只變順；調低可拉長成慢動作）")
-                            with gr.Row():
-                                video_width = gr.Number(value=client.ANIMATEDIFF_WIDTH, label="寬", precision=0)
-                                video_height = gr.Number(value=client.ANIMATEDIFF_HEIGHT, label="高")
-                            with gr.Group():
-                                gr.Markdown("**畫質 / 流暢度 / 速度**")
+                                video_frames = gr.Slider(8, 16, value=client.ANIMATEDIFF_FRAMES, step=1, label="採樣影格數（上限 16）")
+                            with gr.Accordion("✨ 畫質、補幀與速度設定（預設已調好）", open=False):
                                 with gr.Row():
-                                    video_hires = gr.Checkbox(value=True, label="二段式高清（1.5x，上限 768²；VRAM 不足會自動退回）")
-                                    video_upscale = gr.Dropdown(UPSCALE_CHOICES, value=f"長邊 {client.ANIMATEDIFF_UPSCALE_TO}px",
-                                                                label="最終放大（ESRGAN 4x-UltraSharp，逐幀）")
+                                    video_hires = gr.Checkbox(value=True, label="二段式高清（1.5x，上限 768²）")
+                                    video_use_facedetailer = gr.Checkbox(value=True, label="臉部精修")
                                 with gr.Row():
-                                    video_interp = gr.Radio(list(client.ANIMATEDIFF_INTERP_CHOICES), value=1,
-                                                            label="RIFE 補幀倍數（2/4 需先安裝 ComfyUI-Frame-Interpolation，見 README）")
-                                    video_use_facedetailer = gr.Checkbox(value=True, label="臉部精修（關掉比較快，但臉可能變糊/漂移）")
-                                video_lcm = gr.Checkbox(value=False, label="LCM 快速模式（AnimateLCM，8 步取代 20 步；需先下載模型，見 README。男性角色實測常被畫成女生，不建議勾）")
-                            video_facedetailer_denoise = gr.Slider(0.0, 1.0, value=client.ANIMATEDIFF_FACEDETAILER_DENOISE, step=0.05, label="臉部精修強度")
-                            with gr.Row():
-                                video_faceid_v2_weight = gr.Slider(0.0, 3.0, value=client.ANIMATEDIFF_FACEID_V2_WEIGHT, step=0.1,
-                                                                   label="FaceID 臉部結構權重（越高臉越固定但動作越少；實測對相似度幾乎沒幫助）")
-                                video_motion_scale = gr.Slider(0.5, 1.2, value=client.ANIMATEDIFF_MOTION_SCALE, step=0.05,
-                                                               label="動作幅度（1.0 = 完整動作；0.85 就幾乎靜止）")
-                            video_checkpoint_choice = gr.Dropdown(
-                                ANIMATEDIFF_CHECKPOINT_CHOICES, value=ANIMATEDIFF_CHECKPOINT_DEFAULT,
-                                label="Checkpoint 模型（必須是 SD1.5，跟「自訂生圖」分頁的選項是分開的清單）",
-                            )
-                            with gr.Accordion("風格正/負面詞（進階，跟「自訂生圖」分頁獨立設定）", open=False):
-                                video_style_positive = gr.Textbox(label="風格正面詞", value=gc.REALISTIC_STYLE, lines=2)
-                                video_style_negative = gr.Textbox(label="風格負面詞（影片版不含 symmetrical face，避免臉被推向不對稱）",
-                                                                  value=gc.VIDEO_REALISTIC_NEGATIVE, lines=2)
-                            with gr.Accordion("Motion LoRA（選用，鏡頭運動控制）", open=False):
-                                gr.Markdown(
-                                    "官方 AnimateDiff Motion LoRA，控制的是**整個畫面的鏡頭運動**（縮放/平移/"
-                                    "傾斜/旋轉），**不是特定身體部位的物理晃動效果**（沒有「彈跳」「晃動」這類選項，"
-                                    "motion module 本身沒有對應的控制機制）。要先下載對應的 `.ckpt` 檔案放到"
-                                    "`ComfyUI/models/animatediff_motion_lora/`，見 README「AnimateDiff Motion LoRA」"
-                                    "安裝章節，沒下載的話選了會生成失敗。"
+                                    video_upscale = gr.Dropdown(
+                                        UPSCALE_CHOICES,
+                                        value=f"長邊 {client.ANIMATEDIFF_UPSCALE_TO}px",
+                                        label="最終放大（ESRGAN 逐幀）",
+                                    )
+                                    video_interp = gr.Radio(
+                                        list(client.ANIMATEDIFF_INTERP_CHOICES), value=1, label="RIFE 補幀倍數"
+                                    )
+                                video_lcm = gr.Checkbox(
+                                    value=False,
+                                    label="LCM 快速模式（8 步；男性角色易被畫成女性，不建議勾）",
                                 )
-                                video_motion_lora = gr.Dropdown(MOTION_LORA_CHOICES, value=MOTION_LORA_NONE, label="鏡頭運動")
-                                video_motion_lora_strength = gr.Slider(0.0, 2.0, value=1.0, step=0.05, label="強度（超過 1 容易讓畫面明顯扭曲）")
-                            video_force_local = gr.Checkbox(value=False, label=FORCE_LOCAL_LABEL)
-                            with gr.Row():
+                                video_fps = gr.Slider(0, 32, value=0, step=1, label="輸出 FPS（0＝自動 8×補幀倍數）")
+                                with gr.Row():
+                                    video_width = gr.Number(value=client.ANIMATEDIFF_WIDTH, label="寬", precision=0)
+                                    video_height = gr.Number(value=client.ANIMATEDIFF_HEIGHT, label="高")
+                            with gr.Accordion("⚙️ 進階權重、模型、風格詞與鏡頭 Motion LoRA", open=False):
+                                video_checkpoint_choice = gr.Dropdown(
+                                    ANIMATEDIFF_CHECKPOINT_CHOICES,
+                                    value=ANIMATEDIFF_CHECKPOINT_DEFAULT,
+                                    label="SD1.5 Checkpoint 模型",
+                                )
+                                with gr.Row():
+                                    video_ip_weight = gr.Slider(0.0, 3.0, value=client.IP_ADAPTER_WEIGHT, step=0.05, label="IP-Adapter 權重")
+                                    video_facedetailer_denoise = gr.Slider(
+                                        0.0, 1.0, value=client.ANIMATEDIFF_FACEDETAILER_DENOISE, step=0.05, label="臉部精修強度"
+                                    )
+                                with gr.Row():
+                                    video_faceid_v2_weight = gr.Slider(
+                                        0.0, 3.0, value=client.ANIMATEDIFF_FACEID_V2_WEIGHT, step=0.1, label="FaceID 結構權重"
+                                    )
+                                    video_motion_scale = gr.Slider(
+                                        0.5, 1.2, value=client.ANIMATEDIFF_MOTION_SCALE, step=0.05, label="動作幅度（1.0=完整）"
+                                    )
+                                video_style_positive = gr.Textbox(label="風格正面詞", value=gc.REALISTIC_STYLE, lines=2)
+                                video_style_negative = gr.Textbox(
+                                    label="風格負面詞（與自訂生圖獨立）",
+                                    value=gc.VIDEO_REALISTIC_NEGATIVE,
+                                    lines=2,
+                                )
+                                gr.Markdown(
+                                    "Motion LoRA 控制整體鏡頭運鏡（需先將 `.ckpt` 放到 `ComfyUI/models/animatediff_motion_lora/`）。",
+                                    elem_classes="desk-hint",
+                                )
+                                with gr.Row():
+                                    video_motion_lora = gr.Dropdown(MOTION_LORA_CHOICES, value=MOTION_LORA_NONE, label="鏡頭運動")
+                                    video_motion_lora_strength = gr.Slider(0.0, 2.0, value=1.0, step=0.05, label="強度")
+                                video_force_local = gr.Checkbox(value=False, label=FORCE_LOCAL_LABEL)
+                            with gr.Row(equal_height=True):
                                 video_route = gr.Markdown()
                                 video_route_btn = gr.Button("🔄 重新判斷", size="sm", scale=0)
                             with gr.Row():
-                                video_btn = gr.Button("生成影片", variant="primary")
+                                video_btn = gr.Button("🎬 生成影片", variant="primary", elem_classes="lab-primary")
                                 video_cloud_btn = gr.Button("☁️ 改送雲端（RunPod）", variant="secondary")
-                        with gr.Column():
+                        with gr.Column(scale=7):
                             video_output = gr.Video(label="結果")
 
                     video_translate_btn.click(translate_prompt_to_english, inputs=video_prompt, outputs=video_prompt)
@@ -6293,62 +7863,27 @@ with gr.Blocks(title="AI Image Lab") as demo:
                     video_route_btn.click(animatediff_route_preview, inputs=_video_route_inputs, outputs=video_route)
                     demo.load(animatediff_route_preview, inputs=_video_route_inputs, outputs=video_route)
 
-                with gr.Tab("🗣️ SadTalker 對嘴影片"):
+                with gr.Tab("📹 SVD 圖生影片", id="tab_svd"):
                     gr.Markdown(
-                        "上傳一張人像 + 一段語音，產生嘴型跟著語音動的說話影片（mp4，含聲音）。"
-                        "**來源人像僅限虛構/AI生成的臉（例如上面生成的 anchor），禁止上傳真人照片。**"
-                        "跑在 SadTalker 自己的 Python 環境，不用開 ComfyUI；如果 ComfyUI 正開著，會先請它釋放顯存。"
-                        "256 比較快（約 2-3GB VRAM），512 比較清楚（約 4-6GB）。半身/全身圖建議選 full + 勾 still。"
+                        "📹 **Stable Video Diffusion 快速動起來測試**：直接讓單張圖片產生微動態（無 FaceID 鎖臉，動作太大臉容易融化；需要穩臉請用 H3 或 AnimateDiff）。",
+                        elem_classes="lab-intro",
                     )
-                    with gr.Row():
-                        with gr.Column():
-                            talk_image = gr.Image(label="來源人像（僅限虛構/AI生成，禁止上傳真人照片）", type="filepath")
-                            talk_audio = gr.Audio(label="語音檔（wav/mp3 等，會自動轉成 16kHz wav）", type="filepath")
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            svd_init_image = gr.Image(label="要配上動作的圖片", type="filepath", height=300)
                             with gr.Row():
-                                talk_size = gr.Radio(list(talking_head.SIZES), value=512, label="臉部渲染尺寸")
-                                talk_preprocess = gr.Dropdown(list(talking_head.PREPROCESS_MODES), value="crop",
-                                                              label="範圍（crop 只有臉；full/extfull 貼回整張圖）")
-                            with gr.Row():
-                                talk_still = gr.Checkbox(value=False, label="still（頭部幾乎不動，搭配 full 使用）")
-                                talk_enhancer = gr.Dropdown([TALK_ENHANCER_NONE] + list(talking_head.ENHANCERS), value=TALK_ENHANCER_NONE,
-                                                            label="臉部修復（gfpgan 第一次使用會下載 ~348MB）")
-                            with gr.Row():
-                                talk_expression = gr.Slider(0.5, 2.0, value=1.0, step=0.1, label="表情/嘴型幅度")
-                                talk_pose_style = gr.Slider(0, 45, value=0, step=1, label="頭部動作風格")
-                            talk_force_local = gr.Checkbox(value=False, label=FORCE_LOCAL_LABEL)
-                            talk_btn = gr.Button("生成說話影片", variant="primary")
-                        with gr.Column():
-                            talk_output = gr.Video(label="結果")
-
-                    talk_btn.click(
-                        generate_talking_head_ui,
-                        inputs=[talk_image, talk_audio, talk_size, talk_preprocess, talk_still, talk_expression,
-                                talk_enhancer, talk_pose_style, talk_force_local],
-                        outputs=talk_output,
-                        concurrency_id="gpu",
-                    )
-
-                with gr.Tab("📹 SVD 圖生影片"):
-                    gr.Markdown(
-                        "上傳一張既有的圖片（例如上面生成的 anchor 或 dataset 照片），用 Stable Video Diffusion "
-                        "直接讓那張圖動起來——跟「AnimateDiff 動態影片」分頁不同，這裡不是用 prompt 生成新內容，"
-                        "是直接讓那張圖本身動起來。**這條路線沒有 FaceID 鎖臉，動態幅度大時臉容易變形/融化**，"
-                        "低解析度/低影格數，只是「動起來測試」用途，非最終畫質。想要臉部穩定的動態影片，"
-                        "請用「AnimateDiff 動態影片」分頁。"
-                    )
-                    with gr.Row():
-                        with gr.Column():
-                            svd_character = gr.Dropdown(sorted(gc.CHARACTERS), label="角色（決定輸出資料夾位置）")
-                            svd_init_image = gr.Image(label="要配上動作的圖片", type="filepath")
-                            svd_seed = gr.Number(value=6001, label="Seed", precision=0)
+                                svd_character = gr.Dropdown(sorted(gc.CHARACTERS), label="角色（決定輸出資料夾）")
+                                svd_seed = gr.Number(value=6001, label="Seed", precision=0)
                             with gr.Row():
                                 svd_frames = gr.Slider(6, 25, value=client.VIDEO_FRAMES, step=1, label="影格數")
                                 svd_fps = gr.Slider(2, 12, value=client.VIDEO_FPS, step=1, label="FPS")
-                            svd_motion = gr.Slider(1, 255, value=client.MOTION_BUCKET_ID, step=1,
-                                                    label="動態強度（越高動作越大，但越容易變形/融化，人像建議偏低）")
+                            svd_motion = gr.Slider(
+                                1, 255, value=client.MOTION_BUCKET_ID, step=1,
+                                label="動態強度（人像建議偏低，過高易變形）",
+                            )
                             svd_force_local = gr.Checkbox(value=False, label=FORCE_LOCAL_LABEL)
-                            svd_btn = gr.Button("生成影片（SVD）", variant="primary")
-                        with gr.Column():
+                            svd_btn = gr.Button("📹 生成影片（SVD）", variant="primary", elem_classes="lab-primary")
+                        with gr.Column(scale=7):
                             svd_output = gr.Video(label="結果")
 
                     svd_btn.click(
@@ -6358,47 +7893,43 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         concurrency_id="gpu",
                     )
 
-                with gr.Tab("🎞️ 批次生成 GIF"):
+                with gr.Tab("🎞️ 批次生成 GIF", id="tab_gif"):
                     gr.Markdown(
-                        "先生成第一張（完整生成），後面每一張都是拿**同一張第一張的圖**用低 denoise 的 img2img 去微調"
-                        "（同一個 prompt，只有 seed 不同），組成一個會動的 GIF——同一個人、同一個姿勢、同一個場景，"
-                        "只有細節隨每張的 seed 有小幅變化，靠「動作幅度」滑桿控制變化大小。"
-                        "**這不是像 AnimateDiff 那樣有時序關聯的平滑動態**，是同一張圖反覆微調出來的效果，"
-                        "沒有動作連貫的「進行中」的感覺，比較像是原地小幅度的浮動/晃動；想要真正平滑、有動作進展的"
-                        "動態影片，請用「AnimateDiff 動態影片」分頁。生成速度比 AnimateDiff 快很多"
-                        "（每張都是普通靜態圖，沒有影格數的額外負擔）。"
+                        "🎞️ **低幅度微動 GIF**：生第一張後用低 denoise img2img 微調出多張連播，比 AnimateDiff 快（非連續動作；想做流暢動作請用 AnimateDiff 或 H3）。",
+                        elem_classes="lab-intro",
                     )
-                    with gr.Row():
-                        with gr.Column():
-                            gif_character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填，選了會用該角色身分）", value=NO_CHARACTER)
-                            gif_anchor = gr.Dropdown([], label="Anchor 圖（選了角色才需要）")
-                            gif_anchor_preview = gr.Image(label="Anchor 圖預覽", interactive=False, height=200)
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
                             gif_prompt = gr.Textbox(label="Prompt", lines=3, placeholder="例如: standing in a park, looking at the camera")
-                            gif_translate_btn = gr.Button("翻譯成英文（已經是英文按下去不會被改動）")
+                            gif_translate_btn = gr.Button("🌐 翻譯成英文（已是英文不會更動）", size="sm")
                             gif_negative_prompt = gr.Textbox(label="額外負面詞（選填）", lines=1)
-                            with gr.Accordion("風格正/負面詞（進階，跟「自訂生圖」分頁獨立設定）", open=False):
-                                gif_style_positive = gr.Textbox(label="風格正面詞", value=gc.REALISTIC_STYLE, lines=2)
-                                gif_style_negative = gr.Textbox(label="風格負面詞", value=gc.REALISTIC_NEGATIVE, lines=2)
-                            gif_checkpoint_choice = gr.Dropdown(
-                                CHECKPOINT_CHOICES, value=CHECKPOINT_DEFAULT,
-                                label="Checkpoint 模型（選了角色/anchor 就只能 SDXL 系列，跟「自訂生圖」分頁的規則一樣）",
-                            )
-                            gif_lora_strength = gr.Slider(0.0, 3.0, value=0.0, step=0.1, label="寫實風格 LoRA 強度（pony 系建議 0）")
-                            gif_tier = gr.Radio(["safe", "suggestive"], value="suggestive", label="內容分級（露骨內容依然封鎖）")
-                            gif_seed = gr.Number(value=9000, label="起始 Seed（每張圖依序 +1）", precision=0)
                             with gr.Row():
                                 gif_frames = gr.Slider(2, 20, value=8, step=1, label="張數")
-                                gif_duration = gr.Slider(100, 1000, value=300, step=50, label="每張顯示時間（毫秒）")
+                                gif_duration = gr.Slider(100, 1000, value=300, step=50, label="每張毫秒")
                             gif_denoise = gr.Slider(
                                 0.0, 1.0, value=gc.GIF_WIGGLE_DENOISE, step=0.05,
-                                label="動作幅度（實測：0.3 幾乎看不出變化，0.7 姿勢已經明顯跑掉；0.45 是還沒驗證過的中間值，"
-                                      "看起來太靜止就往上調，姿勢跑掉就往下調）",
+                                label="動作幅度（建議 0.35–0.55；太高姿勢會跑掉）",
                             )
-                            gif_ip_weight = gr.Slider(0.0, 3.0, value=client.IP_ADAPTER_WEIGHT, step=0.05, label="IP-Adapter 權重（有選角色才有作用）")
-                            gif_force_local = gr.Checkbox(value=False, label=FORCE_LOCAL_LABEL)
-                            gif_btn = gr.Button("生成 GIF", variant="primary")
-                        with gr.Column():
-                            gif_output = gr.Image(label="結果（GIF，會自動播放）")
+                            with gr.Row():
+                                gif_tier = gr.Radio(["safe", "suggestive"], value="suggestive", label="內容分級")
+                                gif_seed = gr.Number(value=9000, label="起始 Seed（依序 +1）", precision=0)
+                            with gr.Accordion("👤 角色與進階模型／風格設定", open=False):
+                                with gr.Row():
+                                    gif_character = gr.Dropdown(CHARACTER_CHOICES, label="角色（選填）", value=NO_CHARACTER)
+                                    gif_anchor = gr.Dropdown([], label="Anchor 圖")
+                                gif_anchor_preview = gr.Image(label="Anchor 圖預覽", interactive=False, height=160)
+                                gif_checkpoint_choice = gr.Dropdown(
+                                    CHECKPOINT_CHOICES, value=CHECKPOINT_DEFAULT, label="Checkpoint 模型（鎖臉限 SDXL 系列）"
+                                )
+                                with gr.Row():
+                                    gif_lora_strength = gr.Slider(0.0, 3.0, value=0.0, step=0.1, label="寫實 LoRA 強度（Pony 建議 0）")
+                                    gif_ip_weight = gr.Slider(0.0, 3.0, value=client.IP_ADAPTER_WEIGHT, step=0.05, label="IP-Adapter 權重")
+                                gif_style_positive = gr.Textbox(label="風格正面詞", value=gc.REALISTIC_STYLE, lines=2)
+                                gif_style_negative = gr.Textbox(label="風格負面詞", value=gc.REALISTIC_NEGATIVE, lines=2)
+                                gif_force_local = gr.Checkbox(value=False, label=FORCE_LOCAL_LABEL)
+                            gif_btn = gr.Button("🎞️ 生成 GIF", variant="primary", elem_classes="lab-primary")
+                        with gr.Column(scale=7):
+                            gif_output = gr.Image(label="結果（GIF 自動播放）", height=540)
 
                     gif_character.change(refresh_anchors, inputs=gif_character, outputs=[gif_anchor, gif_anchor_preview])
                     gif_anchor.change(lambda path: path, inputs=gif_anchor, outputs=gif_anchor_preview)
@@ -6412,128 +7943,541 @@ with gr.Blocks(title="AI Image Lab") as demo:
                         concurrency_id="gpu",
                     )
 
-                with gr.Tab("☁️ 雲端影片"):
+        # =====================================================================
+        # 4. 📚 圖庫管理（一鍵直達：搜尋、檢視 Prompt、載回生圖、拿去換臉、匯出 LoRA 資料集）
+        # =====================================================================
+        with gr.Tab("📚 圖庫管理", id="cat_gallery") as gallery_tab:
+            gr.Markdown(
+                "📚 **作品與 Prompt 圖庫**：瀏覽「🧩 Pony × Z-Image 整合」生成的每張作品與完整 Prompt，一鍵載回微調、拿去換臉，或標記 ★ 匯出 LoRA 訓練集（訓練人物 LoRA 建議匯出 Pony 底圖）。",
+                elem_classes="lab-intro",
+            )
+            with gr.Column(elem_classes="lab-toolbar"):
+                with gr.Row(equal_height=True):
+                    gal_filter = gr.Textbox(label="搜尋（Prompt、Seed、模型；空白分隔多個詞）", scale=4)
+                    gal_kind = gr.Radio(GALLERY_IMAGE_CHOICES, value="final", label="顯示圖種", scale=2)
+                    gal_marked_only = gr.Checkbox(label="只看 ★ 訓練標記", value=False, scale=1)
+                with gr.Row(equal_height=True):
+                    gal_size = gr.Dropdown(GALLERY_PAGE_SIZES, value=gallery_log.DEFAULT_PAGE_SIZE, label="每頁", scale=1, min_width=80)
+                    gal_first_btn = gr.Button("⏮", size="sm", scale=0, min_width=44)
+                    gal_prev_btn = gr.Button("◀ 上頁", size="sm", scale=0, min_width=76)
+                    gal_page = gr.Number(label="頁碼", value=1, precision=0, minimum=1, scale=1, min_width=80)
+                    gal_next_btn = gr.Button("下頁 ▶", size="sm", scale=0, min_width=76)
+                    gal_last_btn = gr.Button("⏭", size="sm", scale=0, min_width=44)
+                    gal_refresh_btn = gr.Button("🔄 重新整理", size="sm", scale=1, min_width=100)
+                    gal_import_btn = gr.Button("📥 補進舊批次", size="sm", scale=1, min_width=110)
+            gal_status = gr.Markdown()
+            gal_ids = gr.State([])
+            gal_sel = gr.State("")
+            with gr.Row(equal_height=False):
+                with gr.Column(scale=7):
+                    gal = gr.Gallery(columns=4, height=560, object_fit="contain", allow_preview=True, show_label=False)
+                with gr.Column(scale=5, elem_classes="lab-card"):
+                    gal_detail = gr.Markdown(GALLERY_NO_SELECTION)
+                    with gr.Row():
+                        gal_mark_btn = gr.Button("⭐ 標記／取消訓練用")
+                        gal_use_btn = gr.Button("📋 載入到生圖", variant="primary")
+                        gal_swap_btn = gr.Button("🔄 拿來換臉")
+                    gal_orig = gr.Textbox(label="中文原句", lines=2, interactive=False)
+                    gal_pony = gr.Textbox(label="Pony 標籤（英文）", lines=3, interactive=False)
+                    gal_zimg = gr.Textbox(label="Z-Image 句子（英文）", lines=2, interactive=False)
+                    gal_neg = gr.Textbox(label="額外負面詞", lines=1, interactive=False)
+                    with gr.Row():
+                        gal_open_btn = gr.Button("📂 開啟此圖資料夾", size="sm")
+                        gal_open_root_btn = gr.Button("📁 開啟總資料夾", size="sm")
+            with gr.Accordion("📦 匯出訓練資料夾（只匯出有 ★ 標記的圖）", open=False):
+                with gr.Row():
+                    gal_name = gr.Textbox(label="資料集名稱（英數字、底線）", value="my_dataset")
+                    gal_trigger = gr.Textbox(label="觸發詞（選填，加在說明最前面）")
+                    gal_repeats = gr.Number(label="重複次數（資料夾名前綴）", value=10, precision=0)
+                with gr.Row():
+                    gal_caption_kind = gr.Radio(GALLERY_CAPTION_CHOICES, value="pony", label="說明文字格式")
+                    gal_image_kind = gr.Radio(GALLERY_IMAGE_CHOICES, value="base", label="匯出哪一張圖（訓練臉建議選底圖）")
+                gal_export_btn = gr.Button("📦 匯出資料集", variant="primary")
+                gal_export_status = gr.Markdown()
+            _gal_filters = [gal_filter, gal_marked_only, gal_kind, gal_size, gal_page]
+            _gal_view = [gal, gal_ids, gal_status, gal_page]
+            gallery_tab.select(gallery_refresh, inputs=_gal_filters, outputs=_gal_view)
+            gal_refresh_btn.click(gallery_refresh, inputs=_gal_filters, outputs=_gal_view)
+            gal_page.submit(gallery_refresh, inputs=_gal_filters, outputs=_gal_view)
+            gal_filter.submit(gallery_first, inputs=_gal_filters, outputs=_gal_view)
+            gal_marked_only.change(gallery_first, inputs=_gal_filters, outputs=_gal_view)
+            gal_kind.change(gallery_first, inputs=_gal_filters, outputs=_gal_view)
+            gal_size.change(gallery_first, inputs=_gal_filters, outputs=_gal_view)
+            gal_first_btn.click(gallery_first, inputs=_gal_filters, outputs=_gal_view)
+            gal_prev_btn.click(gallery_prev, inputs=_gal_filters, outputs=_gal_view)
+            gal_next_btn.click(gallery_next, inputs=_gal_filters, outputs=_gal_view)
+            gal_last_btn.click(gallery_last, inputs=_gal_filters, outputs=_gal_view)
+            gal_import_btn.click(gallery_import_batches, inputs=_gal_filters, outputs=_gal_view)
+            gal.select(gallery_select, inputs=[gal_ids],
+                       outputs=[gal_sel, gal_detail, gal_orig, gal_pony, gal_zimg, gal_neg])
+            gal_mark_btn.click(gallery_toggle_mark, inputs=[gal_sel, gal_filter, gal_marked_only, gal_kind, gal_size, gal_page], outputs=_gal_view)
+            gal_open_btn.click(gallery_open_folder, inputs=[gal_sel, gal_kind], outputs=None)
+            gal_open_root_btn.click(gallery_open_root, inputs=None, outputs=None)
+            gal_export_btn.click(
+                gallery_export,
+                inputs=[gal_name, gal_repeats, gal_caption_kind, gal_image_kind, gal_trigger],
+                outputs=gal_export_status,
+            )
+
+        # =====================================================================
+        # 5. ☁️ 雲端算力（Colab Z-Image / H3 ＋ RunPod / Replicate 雲端影片）
+        # =====================================================================
+        with gr.Tab("☁️ 雲端算力", id="cat_cloud"):
+            with gr.Tabs(elem_classes="lab-sub-tabs") as cloud_tabs:
+                with gr.Tab("☁️ Colab 生成", id="tab_colab") as colab_tab:
                     gr.Markdown(
-                        "在雲端 GPU 上生成影片，不佔用本機這張 8GB 卡。**Wan 2.2 圖生影片**是新一代模型："
-                        "拿一張角色圖當第一幀，生成動作自然的 720p 影片（沒有 FaceID，身分靠第一幀維持）。"
-                        "**AnimateDiff 雲端高畫質**是本機同一套 FaceID 鎖臉流程，只是解除 8GB 的高清上限，"
-                        "只能跑在 RunPod。所有 prompt 一樣會套用年齡保護與內容分級的負面詞。"
+                        "☁️ **Colab 雲端生圖（L4 Z-Image）與影片（A100 H3）**：填寫 → 按「預估」→ 勾選確認 → 開始（未確認不會花費 CU；需先開啟 Docker Desktop）。",
+                        elem_classes="lab-intro",
+                    )
+                    with gr.Row(equal_height=True, elem_classes="lab-toolbar"):
+                        colab_check_btn = gr.Button("🔍 檢查環境（免費）", size="sm", scale=1)
+                        colab_stop_btn = gr.Button("🛑 強制停止 Colab（避免計費）", size="sm", variant="stop", scale=1)
+                    with gr.Accordion("🔧 環境檢查與停止結果", open=False):
+                        colab_check_out = gr.Textbox(show_label=False, lines=5, interactive=False, visible=True)
+                    with gr.Column(elem_classes="lab-card"):
+                        gr.Markdown("### 📡 目前進行中的工作", elem_classes="lab-step")
+                        colab_card = gr.Markdown(colab_panel.describe_job(colab_panel.current_job()))
+                        with gr.Row(visible=False) as colab_consent_row:
+                            gr.Markdown("**🙋 Google Drive 同意頁已在瀏覽器開啟。** 按完「允許」後點擊右側按鈕繼續。")
+                            colab_consent_btn = gr.Button("✅ 我按好了", variant="primary")
+                        colab_cancel_btn = gr.Button("⏹ 取消目前工作（進行中 session 會先跑完）", visible=False, size="sm")
+                        with gr.Accordion("📋 即時日誌（每 4 秒自動更新）", open=False):
+                            colab_log = gr.Textbox(show_label=False, lines=12, max_lines=22, interactive=False, autoscroll=True)
+                    with gr.Row(equal_height=False):
+                        with gr.Column(elem_classes="lab-card"):
+                            gr.Markdown("### 🖼️ 生圖（Z-Image Turbo，Colab L4）", elem_classes="lab-step")
+                            colab_prompt = gr.Textbox(
+                                label="Prompt（中英文皆可；人物須為成年人）",
+                                lines=3,
+                                placeholder="例如：一位三十歲的成年女性在咖啡廳窗邊看書，午後的陽光",
+                            )
+                            with gr.Row():
+                                colab_aspect = gr.Radio(list(studio_api.ASPECTS), value="9:16", label="比例")
+                                colab_count = gr.Slider(1, studio_api.MAX_IMAGES, value=2, step=1, label="張數")
+                            colab_img_est_btn = gr.Button("💰 預估花費", size="sm")
+                            colab_img_est = gr.Markdown()
+                            colab_img_sure = gr.Checkbox(value=False, label="我了解會花 Colab 運算單位")
+                            colab_img_btn = gr.Button("🖼️ 開始 Colab 生圖", variant="primary", elem_classes="lab-primary")
+                        with gr.Column(elem_classes="lab-card"):
+                            gr.Markdown("### 🎬 生影片（MiniMax H3，Colab A100）", elem_classes="lab-step")
+                            colab_pick_id = gr.State(None)
+                            colab_picked = gr.Markdown("先在下方「作品牆」點一張圖當首幀（基於安全規則不開放上傳）。")
+                            colab_desc = gr.Textbox(label="影片描述（中英文皆可：動作與運鏡）", lines=3)
+                            colab_sound = gr.Textbox(label="環境聲（選填）")
+                            with gr.Row():
+                                colab_duration = gr.Radio(list(studio_api.DURATIONS), value=5, label="秒數")
+                                colab_locked = gr.Checkbox(value=False, label="固定鏡頭")
+                                colab_static = gr.Checkbox(value=False, label="人物保持靜止")
+                            colab_vid_est_btn = gr.Button("💰 預估花費", size="sm")
+                            colab_vid_est = gr.Markdown()
+                            colab_vid_sure = gr.Checkbox(value=False, label="我了解會花 Colab 運算單位")
+                            colab_vid_btn = gr.Button("🎬 開始 Colab 生影片", variant="primary", elem_classes="lab-primary")
+                    gr.Markdown("### 🖼️ 作品牆", elem_classes="lab-step")
+                    colab_wall_sig = gr.State([])
+                    with gr.Row():
+                        colab_img_wall = gr.Gallery(
+                            value=colab_panel.wall("image"),
+                            label="圖片（點一張選為影片首幀）",
+                            columns=4,
+                            height=300,
+                            object_fit="contain",
+                            allow_preview=True,
+                        )
+                        colab_vid_wall = gr.Gallery(
+                            value=colab_panel.wall("video"),
+                            label="影片",
+                            columns=2,
+                            height=300,
+                            object_fit="contain",
+                            allow_preview=True,
+                        )
+                    with gr.Accordion("📜 最近的工作紀錄", open=False):
+                        colab_jobs = gr.Markdown(colab_panel.jobs_table())
+                    colab_timer = gr.Timer(4)
+                    colab_timer.tick(colab_refresh, inputs=[colab_wall_sig],
+                                     outputs=[colab_card, colab_consent_row, colab_cancel_btn, colab_log, colab_jobs,
+                                              colab_img_wall, colab_vid_wall, colab_wall_sig], show_progress="hidden")
+                    colab_check_btn.click(colab_check, inputs=None, outputs=colab_check_out)
+                    colab_stop_btn.click(colab_stop, inputs=None, outputs=colab_check_out)
+                    colab_img_est_btn.click(colab_images_estimate, inputs=[colab_prompt, colab_aspect, colab_count],
+                                            outputs=colab_img_est)
+                    colab_img_btn.click(colab_images_start, inputs=[colab_prompt, colab_aspect, colab_count, colab_img_sure],
+                                        outputs=colab_img_sure)
+                    colab_img_wall.select(colab_pick_image, inputs=None, outputs=[colab_pick_id, colab_picked])
+                    colab_vid_est_btn.click(
+                        colab_video_estimate,
+                        inputs=[colab_pick_id, colab_desc, colab_sound, colab_duration, colab_locked, colab_static],
+                        outputs=colab_vid_est,
+                    )
+                    colab_vid_btn.click(
+                        colab_video_start,
+                        inputs=[colab_pick_id, colab_desc, colab_sound, colab_duration, colab_locked, colab_static, colab_vid_sure],
+                        outputs=colab_vid_sure,
+                    )
+                    colab_consent_btn.click(colab_consent_done, inputs=None, outputs=None)
+                    colab_cancel_btn.click(colab_cancel, inputs=None, outputs=None)
+
+                with gr.Tab("☁️ 雲端影片", id="tab_cloud_video"):
+                    gr.Markdown(
+                        "🌐 **RunPod / Replicate 雲端影片**：支援 Wan 2.2 圖生 720p 影片與雲端高畫質 AnimateDiff（FaceID 鎖臉），不佔本機顯卡，所有 Prompt 照常套用安全負面詞。",
+                        elem_classes="lab-intro",
                     )
                     cloud_status = gr.Markdown(cloud_status_markdown())
-                    with gr.Accordion("雲端設定（endpoint ID／模型；API 金鑰請用環境變數）", open=False):
+                    with gr.Accordion("🔑 雲端平台設定（Endpoint ID／模型；API 金鑰請用環境變數）", open=False):
                         _cloud_settings = cloud_video.load_cloud_settings()
                         cloud_endpoint = gr.Textbox(
-                            label="RunPod Serverless endpoint ID", value=_cloud_settings["runpod"]["endpoint_id"],
+                            label="RunPod Serverless Endpoint ID", value=_cloud_settings["runpod"]["endpoint_id"]
                         )
                         cloud_replicate_model = gr.Textbox(
-                            label="Replicate 模型（owner/name 或 owner/name:version；不符合安全條件的模型會被拒絕）",
+                            label="Replicate 模型（owner/name 或 owner/name:version）",
                             value=_cloud_settings["replicate"]["model"],
                         )
-                        cloud_save_btn = gr.Button("儲存設定")
-                    with gr.Row():
-                        with gr.Column():
-                            cloud_provider = gr.Radio(CLOUD_PROVIDER_CHOICES, value="runpod", label="雲端平台")
-                            cloud_job = gr.Radio([CLOUD_JOB_WAN, CLOUD_JOB_ANIMATEDIFF], value=CLOUD_JOB_WAN,
-                                                 label="工作類型")
-                            cloud_character = gr.Dropdown(CHARACTER_CHOICES, value=NO_CHARACTER,
-                                                          label="角色（選填，會加上角色外貌描述）")
+                        cloud_save_btn = gr.Button("儲存設定", variant="secondary")
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            with gr.Row():
+                                cloud_provider = gr.Radio(CLOUD_PROVIDER_CHOICES, value="runpod", label="雲端平台")
+                                cloud_job = gr.Radio([CLOUD_JOB_WAN, CLOUD_JOB_ANIMATEDIFF], value=CLOUD_JOB_WAN, label="工作類型")
+                            cloud_character = gr.Dropdown(CHARACTER_CHOICES, value=NO_CHARACTER, label="角色（選填，附加外貌描述）")
                             cloud_first_frame = gr.Image(
-                                label="第一幀／臉部參考圖（僅限虛構/AI生成，禁止上傳真人照片）", type="filepath",
+                                label="第一幀／臉部參考圖（僅限虛構/AI 生成，禁止真人照片）", type="filepath", height=260
                             )
                             with gr.Row():
-                                cloud_use_anchor_btn = gr.Button("用角色的 anchor", size="sm")
-                                cloud_use_picker_btn = gr.Button("用「圖片選擇生圖」的結果", size="sm")
+                                cloud_use_anchor_btn = gr.Button("用角色 Anchor", size="sm")
+                                cloud_use_picker_btn = gr.Button("用「點圖生圖」結果", size="sm")
                             cloud_prompt = gr.Textbox(
-                                label="Prompt：描述要發生的動作（Wan 看得懂中文；AnimateDiff 會自動翻成英文）", lines=3,
+                                label="動作 Prompt（Wan 看得懂中文；AnimateDiff 自動翻英文）",
+                                lines=3,
                                 placeholder="例如：她轉頭看向鏡頭微笑，頭髮被微風吹動",
                             )
-                            cloud_negative = gr.Textbox(label="額外負面詞（選填，安全負面詞一定會加上）", lines=1)
-                            cloud_tier = gr.Radio(["safe", "suggestive"], value="safe", label="內容分級（露骨內容依然封鎖）")
+                            cloud_negative = gr.Textbox(label="額外負面詞（選填）", lines=1)
                             with gr.Row():
-                                cloud_seed = gr.Number(value=7001, label="Seed", precision=0)
-                                cloud_timeout = gr.Slider(300, 2400, value=1800, step=60,
-                                                          label="最長等待秒數（超過會自動取消雲端工作）")
+                                cloud_preset = gr.Radio(list(CLOUD_PRESETS), value=CLOUD_PRESET_DEFAULT, label="畫面方向（Wan）")
+                                cloud_length = gr.Radio(list(CLOUD_LENGTHS), value=CLOUD_LENGTH_DEFAULT, label="長度（Wan）")
+                            with gr.Accordion("⚙️ 進階（分級／Seed／逾時）", open=False):
+                                cloud_tier = gr.Radio(["safe", "suggestive"], value="safe", label="內容分級")
+                                with gr.Row():
+                                    cloud_seed = gr.Number(value=7001, label="Seed", precision=0)
+                                    cloud_timeout = gr.Slider(300, 2400, value=1800, step=60, label="最長等待秒數")
                             with gr.Row():
-                                cloud_preset = gr.Radio(list(CLOUD_PRESETS), value=CLOUD_PRESET_DEFAULT,
-                                                        label="畫面方向（只影響 Wan；AnimateDiff 固定 512² 放大到 1024）")
-                                cloud_length = gr.Radio(list(CLOUD_LENGTHS), value=CLOUD_LENGTH_DEFAULT,
-                                                        label="長度（只影響 Wan；AnimateDiff 固定 16 幀）")
-                            with gr.Row():
-                                cloud_btn = gr.Button("在雲端生成", variant="primary")
-                                cloud_cancel_btn = gr.Button("取消雲端工作", variant="stop")
-                        with gr.Column():
-                            cloud_output = gr.Video(label="結果")
+                                cloud_btn = gr.Button("☁️ 在雲端生成", variant="primary", elem_classes="lab-primary")
+                                cloud_cancel_btn = gr.Button("⏹ 取消雲端工作", variant="stop")
+                        with gr.Column(scale=7):
+                            cloud_output = gr.Video(label="影片結果")
                             cloud_info = gr.Markdown()
 
-                    cloud_save_btn.click(save_cloud_config, inputs=[cloud_endpoint, cloud_replicate_model],
-                                         outputs=cloud_status)
+                    cloud_save_btn.click(save_cloud_config, inputs=[cloud_endpoint, cloud_replicate_model], outputs=cloud_status)
                     cloud_use_anchor_btn.click(cloud_anchor_for, inputs=cloud_character, outputs=cloud_first_frame)
-                    cloud_use_picker_btn.click(lambda image: image, inputs=pick_output, outputs=cloud_first_frame)
                     cloud_btn.click(
                         generate_cloud_video,
                         inputs=[cloud_provider, cloud_job, cloud_character, cloud_first_frame, cloud_prompt, cloud_tier,
                                 cloud_negative, cloud_seed, cloud_preset, cloud_length, cloud_timeout],
                         outputs=[cloud_output, cloud_info],
-                        # Not "gpu": a cloud job doesn't touch the local card, and a 10-minute remote run must
-                        # not queue local generations behind it. One cloud job at a time keeps spend bounded.
                         concurrency_id="cloud",
                         concurrency_limit=1,
                     )
                     cloud_cancel_btn.click(cancel_cloud_video, inputs=None, outputs=None)
 
-                with gr.Tab("🖥️ 資源排程"):
+        # =====================================================================
+        # 6. ⚙️ 系統與排程（集中管理：資源排程、全域輸出位置、模型 fp8 切換、執行指標）
+        # =====================================================================
+        with gr.Tab("⚙️ 系統與排程", id="cat_system"):
+            with gr.Tabs(elem_classes="lab-sub-tabs") as system_tabs:
+                with gr.Tab("🖥️ 資源排程", id="tab_resource"):
                     _res_settings = rp.load_settings()
                     gr.Markdown(
-                        "每次按本地生成前，會依這台電腦的配置（RTX 2070 8 GB、32 GB RAM、84°C 降頻）和當下狀態決定："
-                        "**本地執行**、**先等 GPU 降溫**、**排到下個時段**，或**建議改送雲端**。"
-                        "雲端一定要你確認才會送（按各分頁的雲端按鈕／勾選），不會自己花錢。\n\n"
-                        "判斷順序：本地跑不了（Wan）→ RAM 不夠（高清完整版會先建議改量化版）→ VRAM 超過顯卡 → "
-                        "其他程式占著顯卡 → 本地待完成的工作太久 → 不在時段內 → GPU 太熱 → 本地執行。"
-                        "各分頁的「⚡ 忽略資源建議」可以跳過建議與時段，但不會跳過降溫等待（最多等下面設定的秒數）。"
+                        "🖥️ **硬體保護與自動排程**：送出本地任務前依 GPU 溫度、VRAM、RAM 與時段自動決定立即執行、等降溫、延後排程或建議上雲（雲端一律需人工確認）。",
+                        elem_classes="lab-intro",
                     )
-                    with gr.Row():
-                        with gr.Column():
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=5, elem_classes="lab-card"):
+                            gr.Markdown("### 📡 即時硬體狀態", elem_classes="lab-step")
                             res_status = gr.Markdown(rp.status_markdown(_res_settings))
-                            res_refresh_btn = gr.Button("🔄 重新讀取", size="sm")
-                        with gr.Column():
-                            res_temp = gr.Slider(
-                                40, _res_settings["throttle_temp_c"], value=_res_settings["max_start_temp_c"], step=1,
-                                label=f"批次／排程／API 的開始門檻 °C（到這個溫度就先等降溫；這張卡約 "
-                                      f"{_res_settings['throttle_temp_c']}°C 開始降頻）")
-                            res_itemp = gr.Slider(
-                                40, _res_settings["throttle_temp_c"], value=_res_settings["interactive_start_temp_c"], step=1,
-                                label="單張生圖的開始門檻 °C（自訂生圖、圖片選擇生圖按一次一張；可以比批次高，少等一點）")
-                            res_cooldown = gr.Number(value=_res_settings["cooldown_timeout_s"], precision=0,
-                                                     label="最多等降溫幾秒（超過就照樣開始，不會一直卡住）")
-                            res_margin = gr.Slider(0, 8, value=_res_settings["ram_margin_gb"], step=0.5,
-                                                   label="保留給系統的 RAM（GB）")
-                            res_wait = gr.Number(value=_res_settings["max_local_wait_s"], precision=0,
-                                                 label="本地待完成超過幾秒就建議雲端（只對有雲端路線的工作）")
-                            res_video_windows = gr.Textbox(
-                                value=", ".join(_res_settings["video_windows"]),
-                                label="影片時段（例如 23:00-08:00，可用逗號分隔多段；留空 = 隨時）")
-                            res_image_windows = gr.Textbox(
-                                value=", ".join(_res_settings["image_windows"]),
-                                label="圖片時段（留空 = 隨時）")
-                            res_save_btn = gr.Button("儲存設定", variant="primary")
-                    gr.Markdown("### 排程中的工作\n時段外按下的「自訂生圖」「AnimateDiff」會排在這裡，時段一到、"
-                                "顯卡空下來就自動執行（GUI 要開著；image_api 開著也會跑）。")
-                    res_table = gr.Dataframe(value=_deferred_rows(), headers=["工作", "來源", "類型", "開始時間", "狀態／原因"],
-                                             interactive=False, wrap=True)
-                    with gr.Row():
-                        res_job = gr.Textbox(label="工作編號（表格第一欄）", scale=2)
-                        res_run_btn = gr.Button("立即本地執行", scale=1)
-                        res_cancel_btn = gr.Button("取消", variant="stop", scale=1)
+                            res_refresh_btn = gr.Button("🔄 重新讀取狀態", size="sm")
+                        with gr.Column(scale=7, elem_classes="lab-card"):
+                            gr.Markdown("### 🌡️ 溫度門檻與執行時段", elem_classes="lab-step")
+                            with gr.Row():
+                                res_temp = gr.Slider(
+                                    40, _res_settings["throttle_temp_c"], value=_res_settings["max_start_temp_c"], step=1,
+                                    label=f"批次／排程開始門檻 °C（約 {_res_settings['throttle_temp_c']}°C 降頻）",
+                                )
+                                res_itemp = gr.Slider(
+                                    40, _res_settings["throttle_temp_c"], value=_res_settings["interactive_start_temp_c"], step=1,
+                                    label="單張生圖開始門檻 °C",
+                                )
+                            with gr.Row():
+                                res_cooldown = gr.Number(value=_res_settings["cooldown_timeout_s"], precision=0, label="最多等降溫秒數")
+                                res_margin = gr.Slider(0, 8, value=_res_settings["ram_margin_gb"], step=0.5, label="保留系統 RAM (GB)")
+                                res_wait = gr.Number(value=_res_settings["max_local_wait_s"], precision=0, label="待辦超過幾秒建議上雲")
+                            with gr.Row():
+                                res_video_windows = gr.Textbox(
+                                    value=", ".join(_res_settings["video_windows"]),
+                                    label="影片時段（如 23:00-08:00；留空＝隨時）",
+                                )
+                                res_image_windows = gr.Textbox(
+                                    value=", ".join(_res_settings["image_windows"]),
+                                    label="圖片時段（留空＝隨時）",
+                                )
+                            res_save_btn = gr.Button("💾 儲存排程設定", variant="primary")
+                    gr.Markdown("### ⏳ 排程中的工作", elem_classes="lab-step")
+                    res_table = gr.Dataframe(
+                        value=_deferred_rows(),
+                        headers=["工作", "來源", "類型", "開始時間", "狀態／原因"],
+                        interactive=False,
+                        wrap=True,
+                    )
+                    with gr.Row(equal_height=True):
+                        res_job = gr.Textbox(label="工作編號（表格第一欄）", scale=3)
+                        res_run_btn = gr.Button("▶️ 立即本地執行", scale=1)
+                        res_cancel_btn = gr.Button("🗑 取消", variant="stop", scale=1)
 
                     res_refresh_btn.click(resource_panel, inputs=None, outputs=[res_status, res_table])
                     gr.Timer(15).tick(resource_panel, inputs=None, outputs=[res_status, res_table])
-                    res_save_btn.click(save_resource_settings,
-                                       inputs=[res_temp, res_itemp, res_cooldown, res_margin, res_wait, res_video_windows,
-                                               res_image_windows],
-                                       outputs=[res_status, res_table])
+                    res_save_btn.click(
+                        save_resource_settings,
+                        inputs=[res_temp, res_itemp, res_cooldown, res_margin, res_wait, res_video_windows, res_image_windows],
+                        outputs=[res_status, res_table],
+                    )
                     res_run_btn.click(run_deferred_now, inputs=res_job, outputs=[res_status, res_table])
                     res_cancel_btn.click(cancel_deferred, inputs=res_job, outputs=[res_status, res_table])
 
+                with gr.Tab("📁 輸出位置與模型版本", id="tab_global_cfg"):
+                    gr.Markdown(
+                        "⚙️ **全域系統設定**：這裡集中管理圖片／影片／成片的儲存位置，以及 SDXL / Pony 完整版與量化版 fp8 切換（全站與 CLI 共同套用）。",
+                        elem_classes="lab-intro",
+                    )
+                    with gr.Column(elem_classes="lab-card"):
+                        gr.Markdown("### 📁 輸出位置（H3 圖片、影片、導演台成片）", elem_classes="lab-step")
+                        with gr.Row(equal_height=True):
+                            out_dir_box = gr.Textbox(
+                                value=od.current(), label="輸出資料夾（完整路徑）", scale=6,
+                                placeholder="例如 D:\\Videos\\H3　（要回到預設請按「恢復預設」）")  # fmt: skip
+                            out_apply_btn = gr.Button("套用", variant="primary", scale=1, min_width=80)
+                            out_reset_btn = gr.Button("↩ 恢復預設", scale=1, min_width=110)
+                            out_open_btn = gr.Button("📂 開啟", scale=1, min_width=80)
+                        out_dir_info = gr.Markdown(_output_dir_note(), elem_classes="desk-hint")
+                    with gr.Column(elem_classes="lab-card"):
+                        gr.Markdown("### 📦 模型版本（完整版 / 量化版 fp8）", elem_classes="lab-step")
+                        gr.Markdown(
+                            "量化版 fp8 占用較少 VRAM／RAM 且換模型較快（ControlNet 骨架會一律強制使用完整版）。按「儲存」後下一張生效。",
+                            elem_classes="desk-hint",
+                        )
+                        variant_radios = [
+                            gr.Radio(
+                                [("完整版", "full"), ("量化版 fp8", "quant")],
+                                value=_row["chosen"],
+                                label=_variant_label(_row),
+                                interactive=not _row["unsupported"],
+                            )
+                            for _row in client.variant_status()
+                        ]
+                        variant_table = gr.Markdown(_variant_table())
+                        with gr.Row():
+                            variant_save_btn = gr.Button("💾 儲存模型版本設定", variant="primary")
+                            variant_refresh_btn = gr.Button("🔄 重新檢查檔案")
+                    variant_save_btn.click(save_variant_choices, inputs=variant_radios, outputs=variant_table)
+                    variant_refresh_btn.click(refresh_variant_status, inputs=None, outputs=variant_radios + [variant_table])
+
+                with gr.Tab("📈 執行指標（效能監控）", id="tab_metrics"):
+                    gr.Markdown(
+                        "📈 **硬體執行折線圖**：檢視每次生圖／H3 影片執行過程的 GPU 溫度、VRAM、系統 RAM 與分頁檔變化，找出瓶頸。",
+                        elem_classes="lab-intro",
+                    )
+                    with gr.Row(equal_height=True, elem_classes="lab-toolbar"):
+                        metrics_pick = gr.Dropdown(choices=_metrics_choices(), label="選擇一次執行紀錄（預設最新）", scale=6)
+                        metrics_refresh_btn = gr.Button("🔄 重新整理", scale=1, min_width=110)
+                    metrics_notes = gr.Markdown()
+                    metrics_chart = gr.HTML()
+                    _metrics_out = [metrics_pick, metrics_chart, metrics_notes]
+                    metrics_refresh_btn.click(metrics_refresh, inputs=None, outputs=_metrics_out)
+                    metrics_pick.input(metrics_show, inputs=metrics_pick, outputs=[metrics_chart, metrics_notes])
+
+    # =========================================================================
+    # Cross-tab event wiring (all tabs' components exist above)
+    # =========================================================================
+    # Floating Qwen panel -> generator / persona / colab / header
+    _chat_inputs = [pz_chat_msg, pz_chat, pz_chat_auto, pz_denoise, pz_pony_steps, pz_pony_cfg,
+                    pz_zimage_steps, pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen,
+                    pz_chat_photoreal, pz_agent_on, pz_agent_budget, pz_agent_code, pz_prompt, pz_scene,
+                    pz_character, pz_anchor, pz_custom_anchor, pz_use_faceid, pz_tier, pz_negative,
+                    pz_seed, pz_ip_weight, pz_pose_library, pz_controlnet_strength, pz_pony,
+                    pz_force_local, pz_chat_lang, pz_chat_target,
+                    pz_chat_random]
+    _chat_outputs = [pz_chat, pz_chat_msg, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
+                     pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev,
+                     pz_prompt, pz_agent_wall]
+    # every turn is saved when it ends (.then also runs after a failure, so the user's message is kept)
+    pz_chat_send_btn.click(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
+                           concurrency_id=CHAT_QUEUE
+                          ).then(pz_chat_save,
+                                 inputs=[pz_chat, pz_chat_id, pz_chat_mode, pz_chat_mem, pz_hist_filter],
+                                 outputs=[pz_chat_id, pz_chat_mem, pz_hist_html], queue=False)
+    pz_chat_msg.submit(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
+                       concurrency_id=CHAT_QUEUE
+                      ).then(pz_chat_save,
+                             inputs=[pz_chat, pz_chat_id, pz_chat_mode, pz_chat_mem, pz_hist_filter],
+                             outputs=[pz_chat_id, pz_chat_mem, pz_hist_html], queue=False)
+    _mode_outputs = [pz_agent_on, pz_mode_hint, pz_chat_opts, pz_agent_stop_btn, pz_agent_acc]
+    _mode_state_outputs = [pz_chat, pz_chat_id, pz_chat_mode_state, pz_chat_mem, pz_hist_html]
+    pz_chat_mode.change(
+        pz_chat_switch_mode,
+        inputs=[pz_chat_mode, pz_chat, pz_chat_id, pz_chat_mode_state, pz_chat_mem, pz_hist_filter],
+        outputs=[*_mode_outputs, *_mode_state_outputs],
+        queue=False,
+        show_progress="hidden",
+    )
+    for _qk, _qbtn in pz_quick_btns.items():
+        _qbtn.click(
+            pz_chat_quick_fill,
+            inputs=[gr.State(_qk), pz_chat_mode, pz_chat, pz_chat_id, pz_chat_mode_state, pz_chat_mem, pz_hist_filter],
+            outputs=[pz_chat_msg, pz_chat_mode, *_mode_outputs, *_mode_state_outputs],
+            queue=False,
+            show_progress="hidden",
+        )
+    # no concurrency_id on the stop and apply buttons: they must work while a task holds the chat queue
+    pz_qwen_build.input(qwen_build_change, inputs=pz_qwen_build, outputs=[pz_qwen_build, pz_qwen_where, page_header, pz_qwen_title], queue=False)
+    pz_agent_dev_btn.click(qwen_dev_only_mode, inputs=None, outputs=[pz_agent_budget, pz_agent_code], queue=False)
+    pz_agent_stop_btn.click(agent_stop, inputs=None, outputs=None)
+    pz_agent_apply_btn.click(agent_apply_patch, inputs=None, outputs=None)
+    pz_agent_fix_btn.click(
+        pz_chat_fix_start,
+        inputs=[pz_chat, pz_chat_id, pz_chat_mode_state, pz_chat_mem, pz_hist_filter],
+        outputs=[pz_chat_msg, pz_chat_mode, *_mode_outputs, *_mode_state_outputs],
+    ).then(pz_chat_send, inputs=_chat_inputs, outputs=_chat_outputs,
+           concurrency_id=CHAT_QUEUE
+          ).then(pz_chat_save,
+                 inputs=[pz_chat, pz_chat_id, pz_chat_mode, pz_chat_mem, pz_hist_filter],
+                 outputs=[pz_chat_id, pz_chat_mem, pz_hist_html], queue=False)
+    pz_chat_apply_btn.click(
+        pz_chat_apply, inputs=[pz_chat, pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps,
+                               pz_zimage_cfg, pz_resolution, pz_skip, pz_per_prompt, pz_qwen],
+        outputs=[pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps, pz_zimage_cfg,
+                 pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev])
+    pz_chat_undo_btn.click(
+        pz_chat_restore, inputs=[pz_chat_prev],  # also puts back the prompt box after an agent task
+        outputs=[pz_denoise, pz_pony_steps, pz_pony_cfg, pz_zimage_steps, pz_zimage_cfg,
+                 pz_resolution, pz_skip, pz_per_prompt, pz_qwen, pz_chat_prev, pz_prompt])
+    pz_chat_prompt_btn.click(pz_chat_use_prompt, inputs=[pz_chat], outputs=[pz_prompt])
+    pz_chat_motion_btn.click(pz_chat_use_motion, inputs=[pz_chat], outputs=[pz_v_idea])
+    pr_chat_add_btn.click(persona_chat_add, inputs=[pz_chat, pr_prompts], outputs=pr_prompts)
+    colab_chat_fill_btn.click(colab_chat_fill, inputs=[pz_chat], outputs=[colab_prompt, colab_desc])
+    pz_chat_clear_btn.click(
+        pz_chat_new,
+        inputs=[pz_chat_mode, pz_chat_mem, pz_hist_filter],
+        outputs=[pz_chat, pz_chat_msg, pz_chat_id, pz_chat_mem, pz_hist_html],
+        queue=False,
+    )
+    pz_hist_cmd.change(  # .change: a value set by script fires it, .input does not (each command has a nonce)
+        pz_chat_hist_cmd,
+        inputs=[pz_hist_cmd, pz_chat, pz_chat_id, pz_chat_mode_state, pz_chat_mem, pz_hist_filter],
+        outputs=[pz_chat, pz_chat_id, pz_chat_msg, pz_chat_mode, *_mode_outputs, pz_chat_mode_state, pz_chat_mem,
+                 pz_hist_filter, pz_hist_html],
+        queue=False,
+        show_progress="hidden",
+    )
+    demo.load(
+        pz_chat_reopen,
+        inputs=None,
+        outputs=[pz_chat, pz_chat_id, pz_chat_mode_state, pz_chat_mem, pz_hist_filter, pz_hist_html],
+    )  # F5 / restart
+
+    # Repair tools -> shared checkpoint / seed / style controls from 自訂生圖
+    inpaint_btn.click(
+        inpaint_region,
+        inputs=[inpaint_editor, inpaint_prompt, tier, negative_prompt, seed, inpaint_denoise, inpaint_grow,
+                inpaint_adaptive, inpaint_reshape, inpaint_feather, inpaint_soften, inpaint_fooocus, inpaint_mosaic,
+                checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local],
+        outputs=inpaint_output,
+        concurrency_id="gpu",
+    )
+    fr_btn.click(
+        face_realism_run,
+        inputs=[fr_image, fr_strength, tier, negative_prompt, seed, style_positive, style_negative, custom_force_local],
+        outputs=[fr_output, fr_status],
+        concurrency_id="gpu",
+    )
+    ai_btn.click(
+        auto_inpaint_run,
+        inputs=[ai_image, ai_variants, ai_denoise, ai_grow, ai_fooocus, tier, negative_prompt, seed,
+                checkpoint_choice, style_positive, style_negative, lora_strength, custom_force_local],
+        outputs=[ai_wall, ai_paths, ai_status, ai_log],
+        concurrency_id="gpu",
+    )
+    ai_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ai_status)
+    ai_use_btn.click(lambda path: path, inputs=output, outputs=ai_image)
+    ai_wall.select(auto_inpaint_toggle, inputs=[ai_paths, ai_kept], outputs=[ai_kept, ai_kept_gallery, ai_kept_text])
+    ai_save_btn.click(auto_inpaint_save, inputs=ai_kept, outputs=ai_kept_text)
+    rs_btn.click(
+        restore_photo_run,
+        inputs=[rs_image, rs_color, rs_scale, rs_face, rs_strength, rs_brighten, rs_small, rs_scratches, rs_editor],
+        outputs=[rs_output, rs_mask, rs_status],
+    )
+    ib_btn.click(image_batch_run, inputs=[ib_cwd, ib_selected, ib_max, ib_attest, ib_prompts, ib_photoreal],
+                 outputs=[ib_table, ib_status, ib_log, ib_gallery], concurrency_id="gpu")
+    ib_stop_btn.click(pony_zimage_batch_stop, inputs=None, outputs=ib_status)
+    _ib_load_outputs = [ib_info, ib_wall, ib_files, ib_selected, ib_sel_text]
+    ib_pick_btn.click(image_batch_pick, inputs=[ib_cwd, ib_max], outputs=[ib_cwd, *_ib_load_outputs])
+    ib_cwd.submit(image_batch_load, inputs=[ib_cwd, ib_max], outputs=_ib_load_outputs)
+    ib_wall.select(image_batch_toggle, inputs=[ib_cwd, ib_files, ib_selected, ib_max],
+                   outputs=[ib_wall, ib_selected, ib_sel_text])
+    ib_all_btn.click(image_batch_select_all, inputs=[ib_cwd, ib_files, ib_max],
+                     outputs=[ib_wall, ib_selected, ib_sel_text])
+    ib_none_btn.click(image_batch_select_none, inputs=[ib_cwd, ib_files, ib_max],
+                      outputs=[ib_wall, ib_selected, ib_sel_text])
+    ib_max.change(image_batch_selection_text, inputs=[ib_selected, ib_max], outputs=ib_sel_text)
+
+    # Gallery -> jump straight into target tabs when loading to generator or face swap
+    gal_use_btn.click(gallery_use, inputs=[gal_sel], outputs=[pz_prompt, pz_seed, pz_denoise]).success(
+        lambda: (gr.Tabs(selected="cat_image"), gr.Tabs(selected="tab_pz")),
+        inputs=None,
+        outputs=[main_tabs, img_gen_tabs],
+        queue=False,
+    )
+    gal_swap_btn.click(gallery_to_swap, inputs=[gal_sel, gal_kind], outputs=[fs_target, fs_target_origin]).success(
+        lambda: (gr.Tabs(selected="cat_edit"), gr.Tabs(selected=0)),
+        inputs=None,
+        outputs=[main_tabs, edit_tabs],
+        queue=False,
+    )
+
+    # Cloud video -> picker image
+    cloud_use_picker_btn.click(lambda image: image, inputs=pick_output, outputs=cloud_first_frame)
+
+    # Local H3 / Still / Output folder -> Director Desk media bin & Run Metrics
+    still_btn.click(
+        generate_h3_still_ui,
+        inputs=[still_prompt, still_model, still_seed, still_people, still_size, still_negative],
+        outputs=[still_output, still_info, still_prompt, still_log],
+        concurrency_id="gpu",
+    ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])
+    _h3_run = h3_btn.click(
+        generate_h3_local_ui,
+        inputs=[h3_image, h3_desc, h3_sound, h3_static, h3_seed, h3_attest, h3_video_size],
+        outputs=[h3_output, h3_info, h3_desc, h3_log],
+        concurrency_id="gpu",
+    )
+    _wan_run = wan_btn.click(
+        generate_wan_local_ui,
+        inputs=[wan_image, wan_prompt, wan_negative, wan_size, wan_seconds, wan_steps, wan_cfg, wan_seed],
+        outputs=[wan_output, wan_info, wan_prompt, wan_log],
+        concurrency_id="gpu",
+    )
+    _out_view = [out_dir_box, out_dir_info, desk_library_gallery, desk_media, desk_overlay_pick,
+                 desk_sfx_pick, desk_import_info]  # fmt: skip
+    out_apply_btn.click(output_dir_apply, inputs=out_dir_box, outputs=_out_view)
+    out_dir_box.submit(output_dir_apply, inputs=out_dir_box, outputs=_out_view)
+    out_reset_btn.click(output_dir_reset, inputs=None, outputs=_out_view)
+    out_open_btn.click(output_dir_open, inputs=None, outputs=out_dir_info)
+    demo.load(output_dir_show, inputs=None, outputs=[out_dir_box, out_dir_info])  # F5 shows the saved setting
+    _pz_video_run.then(desk_library_refresh, inputs=None,
+                       outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick]
+    ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # fmt: skip
+    _h3_run.then(desk_library_refresh, inputs=None,
+                 outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick]
+    ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # fmt: skip
+    _wan_run.then(desk_library_refresh, inputs=None,
+                  outputs=[desk_library_gallery, desk_media, desk_overlay_pick, desk_sfx_pick]
+    ).then(metrics_refresh, inputs=None, outputs=[metrics_pick, metrics_chart, metrics_notes])  # fmt: skip
 
 def _recover_unfinished_clips():
     """A clip ComfyUI finished while the GUI that was waiting for it was gone (closed, restarted, crashed) is copied
@@ -6559,6 +8503,8 @@ if __name__ == "__main__":
     studio_api.store.mark_interrupted()
     studio_api.runner.start()
     _recover_unfinished_clips()
+    # Windows: a second press with the same painting read a PNG Gradio was still rewriting (局部重繪, 2026-11-28).
+    gradio_upload_fix.install()
     # The picture / video tab writes under <repo>/outputs/h3_local, outside the working directory when the GUI is started
     # from training/ (the documented way): Gradio refuses to show files outside the cwd and the temp dir unless the
     # folder is allowed (2026-10-18: InvalidPathError after a successful render). Only that one folder is opened up.

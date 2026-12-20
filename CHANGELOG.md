@@ -3,7 +3,169 @@
 每次疊代改了什麼、為什麼這樣改、實測數字如何。安裝步驟和用法在
 [README.md](README.md)，這裡只放結論和對應章節連結。倒序排列，`xxxxxxx` 是 commit。
 
+## 2026-12-20 H3 動作 LoRA 的訓練工具（`projects/h3_motion_lora/`，未實機）
+
+圖生影片缺的身體動作用 LoRA 補。`prepare_dataset.py` 在本機檢查並打包素材（長度、解析度、旋轉標記、
+描述過 H3 的內容過濾、需要 `--attest`），`train_h3_motion_lora.ipynb` 在 Colab A100 用 musubi-tuner
+`f8a1b03` 訓練（FL2VA pruned INT8 底模、guidance loss、`--video_only`）。文件上 H3 訓練最短 124 幀（約 5.2 秒）。
+只有離線測試，**沒有訓練過**，時間／VRAM／CU 沒有數字。
+
+## 2026-12-20 Wan 2.2 5B 在 Colab L4 首次實跑（08_wan_video，3 支）
+
+- 三支都 `completed`：5.04 秒、24 fps、h264、20 steps、cfg 5.0，沿用 notebook 裡的三個劇情與首幀 job。
+  - 貓架 864×480：`job-20261220-013811-5b30b6`，生成 173.0 秒（整個 job 含下載模型 357.4 秒），VRAM 峰值 20,732 MiB。
+  - 浴室鏡子 640×640：`job-20261220-015004-06ebbd`，生成 164.2 秒，20,924 MiB。
+  - 復古海報 576×768：`job-20261220-015430-d887cd`，生成 182.4 秒，21,052 MiB。
+- 模型直接下載（共約 17 GiB，最慢的一個 149 秒），存回 Drive 三個檔 49.8／37.2／8.4 秒；flush 後 runtime 自動釋放，
+  「管理工作階段」確認沒有殘留。
+- 整個 session 約 25 分鐘（含等 Drive 同意和手動換表單），資源面板 2.73 CU／小時，推估約 1.1 CU（估算，不是帳單；
+  開跑前餘額 493.19）。
+- 沒做：畫面品質沒有抽幀檢查（Drive 播放器在內建瀏覽器播不出來）。第二個 session 從 Drive 取模型沒測。
+
+### 同日：同一台 L4 連續生成（斷線測試）與畫質調整
+
+- 在 Drive 上那份 `08_wan_video` 末尾加一個暫時的迴圈儲存格（本機 notebook 沒改），每支一行寫進
+  `AI-Workflow/logs/wan_endurance_*.csv`。換設定時只「重新啟動工作階段」，VM 與已下載的模型保留。
+- 480×864、20 步：每支約 176～178 秒、VRAM 峰值 20,828 MiB，連續 13 支沒有失敗。使用者回報**臉會變成別人、畫質差**
+  ——這個尺寸遠低於 Wan 2.2 5B 的原生 720p。
+- 704×1280、30 步、動作收小＋「臉朝鏡頭」：生成 689～695 秒（約 4 倍），VRAM 峰值 22,524／19,870 MiB；
+  抽 4 幀目測是同一個人、清晰很多。
+- 使用者回報影片有突然打光變暗的轉場：提示詞拿掉燭火／燈光閃爍與車窗光影、加「光線與曝光固定、單一鏡頭」，
+  負面詞加 flicker／sudden darkness／scene transition 等。修正後第 1 支逐幀平均亮度 112～114、相鄰幀最大差 0.2；
+  只量了 1 支，修正前的影片沒有量。
+- 記錄當下 VM 開機 86 分鐘仍未斷線，迴圈還在跑。
+- 使用者回報暗場景裡嘴巴張開不真實：提示詞改成全程閉嘴淺笑，寫進 `logs/wan_shots.json`，不用重啟就生效
+  （`job-20261220-042655-d225a6` 已確認讀到新提示詞，成品還沒看）。之前 5 支 704×1280 的逐幀亮度最大差 0.2～0.7。
+- 本機內建瀏覽器的 Colab 頁面一度停在「正在連線」，Drive 上的 job 記錄顯示 VM 仍照常生成。
+
+## 2026-12-19 02 notebook 一次出多張（`batch_size`）
+
+- `z-image-basic` 新增 `batch_size`（1～8，registry 預設 1、notebook 預設 4）：一次取樣出 N 張，不用重跑生成格。
+  第 1 張仍是 job 的 `output`（後續 job 的首幀讀它），全部列在 `output.files`。
+- L4 實跑一次（1024×1024、4 張）：**VRAM 峰值 21,706 MiB，沒有 OOM**。第一次 session，job 約 3 分鐘
+  （13:32:06→13:35:07，含下載約 20 GB 模型）；模型存回 Drive、flush、釋放 runtime 正常。CU 沒有量。
+  8 張未測，第二個 session（從 Drive 讀模型）未測。
+- Drive 上的副本只改 4 個檔案（先備份到 `cache/`），沒有整批 deploy：Drive 有本機沒有的
+  `10_wan22_14b_gguf_foley.ipynb`。
+
+## 2026-12-19 其他 notebook 也先檢查 GPU
+
+- 產生器給 00–08、99 的第 1 格加上 `nvidia-smi` 檢查（在掛 Drive 之前）：03／07 要 A100，02／04／06／08 要 L4 以上
+  （20 GiB，擋掉 T4／CPU），不符合就停住「全部執行」；00／01／05／99 有不需要 GPU 的用途，只顯示不停下。
+  原本的儲存格往後移一格，訊息與 README 的「第 N 格」跟著改。`pytest -k aiwf` 與 ruff 通過；**沒有在 Colab 上實跑**，
+  之後已部署到 `MyDrive/AI-Workflow`：這台電腦沒有 Drive 電腦版，改用一次性的 Colab CPU notebook（內嵌程式、掛載 Drive、
+  執行 `deploy.py`，先預演）；18 項變更、0 刪除，寫完再比對剩餘差異為空，flush 後釋放執行階段。
+
+## 2026-12-19 Sulphur-3 在 Colab A100 實跑
+
+`ai_workflow/notebooks/09_sulphur3_test.ipynb`（手動測試檔，不走 job 佇列）：MiniMax H3 節點圖只把擴散模型換成
+`SulphurAI/Sulphur-3` 的 `s3.safetensors`（40.2 GB，revision 988224b9）。A100-80GB、高 RAM（資源面板 13.1 CU/小時）。
+
+- 三批都成功：書店 5 秒；書店 10 秒（768x1376、864x480）；海灘人物 10 秒（兩種尺寸，首幀是本機 Z-Image 生成的虛構成人）。
+- 10 秒 768x1376 推論 510～590 秒、VRAM 峰值約 61～62 GB；同一 session 的 864x480 約 125 秒。
+- 模型取得：全部下載約 286 秒；改成從 Drive 複製（`REUSE_DRIVE_MODELS`）要 662 秒。
+- 第二次從 Drive 複製（雨夜街道批次）花 867 秒，同批推論 585＋125 秒，整個 session 約 27 分鐘（推估約 6 CU）。
+- 使用者決定 `REUSE_DRIVE_MODELS` 預設關閉（重新下載），模型仍會存 Drive。
+- 三場景批次（櫻花、瀑布、咖啡廳，各 5 秒 768x1376，一個 session，模型重新下載）：第一支含安裝和下載 533 秒，整個 session 約 16 分鐘（推估約 3.5 CU）。瀑布那支轉身後多出首幀沒有的背包。
+- 同三個場景改用台灣人臉首幀（本機 Z-Image）重跑，session 約 16 分鐘（推估約 3.5 CU）；瀑布描述加「With nothing on her back」後抽看結尾沒有再出現背包。
+- 夜市、九份、茶園三場景（使用者從四個候選裡挑的大學生年紀成年長相），session 約 16 分鐘（推估約 3.5 CU）。Z-Image 首幀的提示詞寫「natural skin texture」會生出粗糙、偏熟的臉；改成「early twenties university student」加光滑皮膚與柔光才符合年紀。
+- 第一次把 40 GB 寫上 Drive 的 flush 花 475 秒。三批合計約 13.5 CU（餘額 543.76 → 530.29，扣款可能延遲）。
+- 修過的錯：內嵌的 `h3_colab.py` 匯入時要往上四層資料夾，放在 `/content/sulphur3` 會 `IndexError`。
+- 這張節點圖沒有負面詞和 cfg，只有 prompt 關鍵字過濾；首幀由 notebook 內嵌，沒有上傳選項。
+
+## 2026-12-13　產品行銷圖 Colab notebook（未實機）
+
+- `ai_workflow/notebooks/05_product_marketing.ipynb`＋`controller/marketing.py`：實品照去背（BiRefNet lite，MIT，加 sigmoid 防溢位與去背邊緣除白邊）→ Z-Image 只生空背景（新增 `model_source` 預設 `download` 加速、啟動 ComfyUI 前先驗 GPU 防 CPU/T4 空轉、自訂場景經關鍵字過濾、`count` 上限 8）→ PIL 合成（雙層接觸＋環境陰影、可調式環境色溫／曝光／邊緣泛光融合 `harmonize`、四種版型 `classic`／`minimal`／`promo`／`split`、漸層護字遮罩、促銷角標、原價劃線、品牌 Logo、批次多品項 `ALL` 共用背景、總覽拼圖 `sheet_vN.png`）；1:1／4:5／9:16。
+- 離線測試通過（假 ComfyUI、透明 PNG 代替去背模型，並實測產出 4 版型視覺預覽圖）。**沒驗證**：真的 Colab、去背模型的推論（沒下載）、背景提示詞的實際效果、產品與檯面的對位。
+
+## 2026-12-17 H3 有聲影片在 Colab A100 實跑（07_image_to_video，3 支）
+
+- 這個帳號第 5 次要 A100，**第一次分到**（狀態列「A100 大量 RAM」）。三支 5.17 秒、24 fps 的有聲 MP4 都存進
+  `AI-Workflow/outputs/videos/`（貓架 `job-20261216-224436-501140`、浴室 `-225513-91d2f4`、海報 `-225755-2c6d91`）。
+- 貓架 1376×768、生成 202 秒、VRAM 峰值 42.1 GiB；海報 768×1024、生成 114 秒、44.9 GiB。尺寸由首幀決定（短邊 768）。
+- 第一個 job 在下載 19.5 GiB 擴散模型時被 Hugging Face CDN 回 429 而失敗（127 秒）；原樣重跑續傳、第二次成功，
+  該 job 共 564 秒（含下載）。其餘兩支模型已在 VM 上，各約 2 分鐘。CU 數字還沒量。
+- 跑完執行第 4 格，「管理工作階段」確認沒有作用中的工作階段。
+- 下載後用 ffprobe／抽幀檢查（n=3）：貓架 1376×768，音量 mean −36.1 dB、max −2.2 dB，橘貓確實伸爪推物品、其他兩隻轉頭；
+  浴室 768×768，mean −37.8 dB、max −20.1 dB，倒影同步、鏡面起霧；海報 768×1024，**音軌幾乎無聲（mean −90.3 dB）**，
+  而且畫面在 5 秒內從日出放射光變成湖景，不只是雲和火車在動（漂移）。海報標語的 "CLESS" 錯字原樣保留。
+
+## 2026-12-17 H3 第二批 4 支（同一個 A100 session，07_image_to_video）
+
+- 第 6 次要 A100，**又分到**；CU 餘額開跑前 352.81（跑完沒量）。夜市 `job-20261216-231209-c4eb79`（1376×768，生成 192 秒）、
+  鐘錶匠 `-232108-cfda52`（768×768）、菜單 `-232348-8fb594`（768×1024）、海報重做 `-232606-5e6a59`（768×1024，116 秒），
+  全是 5.17 秒、24 fps、有聲。這次三個模型檔都是直接下載、沒遇到 429；第一支含下載約 8.5 分鐘，其餘各約 2 分鐘。
+- 這批改用「Advanced → Soundscape」寫明聲音：海報 mean −24.6 dB（上一批無 soundscape 的海報是 −90.3 dB 靜音），
+  夜市 −36.3、鐘錶 −48.4、菜單 −32.1 dB。
+- 抽幀（n=4，肉眼）：夜市動態強（騎士、火焰、雨傘）；鐘錶匠手與鑷子動作自然、鏡頭推進；**菜單的字在第 3 秒後崩壞**
+  （Flat Wite → Manole／Plara…，書寫的手進畫面後整面字變形）；海報在 prompt 寫明「只有雲、蒸汽、火車、水面動，山、
+  光芒、字都固定」後構圖不再漂移。
+- 「第 4 格」寫入 Drive 後 runtime 沒有自己釋放，我用「中斷連線並刪除執行階段」關掉（那是我自己開的 session），
+  「管理工作階段」確認沒有作用中的工作階段。
+
+## 2026-12-17 H3 第三批 4 支（第 3 個 A100 session，07_image_to_video）
+
+- 貓架 2 `job-20261216-233653-35cb68`（1376×768）、浴室 3a `-234728-06a290`（768×768）、菜單 2b `-235010-db216d`（768×1024）、
+  馬克杯 `-235254-1832c0`（768×768）。5.17 秒、24 fps、有聲軌；A100 第 7 次要求，又分到。第一支含下載 564 秒（生成 190 秒），其餘約 2 分鐘。
+- 平均音量：貓 −50.0、浴室 −39.3、菜單 −26.5、**馬克杯 −90.3 dB（靜音）**。三批合計 11 支裡，聲軌有內容與否取決於 Soundscape 有沒有
+  明確的聲音事件：「蒸汽火車、雨打遮陽棚」這類有；「柔和的室內聲、湯匙聲」這類沒有。
+- 抽幀（n=4，肉眼）：菜單把 prompt 改成「寫字的手」換成「一杯飲料入鏡、字保持不動」後，字全程清楚、沒有崩壞（原圖的 Flat Wite
+  錯字仍在）；馬克杯蒸汽與光影自然；貓動作很小；浴室的鏡子起霧變成藍色帽狀斑塊，倒影與人物方向不一致（原圖就不一致）。
+- 第 4 格寫入 Drive 後 runtime 又沒有自己釋放，同樣手動「中斷連線並刪除執行階段」，管理工作階段確認沒有殘留。
+
+## 2026-12-17 Colab 平台加入 Wan 2.2 5B 圖生影片（L4 用，離線完成、未實跑）
+
+- 新 workflow `wan22-ti2v-5b`（Apache 2.0，HF 中繼資料確認；Comfy-Org/Wan_2.2_ComfyUI_Repackaged 釘在
+  `5df3a4a3`）：模型 3 個檔共 18.15 GB（fp16 主模型 10.0 GB、umt5 fp8 6.7 GB、VAE 1.4 GB），sha256 都已釘。
+  節點圖是 ComfyUI 官方 TI2V 範本（Wan22ImageToVideoLatent＋KSampler uni_pc/simple、shift 8、cfg 5、20 steps），
+  走 `negative_cfg`（年齡安全負面詞、cfg 下限 1.5），不是 H3 的例外。無聲音。
+- 864×480、5 秒 = 121 frames（`seconds_to_frames` step 4 offset 1）；比例另有 1:1 640²、3:4 576×768、4:3、9:16。
+- 新 notebook `08_wan_video`（03 的下拉選單不變）；三個隨機劇情（seed 20261217）寫在說明裡。
+- **還沒下載模型、沒開 Colab**：L4 上的時間、VRAM、CU 都沒有數字。
+
+## 2026-12-16　Colab 平台加入 Qwen-Image（可營利的第二個圖片模型）
+
+- 新 workflow `qwen-image-basic`（`ai_workflow/workflows/image/qwen-image-basic.json`）：節點圖跟 Z-Image 同形（UNETLoader／CLIPLoader `qwen_image`／ModelSamplingAuraFlow shift 3.1／KSampler euler，20 步、cfg 2.5），所以照樣走 `negative_cfg`：安全負面詞接在負面 prompt 前面、cfg 下限 1.5 由 Core 套用。授權：Hugging Face 的 Qwen/Qwen-Image 與 Comfy-Org/Qwen-Image 模型頁都標 Apache 2.0（讀頁面中繼資料確認，沒下載權重）。
+- 模型釘選 revision `1f12b17b…`：fp8 UNet 20.4 GB、qwen_2.5_vl_7b fp8 文字編碼器 9.4 GB、VAE 0.25 GB，size／sha256 取自 Hugging Face 檔案列表。GPU 門檻原本設 `min_vram_gib 38`＋bf16（A100）；使用者要求直接在 L4 驗證，同日改成 `min_vram_gib 20`＋bf16，並在顯存低於 30 GiB 時用 `--lowvram`（20 GB 的 fp8 UNet 放不進 L4 的可用顯存，只能分段搬）。
+- `02_image_generation` 的 Workflow 下拉與 `00_setup` 的預先下載格自動多一項；其他 notebook 不變。
+- 離線測試通過（綁定出的圖與 Z-Image 範本同形、安全檢查、cfg 1.0 被拒）。
+- **L4 實機驗證（同日，`02_image_generation`，1 張，prompt「白色陶瓷杯、白底」，1328×1328，seed 141271720）**：成功。三個模型 30 GB 在 11:28:03 開始、11:35:50 全部下載完（約 7.8 分鐘），VM 上整個 job 212.26 秒（含載入模型），**VRAM 峰值 22,200 MiB（L4 只有約 22.5 GB，幾乎滿）**，圖是白底的杯子、內容與 prompt 相符。模型背景存回 Drive 完成、flush 後 runtime 自動釋放，「管理工作階段」確認是空的；Drive 用量 98.36→127.34 GB（+29 GB）。整段（含安裝 ComfyUI 的相依套件 1 分多鐘、Drive 同意）約 22 分鐘，Colab 資源面板的可用運算單元 362.43→361.56，**約 0.9 CU**（面板讀數，不是精確帳單）。
+- **L4 上 3 張高難度圖（同日，第二個 session，`qwen-image-basic`，30 步、cfg 3.5、`allow_text` 開）**：①復古 Art Deco 旅遊海報（3:4＝1104×1472，要求英文大標、繁中副標、底部小字）170 秒；②雨夜夜市（16:9＝1664×928，三個攤位、兩處招牌文字、潑火的炒鍋、傘、黃雨衣、霓虹倒影）162 秒；③鐘錶匠工作檯微距（1:1＝1328×1328，雙手握鑷子、水杯折射報紙標題）約 200 秒（Colab 儲存格計時 199.76 秒，含載入）。VRAM 峰值 22,402 MiB（①）。
+  - 結果：繁中「黃金山脈・蒸汽列車」、「牛肉麵」、「NIGHT MARKET」、「TIME WAITS FOR NO ONE.」都正確；**錯的**：①大標題少了 "EXPRESS"，底部小字把 "CLASS" 拼成 "CLESS"；②炒鍋的白圍裙廚師和騎單車的人合成一個人（騎著車在炒菜），黃雨衣的人是走路不是騎車；③水杯沒有明顯的放大折射，報紙是直接印在檯面上。手部五指目測正常。三張都是目測，沒有量化評分，n=3。
+  - 第二個 session 從 Drive 複製三個模型到 VM：11:55:59 開始、12:06:19 才暫存完（10.3 分鐘），不比直接下載（7.8 分鐘）快。Drive 用量沒再增加（127.34→127.35 GB）。整個 session 約 38 分鐘，資源面板顯示 L4 約 2.73 CU/小時，估計約 1.7 CU（估算，不是帳單）。
+  - **踩到的坑**：Colab 的表單儲存格執行時用的是**表單欄位的值**，不是儲存格程式碼。用 JavaScript 改 Monaco 的程式碼不會同步到表單，第一次因此又生了一張預設的杯子（白花 14 分鐘）。要改參數，必須在表單的欄位上直接輸入／選取，改完再看程式碼確認一致。
+- **新增 `06_hard_images`（同日，使用者要求原本的 02／03 不動、另建新的）**：Prompt 一開始留空，沒填就停住（`prompt is required`、不建立 job），預設 `qwen-image-basic`、進階打開（30 步、CFG 3.5、允許文字）。02／03 的內容與使用者先前上傳的一致（5,838／7,128 位元組），Drive 上的 02 則被我先前在 Colab 裡操作表單時自動存檔改掉（2.5 MB、workflow 變成 qwen、prompt 變成海報），重傳覆蓋沒有成功（可能被另一個開著的分頁蓋回去），待處理。
+- **L4 上 6 張更難的圖（06，3 個場景 × 2 個 seed，30 步、CFG 3.5）**。場景取自公開評測指出的弱點（精確數量、空間關係、屬性綁定、文字拼寫、鏡中倒影與物理）：
+  - 場景 1（7 件物品從左到右＋正好 3 隻貓，16:9）：**兩個 seed 都完全正確**（順序、顏色、數量、位置）。
+  - 場景 2（黑板菜單，6 行品項＋價格＋繁中，3:4）：6 行、價格、標題、繁中都對，**但兩個 seed 都把 "Flat White" 拼成 "Flat Wite"**；第二張的「滷」字筆畫略變形。
+  - 場景 3（浴室鏡前拿牙刷、倒影一致、時鐘 4:35、正好 3 瓶，1:1）：**兩個 seed 的時鐘都不是 4:35**（接近 10:10）；第一張人物是側面、鏡中卻是正面，幾何不一致，架上只有 2 瓶；第二張人物與倒影一致、3 瓶正確。
+  - 耗時：新 VM 的第一張 737.8 秒（模型從 Drive 複製到 VM 7.7 分鐘＋生成 240 秒），之後每張約 3.5～4 分鐘；VRAM 峰值 22,416 MiB；整個 session 約 38 分鐘、估約 1.7 CU（資源面板 2.73 CU／小時，估算）。n=6、目測，沒有量化評分。
+- **新增 `07_image_to_video`（2026-12-16）**：用已完成的圖片 job 當首幀（來源固定是 `job`，worker 核對 sha256，不需要來源聲明）、Prompt 預設留空、模型預設 `download`，03 不動。離線測試通過（含三支動作描述通過 H3 關鍵字過濾）。**第一次要 A100 時又被降成 L4（這個帳號連續第 4 次）**，沒有執行任何儲存格，直接放掉那台 L4，所以 H3 影片這條路線在這個 notebook 上**還沒有實跑過**。
+- **沒驗證**：只跑 1 張，沒有拆出純取樣時間，也沒有第二張的穩態速度；`--lowvram` 有沒有真的生效沒看到記錄（峰值 22.2 GB 看起來沒有卸載太多）；A100 沒跑過；第二個 session 從 Drive 取模型的速度沒量；`model_source=drive` 路線沒測。顯存只剩約 0.3 GB 餘裕，解析度再往上或同時開別的東西可能就會爆。FLUX.1 schnell 沒加：它是 guidance 蒸餾模型，沒有負面詞，不符合專案的安全規則。
+
+## 2026-12-12　老照片批次修復搬到 Colab GPU
+
+本機的 EDSR 放大、臉部偵測與修復都跑 CPU。新增 `training/colab/restore_photos.ipynb`（由
+`training/build_restore_notebook.py` 產生，不要手改）：流程還是 `restore_photo.restore_file`，只有三個模型步驟換到
+GPU（EDSR 用 TensorFlow 跑同一個 `.pb`，因為 pip 的 OpenCV 沒有 CUDA；GFPGAN／CodeFormer 與臉部偵測用
+onnxruntime CUDA）。批次前先拿一小塊跟 OpenCV 的 CPU 結果比對，不一致就停；做過的照片重跑會跳過。
+**只有離線測試，沒在真的 Colab 上跑過**，加速倍數、VRAM、CU 都沒有數字。
+
+## 2026-12-12　活動宣傳短片的 Colab notebook
+
+使用者要自己在 Colab 上產生影片。新增 `ai_workflow/notebooks/04_promo_video.ipynb`、`controller/promo.py`（每鏡一個
+`minimax-h3-basic` job，過濾與首幀聲明照舊；做過的鏡頭不重生）與 `training/promo_colab.py export`（只收核准的首幀）。
+剪接改用一條 ffmpeg 的 xfade（Colab 的 ffmpeg 有，本機舊版沒有）。
+本機用 ffmpeg 9.0.2 把喝咖啡的 6 支既有片段剪過一次：32.21 秒、1080x1920、-14.1 LUFS。
+**notebook 沒在真的 Colab 上跑過**，CU 與時間沒有數字。
+
 ## 2026-11-28
+
+### 局部重繪第二次按會出錯（`cannot identify image file ...composite.png`）
+
+- 原因在 Gradio 6.24.0：上傳檔存成 `<內容雜湊>/<檔名>`。Windows 上同樣內容再傳一次時 `os.rename` 因目標已存在而失敗，改在**回應送出之後**於背景覆寫原檔，事件同時讀到寫一半的 PNG。`gr.ImageEditor` 每次按按鈕都重傳圖片，所以塗的內容不變、換 seed 再按就會遇到。
+- 修正 `training/gradio_upload_fix.py`（GUI 啟動時替換 Gradio 的搬檔函式）：目標已存在且大小相同就丟掉新上傳的暫存檔；缺檔或被截斷就先寫在旁邊再 `os.replace`。手動修補照片的畫布是同一個元件，一起解決。
+- 實測（臨時 Gradio server，3.97 MB PNG 連傳 200 次、回應一到就讀檔）：修正前 199 次讀不出來，修正後 0 次。沒有跑實際的重繪（沒用顯卡）。
 
 ### 內容過濾修回（合併回 main 之前）
 
@@ -61,6 +223,101 @@
 - **看圖抓到、數字抓不到的 bug（已修）**：膚色校正一路套到擴張遮罩的邊界，超出實際貼上的範圍，把原圖像素也改色，邊緣是一條硬線。現在校正跟著貼上用的羽化遮罩淡出（`match_skin(fade=)`）；用存下的原始輸出重新融合確認，遮罩外差 0。11-01 的 `20261101_074651_skin/` 用修好的版本重寫過。
 - `adapt` 一次約 4.7 秒，大半在既有的 PIL MaxFilter（擴張遮罩），新增的膚色步驟約 0.5 秒。
 
+## 2026-11-26
+
+### Qwen 聊天：可選回覆語言和目標模型（`training/chat_target.py`）
+
+- 起因：要求英文仍回中文。`prompt_chat.SYSTEM` 寫死「用繁體中文回答、prompt 區塊用中文」。
+- 做法：聊天面板多兩個選單（回覆語言、目標模型：Z-Image／Pony／SDXL／SD1.5／H3／Wan），訊息裡講「用英文」「給 pony」也算。
+  有選時整段系統提示依選擇重新組（不是附加一句相反的話），每則訊息尾端再提醒一次；兩者都沒選時行為不變。
+  只作用於聊天，Agent 模式與剪輯台聊天沒改。
+- 這條路徑的訊息和回覆多過一層 `h3_local.screen`（未成年與露骨字眼）。
+- 選單只列本機裝了檔案的模型（Z-Image、Pony、SDXL、SD1.5、Qwen-Image 2.1、AnimateDiff、H3；Wan 沒裝所以不列）。
+- 用本機 Qwen Q4（2070）實測，每輪 27 題（各模型英文、Z-Image／Qwen-Image 中文、用講的切換語言）：第一輪 16/27
+  （回覆把區塊內容又講一遍、Pony 與 AnimateDiff 在「沒有人的書店」加了人、混入 8k 等品質詞），改提示詞並加
+  `chat_target.clean`（只留區塊、清掉品質詞／模型名／`no xxx`、英文區塊轉 ASCII）後第二輪 24/27（剩下是只回一句），
+  不含人物場景另跑 18/18，第三輪 24/27（é、8k resolution、no man），這三項再用程式清掉，之後只有離線測試。
+  首次回覆含啟動 Ollama 與載入約 16～135 秒，之後 1～4 秒；2070 最高 67°C。上面三輪只檢查格式；GUI 畫面沒開過。
+- 同一句需求（雨後台北、米色風衣、透明傘、半身）各生一張（seed 9000，5060 Ti，ComfyUI 記的時間）：Z-Image 62.2 秒（含冷載入）、
+  Juggernaut 23.9、CyberRealistic Pony 20.7、Realistic Vision 7.6（512×768）、Qwen-Image 2.1 135.4（峰值 69°C、
+  VRAM 15,077 MiB、ComfyUI RSS 8.2 GB；其他四張的取樣因腳本錯誤沒留下）。單一 seed：Pony 畫成西方臉孔與歐式街道
+  （提示詞沒寫東亞），SD1.5 變成全身、像白天。圖在 `outputs/reports/model_compare_2026-11-26/`。
+  SD1.5 的提示詞出現 `1girl`，`clean` 現在把 `1girl`／`1boy` 改寫成 `1woman`／`1man`。
+- Pony／SD1.5 的標籤由 `chat_target._localise` 固定補上：有人物就在第一個人物標籤後加 `east asian`（要求或區塊寫了
+  其他外貌就不加）；提到台灣地名且是街道時加 `taiwanese street, chinese shop signs`，室內等其他地點只加 `taiwan`。
+  同提示詞、同 seed 重生（`model_compare_2026-11-26/local_tags/`）：兩張都變成東亞臉孔和中文招牌街道。仍有問題：招牌字是亂碼、
+  都多了路人、半身要求沒改善、Pony 的傘柄穿過臉前且斷開、SD1.5 握傘的手不自然；SD1.5 因 35 字上限掉了
+  `detailed face, soft focus background`。Pony 40.5 秒（含冷載入，65°C、VRAM 8,674 MiB）、SD1.5 8.2 秒
+  （61°C、7,458 MiB），ComfyUI RSS 2.6 GB。
+- 人臉真實度（`model_compare_2026-11-26/faces/`，三組半身人像 seed 9001–9003，肉眼判斷、n 很小）：Qwen-Image 2.1 最像照片
+  （123–137 秒、VRAM 15,024 MiB、69°C、非商用）；Z-Image 很接近但偏顯老（43–61 秒、15,890 MiB、63°C）；Juggernaut
+  年齡最貼近要求、皮膚較修飾（12–24 秒、11,912 MiB、73°C）；CyberRealistic Pony 娃娃臉，45 歲畫成二十多歲
+  （12–22 秒、10,138 MiB、74°C）。用 `face_realism`（Z-Image、中強度）重畫兩張怪臉：Pony 明顯改善（像原臉 0.651），
+  SD1.5 原臉只有約 51×65 px、改善有限（0.515，剛過門檻）。沒有改任何預設模型。`test_chat_images`／`test_chat_files` 仍有 11 項失敗，原因是過濾程式碼被註解。
+- 同日接著針對 CyberRealistic Pony、Z-Image Turbo、Qwen-Image 三個目標改寫規則（依上面對照圖的問題）：
+  - Pony（選單名改成「CyberRealistic Pony／Pony」）：標籤固定順序（人數→solo→髮眼→服裝→表情→動作→**一個**構圖標籤→角度→地點→光線），
+    不要句子、不要品質／score 標籤。程式另外補：只有一個人時在人數標籤後加 `solo`（對照圖多了路人；寫了 `1woman, 1man`、
+    `friends` 或訊息說「兩個人」就不加）。
+  - Z-Image：三到五句、約 50～110 字，依序寫人（年齡用「in her twenties」這種措辭）／地點與兩三樣具體東西／時間光線色彩／
+    構圖與鏡頭；只有一個人時明講「畫面裡只有她」；要清楚可讀的字放雙引號，否則不提文字（對照圖的招牌是亂碼）。
+  - Qwen-Image：四到六句、約 70～150 字，先寫畫面類型（例如 A realistic photograph），再寫人、地點與各東西的位置（左右前後）、
+    光線、構圖；要出現的字照原文放雙引號（中文可）並說寫在哪裡。
+  - 構圖由程式補（`chat_target.FRAMINGS`／`asked_framing`）：訊息有「半身／上半身」「全身」「特寫」「七分身」（或英文）時，
+    Pony／SDXL／SD1.5 把區塊裡所有短的構圖標籤（相反的或同義詞如 `half body`）拿掉，在人物標籤後放標準的 booru 標籤
+    （對照圖的 Pony 區塊其實有 `half body`，排在第 7 個，仍畫到膝蓋），排在前面所以不會被字數上限切掉；
+    Z-Image／Qwen-Image 的句子沒提到構圖就在最後補一句（中文區塊補中文）。「全身鏡」「下半身」不算。
+  - 新舊對照工具 `training/prompt_compare.py`＋`prompt_compare_scenes.json`（16 個場景，每個只針對一兩條規則：四種構圖、
+    擁擠地點只要一個人、兩個人不能被 solo 吃掉、空景、中英文招牌字、左右位置、金髮外國人不能被改成東亞、室內不加街道、
+    沒有人的物品特寫）。`list` → `prompts`（本機 Qwen，Ollama seed 依場景＋模型固定，新舊兩組只差規則）→ `render`
+    （新舊同一個圖片 seed，`--dry-run` 不花 GPU）→ `sheet`（`outputs/reports/prompt_compare/<run>/index.html`，每個場景左舊右新，
+    附「看哪裡」與只看文字的 ✓／✗）。舊規則＝改之前的三段說明＋`clean` 不做 solo／構圖（`old_rules()`，會還原）。
+    全套 96 張，估計 Pony 約 13 分、Z-Image 16 分、Qwen-Image 72 分（不含降溫）。離線測試 21 項；**還沒跑過 prompts 或 render**。
+  - 只有離線測試（`tests/test_chat_target.py` 83 項全過，+27）；**還沒用 Qwen 實際問過，也沒重新生圖**，所以效果還不知道。全套 pytest
+    62 項失敗，沒有一項跟 `chat_target` 有關（過濾被註解、drama 集數、`prompt_tune`；`test_imports` 單獨跑會過）。
+
+### 圖影模型綜合排名與自動推薦（`training/model_ranking.py`）
+
+- 排序先看授權（可商用 → 有條件／要先確認 → 不能商用），同層看品質。圖片：Z-Image、Juggernaut、SD1.5、Qwen-Image、Pony；
+  影片：H3、AnimateDiff、SVD。只有 Z-Image 是明確可商用。Juggernaut／SD1.5／SVD／AnimateDiff／H3 的授權是 2026-11-26
+  網路搜尋摘要，沒讀原文；品質是肉眼小樣本，影片三個本次沒重測。表是手寫的，不會自己隨新紀錄更新。
+- 聊天目標模型選單多「🏆 自動推薦」（訊息寫「自動推薦」也算）：依圖／影、是否商用（持續到說不用商用）、要不要快來挑，
+  回覆下方列模型、理由、授權；不會改生圖分頁選的 checkpoint。面板多「🏆 模型排名」摺疊表。
+- 驗證：GUI 區塊離線建得出新元件（沒啟動伺服器看畫面）、真的 Qwen 跑兩則（商用圖 → Z-Image，影片 → H3）。相關離線測試
+  619 通過，`test_model_picker` 2 項因字詞過濾被註解而失敗（原本就是）。報告 `outputs/reports/model_ranking_2026-11-26.md`。
+
+### Qwen 聊天：生活照與隨機場景（`chat_target`）
+
+- 生活照修正（`model_compare_2026-11-26/lifestyle/`，Pony 與 SD1.5 那兩張怪臉，Z-Image，肉眼判斷）：整張 denoise 0.35
+  最像生活照、歪臉也修好，但長相變了（像原臉 0.30／0.095）；只修臉保留長相（0.67／0.69）但妝感和低解析度改善有限；
+  0.50 眼神變怪。每步 24～72 秒、VRAM 峰值 13.4～15.6 GB、63～68°C。GUI 的修臉功能沒改。
+- 訊息裡有「生活照」「隨手拍」時（已選語言或模型），程式在 prompt 區塊加生活照描述，之後幾則延續，「不要生活照」取消。
+- 「🎲 隨機場景」勾選框或訊息寫「隨機場景」：從 `training/scenes/` 的 safe 場景庫抽，最近 12 個不重抽；抽到時不把
+  先前的回覆帶給模型。第一版把前一則區塊帶下去，六張穿同一套衣服、秋天公園抽到兩次；修正後六張場景與服裝都不同
+  （`outputs/reports/random_scenes_2026-11-26/v2/`，每張 10～53 秒、峰值 70°C、VRAM 15.6 GB）。仍有問題：沒寫地點或
+  外貌時 Z-Image 畫成西方臉孔（Pony／SD1.5 有東亞標籤所以不會）。
+- Z-Image／Qwen-Image 沒指定外貌時預設東亞（`_local_sentence`：在第一個人物詞前插入 `East Asian`／`東亞`；區塊、
+  這次或先前訊息寫了其他外貌就不加；SDXL 不套用）。同提示詞同 seed 重生（`random_scenes_2026-11-26/east_asian/`，
+  Z-Image 4 組、Qwen-Image 1 組）：加之前 5 張都是西方臉孔，加之後 5 張都是東亞臉孔，場景與服裝大致不變。
+  Z-Image 43～57 秒、峰值 65°C、VRAM 15.5 GB；Qwen-Image 125～139 秒、68°C。相關離線測試 520 通過。
+- 同場景四模型對照（水族館、美術館、夜市，`random_scenes_2026-11-26/compare/`，肉眼判斷、每格一張）：認得出場景
+  Z-Image 3/3、Qwen-Image 3/3、Juggernaut 約 1/3、Pony 約 1/3（兩者把水族館畫成水中、美術館沒有展廳；提示詞裡 Qwen 自己
+  加了 wet hair／underwater，場景詞排在後面）。東亞臉孔 Z-Image、Qwen-Image 3/3，Juggernaut 1/3（沒有預設）。
+  時間／峰值：Z-Image 46～59 秒 65°C 15.5 GB；Juggernaut 12～26 秒 73°C 12.5 GB；Pony 12～22 秒 73°C 10.5 GB；
+  Qwen-Image 123～137 秒 68°C 15.1 GB（ComfyUI RSS 8.3 GB）。
+- 修 Juggernaut／Pony：SDXL 也預設 `east asian`（`_east_asian`，不加台灣街景詞）；抽到場景時 `_stage` 把場景以 1.3
+  權重放在人物標籤後、加 `detailed background`、拿掉淺景深／鏡頭詞，沒要求游泳就拿掉 `underwater`／`wet hair`／泳裝詞；
+  `SCENE_HINTS` 給美術館、水族館加看得到的東西。權重群組內不能有逗號（第一版提示被切成兩半，測試抓到）。
+  同提示詞同 seed＋另一個 seed 重生（`compare/fixed2/`，肉眼判斷）：東亞臉孔 12/12（原 Juggernaut 1/3）。Juggernaut
+  美術館 2/2 有展廳（原本沒有）、水族館 2/2 不再泡在水裡、夜市一張背景仍糊；Pony 夜市 2/2 清楚，美術館只多一幅掛畫、
+  像住家，水族館仍像站在水景前。SD1.5 套同一規則但沒有重生。每張 12～38 秒、峰值 74°C、VRAM 10.5 GB。離線測試 530 通過。
+- 再抽三個場景、五模型走真的聊天流程（攝影棚白背景、辦公室、咖啡廳，`compare3/`，每格一張、肉眼判斷）：15/15 認得出場景、
+  15/15 東亞臉孔（這三個場景比水族館／美術館容易）。問題：SD1.5 攝影棚那張沒要求卻畫成背身、很短的短褲、非半身；Pony
+  T 恤有亂碼字、Qwen 提示詞給 Pony 寫了 blue eyes；Z-Image 辦公室與咖啡廳看起來超過 25 歲。時間／峰值：Z-Image
+  44～57 秒 66°C 15.6 GB；Juggernaut 12～24 秒 74°C 12.7 GB；Pony 12～22 秒 74°C 10.4 GB；Qwen-Image 125～139 秒
+  68°C 15.1 GB；SD1.5 4～8 秒 69°C 12.0 GB。
+- 篩選把 `twenty-five-year-old` 裡的 `five-year-old` 當成兒童、整則丟掉：提醒模型年齡用數字寫，篩選本身沒改。
+- 另一個工作階段同日改了同一批檔案（`solo`、構圖）；合併時生活照分支蓋掉了它的構圖句，已修。相關離線測試 510 通過。
+
 ## 2026-11-09
 
 ### Qwen 助手上下文：全專案改成 8192、聊天按 token 裁切並帶著講定的 prompt（`gpu_topology.llm_num_ctx`、`prompt_chat.fit_history`、`training/qwen_context.py`）
@@ -83,6 +340,13 @@
 - 實機（真的 GUI 路徑，2070 釘卡伺服器）：2.6 萬 token 的對話丟掉最早 42 則、送 4955 tokens、6／6 設定都在、中文區塊、📜 那行有出現；接著 `prompt_rewrite` 2.7 秒、再聊天 2.8 秒，沒有重載；`/api/ps` 顯示 context 8192、100% 在顯存。重開 GUI（埠改 7961，見下）在 Qwen 面板實測：第一則講定 6 個設定，接著 4 則 1400 字的長訊息，第 3 則起泡泡下出現「📜 最早的 4／6 則沒有送給 Qwen」，最後要整理 prompt 時 6／6 都在，每則回覆約 6 秒，2070 39°C、6.37 GB、`/api/ps` context 8192。**沒測**：2070 上 q8 KV 對品質的影響只有 n=18 的比較（17／18 對 5060 Ti f16 的 18／18）。
 - 使用建議寫在 `training/PROMPT_TOOLS.md`「Qwen 助手的上下文與使用建議」。離線測試 +17。
 - Windows 這次把 7821–7920 整段保留起來，GUI 開不了 7861：`gui.py` 現在讀 `GRADIO_SERVER_PORT`（預設仍是 7861），`.claude/launch.json` 多一個 `ai-image-lab-gui-7961`。
+
+### 提示詞過濾：先做 Unicode 正規化再比對（`h3_colab.normalize_for_screen`、`ai_workflow/controller/safety.py` 的釘選複本）
+
+- 起因：壓力測試（`tests/test_stress_scenarios.py`）發現 `screen_prompt` 直接對原字串跑正規表達式，零寬字元、軟連字號、全形字母與數字、組合符號、NUL 都能讓同一個詞繞過。八種手法在修之前全部通過、修之後全部被擋。
+- 做法：NFKD 分解後，丟掉 Cf／Mn／Me 類字元與除了 tab、換行、CR 以外的控制字元，再比對；兩份實作（H3 skill 與 aiwf Core）一致，測試逐筆比對兩邊的輸出與結論。一般的帶重音歐語、日文假名、全形成人年齡寫法不會被誤擋（有測試）。
+- 沒解決、已用測試釘成「目前不會擋」：點狀或空格拆字、leetspeak、其他文字的相似字母、字中換行。這些詞表防不了，靠看圖檢查。
+- 離線測試：壓力檔 81 通過、7 項已知缺口；全套失敗數仍是 61（都是先前被註解的卡控與無關項目）。**沒有改 `D:i-creative-studio` 的 TypeScript 複本，那邊要照同樣規則同步。**
 
 ## 2026-11-08
 
