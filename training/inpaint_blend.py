@@ -23,6 +23,11 @@ TONE_MIN_SHARE = 0.15
 TONE_MIN_PIXELS = 64
 TONE_MIN_SHIFT = 3
 MAX_TONE_SHIFT = 40
+# seamless: an edge pixel counts as "the same thing, lit a little differently" up to DRIFT_FULL levels of difference
+# between the original and the repaint, and as "something else now" from DRIFT_NONE (largest of R, G, B, both blurred).
+DRIFT_FULL, DRIFT_NONE = 30.0, 55.0
+# Where both show skin, a much larger difference is still a tone that drifted, not a change of content.
+SKIN_DRIFT_FULL, SKIN_DRIFT_NONE = 75.0, 100.0
 # match_skin (Lab units as OpenCV stores them): the largest correction per channel (L, a, b), and the share of the
 # repainted area the original skin must cover before the ring around it is needed as a reference as well.
 SKIN_CAP = (45.0, 25.0, 25.0)
@@ -80,17 +85,19 @@ def _skin(image):
     return ImageChops.darker(ImageChops.darker(red_over_green, green_not_under_blue), bright)
 
 
-def tone_shift(original, result, painted, ring=None):
+def tone_shift(original, result, painted, ring=None, ignore_original_inside=False):
     """(dr, dg, db) to add to the patch so its skin tone matches the skin that was there before, or None.
 
-    Both sides are measured on skin-like pixels inside the painted area only: the original under the mask is the
-    same body part in the same light, so it holds the right tone, while the ring around a hand is mostly table,
-    sleeve or background (an earlier version took its reference from the ring and darkened a pale hand toward the
-    wood). The shift is capped at MAX_TONE_SHIFT per channel; too few skin pixels on either side = no shift."""
-    area = ImageStat.Stat(painted).sum[0] / 255
-    old = ImageChops.darker(_skin(original), painted)
+    Normally both sides are measured on skin-like pixels inside the painted area only: the original under the mask is
+    the same body part in the same light, so it holds the right tone, while the ring around a hand is mostly table,
+    sleeve or background. When ignore_original_inside=True (e.g. repairing a mosaic where the original pixels inside
+    the mask are corrupted), the reference is taken from `ring` outside the mask instead."""
+    ref_mask = ring if (ignore_original_inside and ring is not None) else painted
+    ref_area = ImageStat.Stat(ref_mask).sum[0] / 255
+    new_area = ImageStat.Stat(painted).sum[0] / 255
+    old = ImageChops.darker(_skin(original), ref_mask)
     new = ImageChops.darker(_skin(result), painted)
-    for skin in (old, new):
+    for skin, area in ((old, ref_area), (new, new_area)):
         pixels = ImageStat.Stat(skin).sum[0] / 255
         if pixels < TONE_MIN_PIXELS or pixels < TONE_MIN_SHARE * area:
             return None
@@ -117,7 +124,11 @@ def _shrink(mask, pixels):
 def seamless(patch, original, mask):
     """patch cloned into original over `mask` with Poisson (gradient-domain) blending: the patch keeps its own
     texture but its colour and light are solved from the original at the mask edge, so the tone changes smoothly
-    from the surroundings inward instead of jumping. None when OpenCV is not installed (ComfyUI venv has it)."""
+    from the surroundings inward instead of jumping. None when OpenCV is not installed (ComfyUI venv has it).
+
+    Only edge pixels where patch and original still show the same thing take part: elsewhere the difference is the
+    change that was asked for (a new colour, a removed person), and solving it from the old picture would paint the
+    old colour back over the whole patch."""
     try:
         import cv2
         import numpy as np
@@ -130,6 +141,16 @@ def seamless(patch, original, mask):
     src = cv2.copyMakeBorder(np.array(patch.convert("RGB"))[:, :, ::-1], pad, pad, pad, pad, cv2.BORDER_REFLECT)
     dst = cv2.copyMakeBorder(np.array(original.convert("RGB"))[:, :, ::-1], pad, pad, pad, pad, cv2.BORDER_REFLECT)
     cut = cv2.copyMakeBorder(np.array(mask.convert("L")), pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    soft = [cv2.GaussianBlur(a.astype(np.float32), (0, 0), 3.0) for a in (src, dst)]
+    drift = np.abs(soft[1] - soft[0]).max(axis=2)
+    was, now = (cv2.copyMakeBorder(np.array(_skin(picture.convert("RGB"))), pad, pad, pad, pad, cv2.BORDER_REFLECT) > 127
+                for picture in (original, patch))
+    full = np.where(was & now, SKIN_DRIFT_FULL, DRIFT_FULL)
+    none = np.where(was & now, SKIN_DRIFT_NONE, DRIFT_NONE)
+    trust = np.clip((none - drift) / (none - full), 0.0, 1.0)
+    trust[was & ~now] = 0.0  # skin that became something else: a wall, cloth, hair
+    trust = trust[..., None]
+    dst = np.clip(src + trust * (dst.astype(np.float32) - src), 0, 255).round().astype(np.uint8)
     center = ((box[0] + box[2]) // 2 + pad, (box[1] + box[3]) // 2 + pad)
     out = cv2.seamlessClone(src, dst, cut, center, cv2.NORMAL_CLONE)
     return Image.fromarray(np.ascontiguousarray(out[pad:-pad, pad:-pad, ::-1]))
@@ -156,7 +177,36 @@ def _complexions(ycc, faces):
     return found
 
 
-def match_skin(original, image, region, ring, faces=(), fade=None):
+def _replaced(was, now):
+    """Per pixel (N x 3 Lab): what was skin is now far lighter or darker than the correction may move, or closer in
+    colour to neutral grey than to the skin it replaced (a wall of much the same lightness as the face)."""
+    import numpy as np
+
+    lighter = np.abs(now[:, 0] - was[:, 0]) > SKIN_CAP[0]
+    greyer = np.linalg.norm(now[:, 1:] - was[:, 1:], axis=1) > np.linalg.norm(now[:, 1:] - 128.0, axis=1)
+    return lighter | greyer
+
+
+def _face_gone(old, new, area, faces):
+    """True when a face whose middle was repainted no longer shows skin on its cheeks: that person was removed or
+    covered. Judged on the face alone, because a loose mask also holds neighbours' unchanged skin, which outvotes it."""
+    import numpy as np
+
+    height, width = area.shape
+    for x1, y1, x2, y2 in faces:
+        x, y = int((x1 + x2) / 2), int((y1 + y2) / 2)
+        if not (0 <= x < width and 0 <= y < height and area[y, x]):
+            continue
+        w, h = x2 - x1, y2 - y1
+        rows = slice(max(0, int(y1 + 0.45 * h)), min(height, int(y1 + 0.75 * h)))
+        cols = slice(max(0, int(x1 + 0.2 * w)), min(width, int(x2 - 0.2 * w)))
+        was, now = (np.median(a[rows, cols].reshape(-1, 3), axis=0)[None] for a in (old, new))
+        if _replaced(was, now)[0]:
+            return True
+    return False
+
+
+def match_skin(original, image, region, ring, faces=(), fade=None, ignore_original_inside=False):
     """(image, shift) with the skin inside `region` brought to the colour of the skin that was there before, or
     (image, None) when there is not enough skin to compare or OpenCV is missing.
 
@@ -202,14 +252,35 @@ def match_skin(original, image, region, ring, faces=(), fade=None):
 
     _, old, old_skin = lab_and_skin(original)
     bgr, new, new_skin = lab_and_skin(image)
-    new_skin = new_skin | (old_skin & lab_and_skin(image, loose=True)[2])
+    if not ignore_original_inside:
+        new_skin = new_skin | (old_skin & lab_and_skin(image, loose=True)[2])
     area = np.array(region) > 127
-    ref = old_skin & area
-    if ref.sum() < max(TONE_MIN_PIXELS, SKIN_REF_SHARE * area.sum()):
-        ref = old_skin & (area | (np.array(ring) > 127))
+    ring_bool = np.array(ring) > 127
+    if ignore_original_inside:
+        ref = old_skin & ring_bool
+    else:
+        ref = old_skin & area
+        if ref.sum() < max(TONE_MIN_PIXELS, SKIN_REF_SHARE * area.sum()):
+            ref = old_skin & (area | ring_bool)
     now = new_skin & area
+    before = old_skin & area
+    if not ignore_original_inside:
+        # Was the skin that was here redrawn, or replaced (a removed person, the wall behind)? Tinting a replacement
+        # would draw the old shape back.
+        if faces and _face_gone(old, new, area, faces):
+            return image, None
+        if before.sum() >= TONE_MIN_PIXELS:
+            was, now_ = (
+                np.dstack([cv2.GaussianBlur(a[..., i], (0, 0), 3.0) for i in range(3)])[before] for a in (old, new)
+            )
+            if _replaced(was, now_).mean() > 0.5:
+                return image, None
     if ref.sum() < TONE_MIN_PIXELS or now.sum() < TONE_MIN_PIXELS:
-        return match_skin(original, image, region, ring, fade=fade) if complexions else (image, None)
+        if complexions:
+            return match_skin(
+                original, image, region, ring, fade=fade, ignore_original_inside=ignore_original_inside
+            )
+        return image, None
     cap = np.array(SKIN_CAP, dtype=np.float32)
     overall = np.median(old[ref], axis=0) - np.median(new[now], axis=0)
     sigma = max(6.0, float(area.sum()) ** 0.5 * 0.15)
@@ -245,7 +316,8 @@ def match_skin(original, image, region, ring, faces=(), fade=None):
     return Image.fromarray(np.ascontiguousarray(out[:, :, ::-1])), median
 
 
-def adapt(original, result, mask, grow=12, use_seamless=True, match_detail=True, faces=()):
+def adapt(original, result, mask, grow=12, use_seamless=True, match_detail=True, faces=(),
+          ignore_original_inside=False):
     """Return (image, info). original = the picture that was inpainted, result = the workflow output
     (original outside the grown mask), mask = the painted mask (white = repainted).
 
@@ -257,7 +329,11 @@ def adapt(original, result, mask, grow=12, use_seamless=True, match_detail=True,
     faces = face boxes found in the original, passed to match_skin.
 
     match_detail=False keeps the patch's own fine detail: the face realism pass exists to ADD skin texture, so blurring
-    the patch down to the (smooth) picture around it would undo it."""
+    the patch down to the (smooth) picture around it would undo it.
+
+    ignore_original_inside=True is for repairing damaged/mosaic regions: the paste mask never shrinks inside `painted`
+    (so zero original mosaic pixels leak back around the border), and skin/tone matching samples only from `ring`
+    outside the mask."""
     original = original.convert("RGB")
     result = result.convert("RGB")
     if result.size != original.size:
@@ -291,21 +367,29 @@ def adapt(original, result, mask, grow=12, use_seamless=True, match_detail=True,
 
     if use_seamless:
         inner = _shrink(_grow(painted, grow), max(6, info["feather"]))
+        if ignore_original_inside:
+            inner = ImageChops.lighter(painted, inner)
         cloned = seamless(patch, original, inner)
         if cloned is not None:
             info["tone"] = "seamless"
             paste = inner.filter(ImageFilter.GaussianBlur(info["feather"] / 2))
+            if ignore_original_inside:
+                paste = ImageChops.lighter(painted, paste)
             blended = Image.composite(cloned, original, paste)
             # Poisson blending takes its colour from the mask edge, which can be anything: set the skin afterwards
-            blended, info["skin"] = match_skin(original, blended, region, ring, faces, paste)
+            blended, info["skin"] = match_skin(original, blended, region, ring, faces, paste, ignore_original_inside)
             return blended, info
 
     soft = region.filter(ImageFilter.GaussianBlur(info["feather"] / 2))
-    blended, info["skin"] = match_skin(original, Image.composite(patch, original, soft), region, ring, faces, soft)
+    if ignore_original_inside:
+        soft = ImageChops.lighter(painted, soft)
+    blended, info["skin"] = match_skin(
+        original, Image.composite(patch, original, soft), region, ring, faces, soft, ignore_original_inside
+    )
     if info["skin"] is not None:
         return blended, info
 
-    shift = tone_shift(original, result, painted, ring)
+    shift = tone_shift(original, result, painted, ring, ignore_original_inside=ignore_original_inside)
     if shift is not None:
         patch = _apply_shift(patch, shift)
         info["tone"] = shift
